@@ -64,7 +64,7 @@ pub(crate) const KINDS: [(&str, &str, &str); 6] = [
 
 /// 소스 페이지 꼬리말의 시작 표시. 그 아래는 앱 소유라 업무가 옮겨지면 통째로 다시 쓴다.
 /// HTML 주석이라 Obsidian 읽기 화면에는 보이지 않는다.
-const SOURCE_FOOTER: &str = "<!-- contextflow:source -->";
+pub(crate) const SOURCE_FOOTER: &str = "<!-- contextflow:source -->";
 
 const SCHEMA_SEED: &str = r#"---
 type: schema
@@ -87,6 +87,13 @@ type: schema
 - `topics/` — 주제 · 개념 · 배경 지식.
 - `entities/` — 시스템 · 서비스 · 도구 · 저장소. **사람 페이지는 만들지 않는다.**
 - `answers/` — 위키에 물어 얻은 답 중 남길 만한 것.
+- `ledgers/` — 인라인 템플릿 기록 대장. 앱이 오늘의 한일 기록으로 쓴다(AI 가 쓰지 않는다).
+
+## 정정
+
+- 잘못 적힌 내용은 앱의 [정정] 으로 바로잡는다 — 같은 내용을 담은 페이지를 함께 고치고 `CORRECTIONS.md` 에 남긴다.
+- `CORRECTIONS.md` 의 "바른 내용" 은 원본 업무에 옛 값이 남아 있어도 그대로 지킨다.
+- 사람이 고친 업무 소스는 다시 반영해도 고친 문장을 유지하고 새 사실만 더한다.
 
 ## 쓰는 법
 
@@ -133,6 +140,9 @@ pub struct PageMeta {
     pub links: Vec<String>,
     /// 파일 내용의 해시 — 읽은 뒤 다른 곳에서 바뀌었는지 판단하는 데 쓴다.
     pub hash: String,
+    /// 소스 페이지: 반영(AI) 뒤에 사람이 고쳤다(본문 해시 ≠ `ingest_body`). 재반영이 이 페이지를 덮어쓰지 않고
+    /// 고친 내용을 유지하며 합친다.
+    pub edited: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -217,12 +227,28 @@ pub struct PageWrite {
     /// 적 없는 내용을 지울 수는 없다.
     #[serde(default)]
     pub base_hash: Option<String>,
+    /// 정정(`correct`)만: 고칠 기존 페이지의 경로(`Wiki/` 기준). 제목으로 찾지 않고 이 페이지를 고친다.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// 정정 한 건의 기록 — `Wiki/CORRECTIONS.md` 에 쌓여, 다음 반영이 같은 잘못을 되살리지 않게 프롬프트에 실린다.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CorrectionNote {
+    /// 틀린 내용(사람이 고른 문장 또는 요약).
+    #[serde(default)]
+    pub wrong: String,
+    /// 바른 내용.
+    pub right: String,
+    #[serde(default)]
+    pub reason: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplyReq {
-    /// `ingest` · `query` · `lint`
+    /// `ingest` · `query` · `lint` · `correct`
     pub op: String,
     /// log 항목의 제목.
     pub title: String,
@@ -233,6 +259,9 @@ pub struct ApplyReq {
     /// log 항목에 덧붙일 줄(글머리 없이).
     #[serde(default)]
     pub log: Vec<String>,
+    /// 정정이면 그 내용 — `CORRECTIONS.md` 에 남긴다.
+    #[serde(default)]
+    pub correction: Option<CorrectionNote>,
 }
 
 #[derive(Debug, Serialize)]
@@ -292,13 +321,13 @@ impl Fnv {
 
 /// 내용 해시. 줄끝을 맞춘 뒤 잰다 — Git 이나 편집기가 CRLF 로 바꿔 놓았다고 "바뀐 파일"
 /// 이 되면 충돌 검사가 멀쩡한 쓰기를 막는다.
-fn content_hash(text: &str) -> String {
+pub(crate) fn content_hash(text: &str) -> String {
     let mut h = Fnv::new();
     h.write(text.replace("\r\n", "\n").as_bytes());
     h.hex()
 }
 
-fn wiki_dir(root: &Path) -> PathBuf {
+pub(crate) fn wiki_dir(root: &Path) -> PathBuf {
     root.join(WIKI_DIR)
 }
 
@@ -351,7 +380,7 @@ pub fn stem_of(title: &str) -> String {
 
 /// frontmatter 문자열 값을 항상 큰따옴표로 감싼다. `quote_if_needed` 는 `#` 이나 맨 앞의
 /// `-` 같은 YAML 특수 문자를 놓쳐서, 모델이 쓴 요약 한 줄이 Obsidian 에서 깨질 수 있다.
-fn yaml_quote(v: &str) -> String {
+pub(crate) fn yaml_quote(v: &str) -> String {
     let one_line = v.replace(['\r', '\n'], " ");
     format!(
         "\"{}\"",
@@ -360,7 +389,7 @@ fn yaml_quote(v: &str) -> String {
 }
 
 /// `yaml_quote` 의 역. 다른 곳(Obsidian · 사람)이 쓴 따옴표 없는 값도 그대로 읽는다.
-fn fm_str(doc: &Doc, key: &str) -> Option<String> {
+pub(crate) fn fm_str(doc: &Doc, key: &str) -> Option<String> {
     let raw = doc.get(key)?.trim();
     let v = if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
         let inner = &raw[1..raw.len() - 1];
@@ -462,7 +491,13 @@ fn page_meta(rel: &str, text: &str) -> PageMeta {
             seen
         },
         hash: content_hash(text),
+        edited: fm_str(&doc, "ingest_body").map(|h| h != body_hash(&doc.body)).unwrap_or(false),
     }
+}
+
+/// 본문(머리말 제외)의 해시 — 앞뒤 공백을 무시한다. 반영 때 `ingest_body` 로 남겨 사람이 고쳤는지 가린다.
+pub(crate) fn body_hash(body: &str) -> String {
+    content_hash(body.trim())
 }
 
 /// 유형 폴더들의 페이지. 루트 파일(index · log · SCHEMA)과 다른 폴더는 보지 않는다 —
@@ -754,7 +789,7 @@ pub fn status(root: &Path, arch_days: i64) -> Result<WikiStatus> {
 }
 
 /// `Wiki/` 기준 상대 경로를 검증해 절대 경로로. `.md` 만, 밖으로 나가는 경로는 거절.
-fn page_path(root: &Path, rel: &str) -> Result<PathBuf> {
+pub(crate) fn page_path(root: &Path, rel: &str) -> Result<PathBuf> {
     let rel = rel.replace('\\', "/");
     if !rel.to_lowercase().ends_with(".md") || rel.split('/').any(|s| s.starts_with('.')) {
         return Err(AppError::new(
@@ -990,7 +1025,31 @@ pub fn write_ledgers(root: &Path, ledgers: &[LedgerPage]) -> Result<usize> {
     Ok(changed)
 }
 
-fn append_log(root: &Path, head: &str, lines: &[String]) -> Result<()> {
+/// 정정 기록 — `Wiki/CORRECTIONS.md` 에 한 항목씩 덧붙인다(append-only). 다음 반영 · 정정이 이 목록을 읽어
+/// 같은 잘못을 되살리지 않는다(`src/lib/wiki/corrections.ts`).
+pub(crate) fn note_correction(root: &Path, note: &CorrectionNote, stems: &[String]) -> Result<()> {
+    let path = wiki_dir(root).join("CORRECTIONS.md");
+    let mut text = fs::read_to_string(&path).unwrap_or_else(|_| {
+        "# 정정 기록\n\n> append-only — 위키에 잘못 적혔던 내용과 바로잡은 내용입니다. ContextFlow 가 반영 · 정정할 때 이 목록을 읽어 같은 잘못을 되살리지 않게 합니다.\n".to_string()
+    });
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    let links: Vec<String> = stems.iter().map(|s| format!("[[{s}]]")).collect();
+    text.push_str(&format!("\n## [{}] {}\n", vault::now_stamp(), links.join(" ")));
+    let one = |s: &str| s.replace(['\r', '\n'], " ").trim().to_string();
+    if !note.wrong.trim().is_empty() {
+        text.push_str(&format!("- 틀린 내용: {}\n", one(&note.wrong)));
+    }
+    text.push_str(&format!("- 바른 내용: {}\n", one(&note.right)));
+    if !note.reason.trim().is_empty() {
+        text.push_str(&format!("- 사유: {}\n", one(&note.reason)));
+    }
+    write_atomic(&path, &text)?;
+    Ok(())
+}
+
+pub(crate) fn append_log(root: &Path, head: &str, lines: &[String]) -> Result<()> {
     let path = wiki_dir(root).join("log.md");
     let mut text = fs::read_to_string(&path).unwrap_or_default();
     if !text.is_empty() && !text.ends_with('\n') {
@@ -1036,12 +1095,12 @@ fn strip_h1(body: &str) -> &str {
     }
 }
 
-fn history_dir(root: &Path) -> PathBuf {
+pub(crate) fn history_dir(root: &Path) -> PathBuf {
     wiki_dir(root).join(HISTORY_DIR)
 }
 
 /// 오래된 백업 회차를 지운다(이름이 시각이라 이름순 = 시간순).
-fn prune_history(root: &Path) {
+pub(crate) fn prune_history(root: &Path) {
     let Ok(entries) = fs::read_dir(history_dir(root)) else {
         return;
     };
@@ -1111,9 +1170,23 @@ pub fn apply(root: &Path, req: &ApplyReq) -> Result<ApplyResult> {
             });
             continue;
         }
+        // 정정은 **읽은 기존 페이지**만 고친다 — 경로와 읽은 본문의 해시가 둘 다 있어야 한다. 소스 페이지도 고칠 수
+        // 있다(업무 소스에 잘못 적힌 사실이 가장 흔한 정정 대상이다).
+        if req.op == "correct" {
+            let ok = w.path.as_deref().map(|p| page_path(root, p).is_ok()).unwrap_or(false) && w.base_hash.is_some();
+            if !ok {
+                skipped.push(Skipped {
+                    title: title.to_string(),
+                    reason: "정정은 읽은 기존 페이지만 고칩니다(경로 · 해시 없음)".into(),
+                });
+                continue;
+            }
+        }
         // 소스 페이지는 지금 반영 중인 업무의 것만 쓸 수 있다 — 모델이 다른 업무의 소스를
         // 고쳐 쓰면 그 업무의 반영 상태가 거짓이 된다.
-        let rel = if w.kind == "source" {
+        let rel = if req.op == "correct" {
+            w.path.clone().unwrap_or_default().replace('\\', "/")
+        } else if w.kind == "source" {
             match &task {
                 Some(t) => source_rel(&t.id),
                 None => {
@@ -1152,17 +1225,35 @@ pub fn apply(root: &Path, req: &ApplyReq) -> Result<ApplyResult> {
             Some(text) => Doc::parse(text),
             None => Doc::parse("---\n---\n"),
         };
+        if req.op == "correct" && old.is_none() {
+            skipped.push(Skipped { title: title.to_string(), reason: "고칠 페이지가 없습니다".into() });
+            continue;
+        }
+        // 사람이 고친 소스 페이지는 재반영이 그냥 덮어쓰지 않는다 — 모델에게 지금 본문을 보여 주고(그 해시를
+        // `base_hash` 로) 고친 내용을 유지하며 합치게 한 경우에만 쓴다.
+        if let (true, Some(text)) = (w.kind == "source" && req.op == "ingest", &old) {
+            let doc = Doc::parse(text);
+            let edited = fm_str(&doc, "ingest_body").map(|h| h != body_hash(&doc.body)).unwrap_or(false);
+            if edited && w.base_hash.as_deref() != Some(content_hash(text).as_str()) {
+                skipped.push(Skipped {
+                    title: title.to_string(),
+                    reason: "사람이 고친 소스 페이지라 덮어쓰지 않았습니다 — 다시 반영하면 고친 내용을 유지하며 합칩니다".into(),
+                });
+                continue;
+            }
+        }
         if let Some(text) = &old {
             let cur = content_hash(text);
+            let strict = w.kind != "source" || req.op == "correct";
             match &w.base_hash {
-                Some(h) if *h != cur && w.kind != "source" => {
+                Some(h) if *h != cur && strict => {
                     skipped.push(Skipped {
                         title: title.to_string(),
                         reason: "읽은 뒤 다른 곳에서 바뀌어 덮어쓰지 않았습니다".into(),
                     });
                     continue;
                 }
-                None if w.kind != "source" => {
+                None if strict => {
                     // 모델이 본 적 없는 내용은 지우지 않는다 — 아래에 덧붙인다.
                     let tag = req
                         .task_id
@@ -1205,6 +1296,11 @@ pub fn apply(root: &Path, req: &ApplyReq) -> Result<ApplyResult> {
         }
         if let (true, Some(t)) = (w.kind == "source", &task) {
             content = format!("{}\n\n{}", content.trim_end(), source_footer(t));
+        } else if let (true, Some(text)) = (w.kind == "source" && req.op == "correct", &old) {
+            // 정정한 소스 페이지 — 앱이 쓰는 꼬리말(원본 업무 링크)은 옛 것을 그대로 붙인다.
+            if let Some(i) = text.find(SOURCE_FOOTER) {
+                content = format!("{}\n\n{}", content.trim_end(), text[i..].trim_end());
+            }
         }
 
         let mut sources = doc.get_list("sources");
@@ -1252,6 +1348,10 @@ pub fn apply(root: &Path, req: &ApplyReq) -> Result<ApplyResult> {
             doc.set("source_sig", source_sig(Path::new(&t.folder)));
         }
         doc.set_body(format!("\n{}\n", content.trim()));
+        if w.kind == "source" && req.op == "ingest" {
+            // 반영(AI)이 쓴 본문의 해시 — 사람이 고치면 달라져 `edited` 가 된다.
+            doc.set("ingest_body", body_hash(&doc.body));
+        }
         write_atomic(&path, &doc.render())?;
 
         let stem = Path::new(&rel)
@@ -1268,6 +1368,10 @@ pub fn apply(root: &Path, req: &ApplyReq) -> Result<ApplyResult> {
     }
 
     rebuild_index(root)?;
+    if let (true, Some(note)) = (req.op == "correct" && !written.is_empty(), &req.correction) {
+        let stems: Vec<String> = written.iter().map(|w| w.stem.clone()).collect();
+        note_correction(root, note, &stems)?;
+    }
 
     let mut lines: Vec<String> = written
         .iter()
@@ -1576,6 +1680,7 @@ mod tests {
             tags: vec![],
             sources: vec![],
             base_hash: None,
+            path: None,
         }
     }
 
@@ -1588,6 +1693,7 @@ mod tests {
                 task_id: Some(t.id.clone()),
                 pages,
                 log: vec![],
+                correction: None,
             },
         )
         .unwrap()
@@ -1715,6 +1821,7 @@ mod tests {
                 task_id: None,
                 pages: vec![page("source", "남의 소스", "x"), page("topic", "주제", "x")],
                 log: vec![],
+                correction: None,
             },
         )
         .unwrap();
@@ -2042,5 +2149,86 @@ mod tests {
         assert_eq!(ws("kind:도구").len(), 1);
         // 문법을 끈 자연어 질문은 따옴표 · 기호를 거르기로 읽지 않는다.
         assert!(!crate::wiki_search::search(root, "\"없는 구\" DNS", 10, false).is_empty());
+    }
+
+    #[test]
+    fn corrections_fix_any_page_keep_the_source_footer_and_are_recorded() {
+        let v = TempVault::new("correct");
+        let root = v.path();
+        let t = archived_task(root, "DNS 등록");
+        ingest(
+            root,
+            &t,
+            vec![page("source", &t.title, "## 한 일\n- test1.com 을 1.2.3.4 에 등록"), page("topic", "DNS", "test1.com → 1.2.3.4")],
+        );
+        let pages = load_pages(root);
+        let src = pages.iter().find(|(m, _)| m.kind == "source").unwrap().0.clone();
+        let topic = pages.iter().find(|(m, _)| m.title == "DNS").unwrap().0.clone();
+        let fix = |m: &PageMeta, body: &str, hash: Option<String>| PageWrite {
+            kind: m.kind.clone(),
+            title: m.title.clone(),
+            body: body.into(),
+            summary: None,
+            tags: vec![],
+            sources: vec![],
+            base_hash: hash,
+            path: Some(m.path.clone()),
+        };
+        let req = |pages: Vec<PageWrite>| ApplyReq {
+            op: "correct".into(),
+            title: "IP 정정".into(),
+            task_id: None,
+            pages,
+            log: vec![],
+            correction: Some(CorrectionNote { wrong: "1.2.3.4".into(), right: "1.2.3.5".into(), reason: "오타".into() }),
+        };
+        // 해시가 없으면 고치지 않는다.
+        let r = apply(root, &req(vec![fix(&topic, "test1.com → 1.2.3.5", None)])).unwrap();
+        assert!(r.written.is_empty() && r.skipped.len() == 1);
+        let r = apply(
+            root,
+            &req(vec![
+                fix(&src, &format!("# {}\n\n## 한 일\n- test1.com 을 1.2.3.5 에 등록", t.title), Some(src.hash.clone())),
+                fix(&topic, "# DNS\n\ntest1.com → 1.2.3.5", Some(topic.hash.clone())),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(r.written.len(), 2, "{:?}", r.skipped);
+        let src_text = fs::read_to_string(root.join(WIKI_DIR).join(&src.path)).unwrap();
+        assert!(src_text.contains("1.2.3.5") && src_text.contains(SOURCE_FOOTER), "꼬리말을 지킨다");
+        assert!(src_text.contains("task_id:"), "소스 머리말을 지킨다");
+        let notes = fs::read_to_string(root.join(WIKI_DIR).join("CORRECTIONS.md")).unwrap();
+        assert!(notes.contains("- 틀린 내용: 1.2.3.4") && notes.contains("- 바른 내용: 1.2.3.5") && notes.contains("[[DNS]]"));
+        let log = fs::read_to_string(root.join(WIKI_DIR).join("log.md")).unwrap();
+        assert!(log.contains("correct | IP 정정"));
+    }
+
+    #[test]
+    fn reingest_does_not_overwrite_a_human_edited_source_page_blindly() {
+        let v = TempVault::new("protect");
+        let root = v.path();
+        let t = archived_task(root, "배포");
+        ingest(root, &t, vec![page("source", &t.title, "## 한 일\n- 처음 반영")]);
+        let rel = load_pages(root).into_iter().find(|(m, _)| m.kind == "source").unwrap().0.path;
+        let path = root.join(WIKI_DIR).join(&rel);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("ingest_body:"));
+        assert!(!load_pages(root).iter().any(|(m, _)| m.edited));
+        // 사람이 고친다.
+        fs::write(&path, text.replace("처음 반영", "사람이 바로잡음")).unwrap();
+        let meta = load_pages(root).into_iter().find(|(m, _)| m.path == rel).unwrap().0;
+        assert!(meta.edited);
+        // 그냥 다시 반영하면 덮어쓰지 않는다.
+        let r = ingest(root, &t, vec![page("source", &t.title, "## 한 일\n- 다시 반영")]);
+        assert!(r.written.is_empty());
+        assert!(r.skipped[0].reason.contains("사람이 고친"));
+        // 모델에게 지금 본문을 보여 주고(해시) 합치면 쓴다 — 그 뒤로는 고치지 않은 상태다.
+        let r = ingest(
+            root,
+            &t,
+            vec![PageWrite { base_hash: Some(meta.hash.clone()), ..page("source", &t.title, "## 한 일\n- 사람이 바로잡음\n- 새 사실") }],
+        );
+        assert_eq!(r.written.len(), 1);
+        assert!(!load_pages(root).into_iter().find(|(m, _)| m.path == rel).unwrap().0.edited);
     }
 }

@@ -14,8 +14,12 @@ import { CANCELED, runWithRetry } from "../runOnce";
 import { guessSummary, parsePageBlocks } from "./blocks";
 import { inCategory, narrowHits, taskCategories, type CatTask } from "./categories";
 import { extractWikiLinks, resolveLink } from "./links";
+import { correctionsBlock, parseCorrections, relevantCorrections, type CorrectionEntry } from "./corrections";
 import {
   CITE_LABEL,
+  CORRECT_MAX_TOKENS,
+  buildCorrectPrompt,
+  parseFix,
   FIND_MAX_TOKENS,
   FIND_THRESHOLD,
   READ_LABEL,
@@ -111,6 +115,17 @@ export async function ingestTask(o: IngestOptions): Promise<IngestOutcome> {
   const query = [title, tags.join(" "), segments(category).join(" "), head].join(" ");
   const related = await api.wikiSearch(o.root, query, 30).catch(() => [] as api.WikiHit[]);
   canceled(o.signal);
+  // 사람이 바로잡은 내용 — 원본에 옛 값이 남아 있어도 되살리지 않게 프롬프트에 싣는다.
+  const corrections = await readCorrections(o.root);
+  const bundleText = bundle.files.map((f) => f.text ?? "").join("\n");
+  const srcCorrections = correctionsBlock(
+    relevantCorrections(corrections, [bundle.sourceStem, ...related.slice(0, 10).map((h) => h.stem)], bundleText),
+  );
+  // 사람이 고친 소스 페이지면 그 본문을 보여 주고 고친 내용을 유지하며 합치게 한다(해시를 보내야 백엔드가 쓴다).
+  const existingSource = pages.find((p) => p.kind === "source" && p.taskId === o.taskId);
+  const editedSource =
+    existingSource?.edited ? (await api.wikiReadPages(o.root, [existingSource.path]).catch(() => []))[0] : undefined;
+  canceled(o.signal);
 
   const system = buildWikiSystemPrompt();
   const base = {
@@ -133,6 +148,8 @@ export async function ingestTask(o: IngestOptions): Promise<IngestOutcome> {
         depth: o.depth,
         maxPages: o.maxPages,
         inject: injectionFor("wiki.ingest", o.ai.packs, o.ai.settings),
+        corrections: srcCorrections,
+        edited: editedSource?.content,
       }),
     },
     { signal: o.signal },
@@ -160,8 +177,10 @@ export async function ingestTask(o: IngestOptions): Promise<IngestOutcome> {
       body: src.body,
       summary: plan?.summary || src.summary || guessSummary(src.body),
       tags: plan?.tags.length ? plan.tags : bundle.task.tags,
+      baseHash: editedSource?.hash ?? null,
     },
   ];
+  if (editedSource) notes.push("사람이 고친 소스 페이지 — 고친 내용을 유지하며 합쳤습니다");
 
   // ── 호출 B: 관련 페이지 ─────────────────────────────────────────────────
   const items = plan?.pages ?? [];
@@ -186,6 +205,9 @@ export async function ingestTask(o: IngestOptions): Promise<IngestOutcome> {
           pages,
           reingest: bundle.reingest,
           inject: injectionFor("wiki.ingest", o.ai.packs, o.ai.settings),
+          corrections: correctionsBlock(
+            relevantCorrections(corrections, items.map((it) => it.existing?.stem ?? it.title), current.map((c) => c.content).join("\n")),
+          ),
         }),
       },
       { signal: o.signal },
@@ -671,4 +693,132 @@ export async function aiLint(o: {
     })
     .catch(() => {});
   return issues;
+}
+
+/* ── 정정 ──────────────────────────────────────────────────────────────── */
+
+/** `Wiki/CORRECTIONS.md` 의 항목들. 없으면 빈 목록. */
+export async function readCorrections(root: string): Promise<CorrectionEntry[]> {
+  try {
+    const [page] = await api.wikiReadPages(root, ["CORRECTIONS.md"]);
+    return page ? parseCorrections(page.content) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 정정안 한 장 — 지금 본문(`before`)과 고친 본문(`after`). */
+export interface CorrectionProposal {
+  path: string;
+  title: string;
+  kind: api.WikiKind;
+  stem: string;
+  hash: string;
+  before: string;
+  after: string;
+}
+
+/** 정정할 페이지를 모은다 — 짚은 페이지, 틀린 문장이 그대로 나오는 페이지, 내용이 가까운 페이지 순으로 `cap` 장. */
+export async function correctionCandidates(o: {
+  root: string;
+  wrong: string;
+  right: string;
+  focus: string[];
+  cap?: number;
+}): Promise<api.WikiPageMeta[]> {
+  const cap = o.cap ?? 6;
+  const status = await api.wikiStatus(o.root, 0);
+  const pages = status.pages.filter((p) => p.kind !== "ledger");
+  const wrong = o.wrong.trim();
+  const [literal, near] = await Promise.all([
+    wrong.length >= 2 ? api.wikiSearch(o.root, `"${wrong.replace(/"/g, " ")}"`, 20, true).catch(() => []) : Promise.resolve([]),
+    api.wikiSearch(o.root, `${wrong} ${o.right}`.trim(), 10).catch(() => []),
+  ]);
+  const order = pickContextPages([o.focus, literal.map((h) => h.path), near.map((h) => h.path)], cap);
+  return order.map((path) => pages.find((p) => p.path === path)).filter((p): p is api.WikiPageMeta => !!p);
+}
+
+/**
+ * 정정안을 만든다 — 모은 페이지를 보여 주고 바로잡은 전체 본문을 받는다. 바꾼 것이 있는 페이지만 돌려준다.
+ * 쓰지 않는다 — 화면이 줄 단위로 견줘 보여 주고 사람이 고른 것만 `applyCorrection` 으로 쓴다.
+ */
+export async function proposeCorrection(o: {
+  root: string;
+  route: Route;
+  ai: PackSource;
+  wrong: string;
+  right: string;
+  reason: string;
+  context?: string;
+  focus: string[];
+  signal?: AbortSignal;
+  onStep?: (step: string) => void;
+}): Promise<{ proposals: CorrectionProposal[]; summary: string; looked: api.WikiPageMeta[] }> {
+  if (!o.right.trim()) throw new Error("바른 내용을 적어 주세요");
+  o.onStep?.("같은 내용을 담은 페이지 찾는 중");
+  const looked = await correctionCandidates({ root: o.root, wrong: o.wrong, right: o.right, focus: o.focus });
+  if (!looked.length) throw new Error("고칠 페이지를 찾지 못했습니다 — 페이지를 연 뒤 그 페이지에서 정정해 보세요");
+  const bodies = await api.wikiReadPages(o.root, looked.map((p) => p.path));
+  canceled(o.signal);
+  const pages = looked.map((p) => ({ meta: p, page: bodies.find((b) => b.path === p.path) })).filter((x) => !!x.page);
+  const corrections = await readCorrections(o.root);
+  o.onStep?.(`페이지 ${pages.length}장 바로잡는 중`);
+  const run = await runWithRetry(
+    {
+      model: o.route.model,
+      systemPrompt: buildWikiSystemPrompt(),
+      temperature: 0.1,
+      maxTokens: CORRECT_MAX_TOKENS,
+      prompt: buildCorrectPrompt({
+        wrong: o.wrong,
+        right: o.right,
+        reason: o.reason,
+        context: o.context,
+        pages: pages.map(({ meta, page }) => ({ stem: meta.stem, title: meta.title, kind: meta.kind, content: page!.content })),
+        corrections: correctionsBlock(relevantCorrections(corrections, looked.map((p) => p.stem), "")),
+        inject: injectionFor("wiki.correct", o.ai.packs, o.ai.settings),
+      }),
+    },
+    { signal: o.signal },
+  );
+  canceled(o.signal);
+  if (!run.ok && !run.text.trim()) throw new Error(run.error ?? "응답이 비어 있습니다");
+  const blocks = parsePageBlocks(run.text);
+  const proposals: CorrectionProposal[] = [];
+  pages.forEach(({ meta, page }, n) => {
+    const blk = blocks.get(String(n + 1));
+    // 잘린 블록은 쓰지 않는다 — 페이지를 반쪽으로 덮으면 내용을 잃는다.
+    if (!blk || !blk.complete || !blk.body.trim()) return;
+    const before = splitBody(page!.content);
+    const after = blk.body.trim();
+    if (normalize(before) === normalize(after)) return;
+    proposals.push({ path: meta.path, title: meta.title, kind: meta.kind, stem: meta.stem, hash: page!.hash, before, after });
+  });
+  return { proposals, summary: parseFix(run.text).summary, looked };
+}
+
+/** 고른 정정안을 쓴다 — 읽은 본문의 해시로만 쓰고(그사이 바뀌면 건너뜀), 정정 기록에 남긴다. */
+export async function applyCorrection(o: {
+  root: string;
+  proposals: CorrectionProposal[];
+  note: api.WikiCorrectionNote;
+  summary?: string;
+}): Promise<api.WikiApplyResult> {
+  return api.wikiApply(o.root, {
+    op: "correct",
+    title: o.summary || `정정 — ${o.note.right.slice(0, 40)}`,
+    pages: o.proposals.map((p) => ({ kind: p.kind, title: p.title, body: p.after, path: p.path, baseHash: p.hash })),
+    correction: o.note,
+    log: o.note.reason ? [`사유: ${o.note.reason}`] : [],
+  });
+}
+
+/** 머리말을 뗀 본문. */
+function splitBody(text: string): string {
+  return text.replace(/^---[\s\S]*?\n---\s*\n?/, "").trim();
+}
+
+/** 비교용 — 줄 끝 공백 · 빈 줄 수를 무시한다. */
+function normalize(text: string): string {
+  return text.replace(/\r\n/g, "\n").split("\n").map((l) => l.trimEnd()).filter(Boolean).join("\n");
 }

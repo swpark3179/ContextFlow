@@ -627,6 +627,7 @@ mod tests {
             tags: vec![],
             sources: vec![],
             base_hash: None,
+            path: None,
         }
     }
 
@@ -640,6 +641,7 @@ mod tests {
                 task_id: Some(t.id.clone()),
                 pages,
                 log: vec![],
+                correction: None,
             },
         )
         .unwrap();
@@ -958,6 +960,7 @@ mod tests {
             source_sig: None,
             links: vec![],
             hash: String::new(),
+            edited: false,
         }
     }
 

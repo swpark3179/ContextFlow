@@ -8,6 +8,7 @@ import { openCategoryHub, reportObsidianOpen, useStore } from "../store/useStore
 import { routeInfo, useAi } from "../store/aiStore";
 import { useWiki, type QueueItem } from "../store/wikiStore";
 import { AskPanel } from "./wiki/AskPanel";
+import { CorrectPanel, type CorrectInit } from "./wiki/CorrectPanel";
 import {
   catLabel,
   KIND_LABEL,
@@ -129,6 +130,8 @@ export default function Wiki() {
   const { vault } = s.settings;
   const [tab, setTab] = useState<Tab>("page");
   const [open, setOpen] = useState<string | null>(null);
+  /** 정정 패널 — 페이지의 고른 문장 · 답 · 점검 지적에서 연다. */
+  const [correct, setCorrect] = useState<CorrectInit | null>(null);
   /** AI 답의 근거 문장 — 열린 페이지에서 칠한다. `n` 은 같은 문장을 다시 눌러도 다시 굴리게. */
   const [quote, setQuote] = useState<{ path: string; text: string; n: number } | null>(null);
   const [query, setQuery] = useState("");
@@ -800,15 +803,40 @@ export default function Wiki() {
         */}
         <div style={{ position: "relative", flex: 1, minHeight: 0, overflow: "hidden" }}>
           <div className="cf-mv" style={panel("page")} aria-hidden={tab !== "page"}>
-            <PagePanel path={open} onOpen={openPage} cats={cats} quote={quote && quote.path === open ? quote : null} />
+            <PagePanel
+              path={open}
+              onOpen={openPage}
+              cats={cats}
+              quote={quote && quote.path === open ? quote : null}
+              onCorrect={setCorrect}
+              onGone={() => setOpen(null)}
+            />
           </div>
           <div className="cf-mv" style={panel("ask")} aria-hidden={tab !== "ask"}>
-            <AskPanel onOpen={openPage} cats={cats} onQuote={openQuote} />
+            <AskPanel
+              onOpen={openPage}
+              cats={cats}
+              onQuote={openQuote}
+              onCorrect={(c) =>
+                setCorrect({ wrong: "", paths: c.paths, context: `질문: ${c.question}\n\n답: ${c.answer}`, from: "answer" })
+              }
+            />
           </div>
           {lintSeen && (
             <div className="cf-mv" style={panel("lint")} aria-hidden={tab !== "lint"}>
-              <LintPanel onOpen={openPage} />
+              <LintPanel onOpen={openPage} onCorrect={setCorrect} />
             </div>
+          )}
+          {/* 정정 — 오른쪽에서 미끄러져 들어와 지금 패널 위에 덮인다. 닫으면 보던 패널 그대로. */}
+          {correct && (
+            <CorrectPanel
+              key={JSON.stringify(correct)}
+              init={correct}
+              onClose={() => setCorrect(null)}
+              onOpen={(p) => {
+                openPage(p);
+              }}
+            />
           )}
         </div>
       </div>

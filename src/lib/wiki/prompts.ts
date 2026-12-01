@@ -134,6 +134,10 @@ export interface SourcePromptInput {
   maxPages: number;
   /** 프롬프트 팩 주입 블록(이미 조립된 것). 비어 있으면 생략. */
   inject: string;
+  /** 지켜야 할 정정(`correctionsBlock`). */
+  corrections?: string;
+  /** 이 업무의 소스 페이지를 사람이 고쳤다 — 그 본문(고친 내용을 유지하며 합친다). */
+  edited?: string;
 }
 
 /** 호출 A — 소스 페이지 + 계획. */
@@ -149,6 +153,20 @@ export function buildSourcePrompt(i: SourcePromptInput): string {
     "",
     renderBundle(i.bundle),
     relatedBlock(i.related, i.pages),
+    i.edited
+      ? [
+          "# 지금 소스 페이지 (사람이 고친 내용이 있습니다)",
+          "",
+          "아래는 지금 위키에 있는 이 업무의 소스 페이지입니다. 사람이 바로잡은 문장은 원본과 달라도 **그대로 유지**하고,",
+          "원본에서 새로 생긴 사실만 더해 소스 페이지 전체를 다시 씁니다.",
+          "",
+          `<page name="${stem}">`,
+          escapeDelims(cap(i.edited, EXISTING_PAGE_CAP)),
+          "</page>",
+          "",
+        ].join("\n")
+      : "",
+    i.corrections ?? "",
     i.inject,
     "# 출력 형식 (반드시 지킬 것)",
     "",
@@ -262,6 +280,8 @@ export interface IntegratePromptInput {
   pages: WikiPageMeta[];
   reingest: boolean;
   inject: string;
+  /** 지켜야 할 정정(`correctionsBlock`). */
+  corrections?: string;
 }
 
 /** 호출 B — 계획된 페이지들을 한 번에 쓴다. */
@@ -295,6 +315,7 @@ export function buildIntegratePrompt(i: IntegratePromptInput): string {
     "",
     escapeDelims(cap(i.sourceBody, EXISTING_PAGE_CAP)),
     "",
+    i.corrections ?? "",
     "# 고칠 페이지",
     "",
     ...items,
@@ -682,4 +703,77 @@ export function historyTurns(history: ChatTurnText[]): { role: "user" | "assista
     { role: "user" as const, content: t.q },
     { role: "assistant" as const, content: t.a || "(답 없음)" },
   ]);
+}
+
+/* ── 정정 — 잘못 저장된 내용을 바로잡는다 ─────────────────────────────── */
+
+export const FIX_LABEL = "wikifix";
+export const CORRECT_MAX_TOKENS = 16_384;
+
+export interface CorrectPage {
+  stem: string;
+  title: string;
+  kind: WikiKind;
+  content: string;
+}
+
+/**
+ * 정정 — 사람이 짚은 잘못(틀린 내용 → 바른 내용)을, 같은 내용을 담은 페이지에서 모두 바로잡게 한다. 페이지마다
+ * 고친 **전체 본문**을 블록으로 받는다(부분 패치는 모델이 자주 어긋낸다). 바꿀 것이 없는 페이지는 블록을 쓰지 않는다.
+ * 고친 것은 화면이 줄 단위로 견줘 보여 주고 사람이 페이지마다 고른다 — 모델의 답을 그대로 쓰지 않는다.
+ */
+export function buildCorrectPrompt(i: {
+  wrong: string;
+  right: string;
+  reason: string;
+  /** 정정을 부른 맥락(AI 답 · 점검 지적). */
+  context?: string;
+  pages: CorrectPage[];
+  corrections: string;
+  inject: string;
+}): string {
+  const blocks = i.pages.map((p, n) => {
+    const text = cap(p.content.replace(/^---[\s\S]*?\n---\s*\n?/, "").trim(), EXISTING_PAGE_CAP);
+    return [`<page n="${n + 1}" name="${p.stem}" title="${p.title}" kind="${KIND_LABEL[p.kind] ?? p.kind}">`, escapeDelims(text), "</page>", ""].join("\n");
+  });
+  return [
+    "# 정정할 내용",
+    "",
+    i.wrong.trim() ? `- 틀린 내용: ${i.wrong.trim()}` : "- 틀린 내용: (아래 바른 내용과 어긋나는 서술)",
+    `- 바른 내용: ${i.right.trim()}`,
+    i.reason.trim() ? `- 사유: ${i.reason.trim()}` : "",
+    i.context?.trim() ? ["", "# 정정을 부른 맥락", "", cap(i.context.trim(), 2_000)].join("\n") : "",
+    "",
+    i.corrections,
+    "# 페이지",
+    "",
+    ...blocks,
+    i.inject,
+    "# 할 일",
+    "",
+    "- 위 페이지에서 틀린 내용(또는 바른 내용과 어긋나는 서술)을 모두 찾아 바른 내용으로 고칩니다.",
+    "- 고치는 것은 그 서술뿐입니다. 다른 문장 · 구조 · 링크 · 마크다운은 한 글자도 바꾸지 않습니다. 요약하거나 다시 쓰지 않습니다.",
+    "- 같은 사실에서 따라 나온 값(계산 · 다른 표현)도 함께 맞춥니다. 확실하지 않으면 고치지 않습니다.",
+    "- 바꿀 것이 있는 페이지만, 고친 **전체 본문**을 아래 구분자 사이에 씁니다(번호는 페이지의 n).",
+    "",
+    "<<<PAGE 1>>>",
+    "(고친 전체 본문 — 머리말(---) 없이 `# 제목` 부터)",
+    "<<<END>>>",
+    "",
+    `- 맨 마지막에 \`\`\`${FIX_LABEL} 펜스 하나를 둡니다: 무엇을 고쳤는지 한 줄 요약과, 고칠 것이 없던 페이지 번호.`,
+    "",
+    "```" + FIX_LABEL,
+    '{"summary": "1.2.3.4 를 1.2.3.5 로 바로잡음", "unchanged": [2]}',
+    "```",
+  ]
+    .filter((x) => x !== "")
+    .join("\n");
+}
+
+export function parseFix(text: string): { summary: string; unchanged: number[] } {
+  const v = extractFencedJson(text, FIX_LABEL)?.value as { summary?: unknown; unchanged?: unknown } | undefined;
+  return {
+    summary: typeof v?.summary === "string" ? v.summary.trim() : "",
+    unchanged: Array.isArray(v?.unchanged) ? v!.unchanged.filter((x): x is number => typeof x === "number") : [],
+  };
 }
