@@ -17,6 +17,8 @@ mod snapshot;
 mod sse;
 mod vault;
 mod wiki;
+mod wiki_search;
+mod wiki_edit;
 
 use ai_settings::{AiSettings, FabrixConfig, ModelSlots};
 use error::{AppError, Result};
@@ -806,6 +808,12 @@ pub fn run() {
             wiki::wiki_apply,
             wiki::wiki_relink,
             wiki::wiki_lint_local,
+            wiki_edit::wiki_edit,
+            wiki_edit::wiki_history,
+            wiki_edit::wiki_history_read,
+            wiki_edit::wiki_restore,
+            wiki_edit::wiki_delete,
+            wiki_edit::wiki_rename,
             iwms::iwms_connect,
             iwms::iwms_status,
             iwms::iwms_disconnect,

@@ -401,6 +401,11 @@ svg {
 .cf-screen-f {
   animation: cfFadeIn var(--m-base) linear backwards;
 }
+/* AI 답의 근거 문장 — 위키 페이지에서 칠한다(`lib/textHighlight.ts`, CSS Custom Highlight API). 형광펜과 같은 노랑. */
+::highlight(cf-quote) {
+  background-color: rgba(255, 205, 64, 0.55);
+  color: inherit;
+}
 .cf-enter {
   animation: cfEnter var(--m-base) var(--e-out) backwards;
 }

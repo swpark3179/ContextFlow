@@ -117,7 +117,19 @@ const closeSteps = (steps: Step[], now: number) => steps.map((x) => (x.end ? x :
  * `askCat`) — 대화 중에 페이지 칩을 눌러 화면 거르기가 바뀌어도 대화의 범위가 몰래 바뀌지 않게.
  * 고정은 [대화 초기화] · 위키 화면을 떠날 때 풀린다. `cats` 는 위키 화면이 만든 카테고리 계산이다.
  */
-export function AskPanel({ onOpen, cats }: { onOpen: (path: string) => void; cats: WikiCats }) {
+export function AskPanel({
+  onOpen,
+  cats,
+  onQuote,
+  onCorrect,
+}: {
+  onOpen: (path: string) => void;
+  cats: WikiCats;
+  /** 근거 문장을 누르면 그 페이지를 열어 문장을 칠한다. */
+  onQuote?: (path: string, quote: string) => void;
+  /** 답이 틀렸다 — 정정 흐름을 연다(근거 페이지 · 답과 함께). */
+  onCorrect?: (ctx: { question: string; answer: string; paths: string[] }) => void;
+}) {
   const s = useStore();
   const ai = useAi();
   const info = routeInfo(ai, "wiki.query");
@@ -364,6 +376,17 @@ export function AskPanel({ onOpen, cats }: { onOpen: (path: string) => void; cat
                 first={n === 0}
                 byId={byId}
                 onOpen={onOpen}
+                onQuote={onQuote}
+                onCorrect={
+                  onCorrect && t.out
+                    ? () =>
+                        onCorrect({
+                          question: t.question,
+                          answer: t.out!.answer,
+                          paths: (t.out!.cited.length ? t.out!.cited : t.out!.used).map((p) => p.path),
+                        })
+                    : undefined
+                }
                 onSave={() => save(t)}
                 onCancel={cancel}
                 onRetry={() => {
@@ -615,6 +638,8 @@ function TurnView({
   first,
   byId,
   onOpen,
+  onQuote,
+  onCorrect,
   onSave,
   onRetry,
   onCancel,
@@ -623,6 +648,8 @@ function TurnView({
   first: boolean;
   byId: Map<string, api.TaskMeta>;
   onOpen: (path: string) => void;
+  onQuote?: (path: string, quote: string) => void;
+  onCorrect?: () => void;
   onSave: () => void;
   onRetry: () => void;
   onCancel: () => void;
@@ -927,6 +954,43 @@ function TurnView({
           {web.length > 0 && (
             <WebChips sources={web} cited={out.webCited.length > 0} from={shown.length + 1} delay={delay} />
           )}
+          {(out.quotes?.length ?? 0) > 0 && (
+            <div
+              className="cf-enter"
+              style={{ flexBasis: "100%", display: "flex", flexDirection: "column", gap: 3, marginTop: 4, ...delay(shown.length + web.length + 1) }}
+            >
+              <span style={{ ...hint, fontSize: 11 }}>근거 문장 — 누르면 페이지에서 칠해 보여 줍니다</span>
+              {out.quotes!.map((q, i) => (
+                <Box
+                  key={i}
+                  role="link"
+                  tabIndex={0}
+                  className="cf-focus"
+                  title={`${q.title} 에서 이 문장을 찾아 칠합니다`}
+                  onClick={() => (onQuote ? onQuote(q.path, q.quote) : onOpen(q.path))}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") (onQuote ? onQuote(q.path, q.quote) : onOpen(q.path));
+                  }}
+                  style={{
+                    display: "flex",
+                    gap: 8,
+                    alignItems: "baseline",
+                    fontSize: 12,
+                    padding: "3px 8px",
+                    borderLeft: "3px solid rgba(255,205,64,.9)",
+                    background: "#fffbea",
+                    borderRadius: "0 4px 4px 0",
+                    cursor: "pointer",
+                    maxWidth: 820,
+                  }}
+                  hover={{ background: "#fff4c7" }}
+                >
+                  <span style={{ color: "#3a3630", flex: 1, minWidth: 0 }}>“{q.quote}”</span>
+                  <span style={{ fontSize: 11, color: "#2f5cbb", whiteSpace: "nowrap", flex: "0 0 auto" }}>{q.title}</span>
+                </Box>
+              ))}
+            </div>
+          )}
           <span className="cf-enter" style={{ marginLeft: "auto", ...delay(shown.length + web.length + 2) }}>
             {turn.saved ? (
               <Box
@@ -943,9 +1007,21 @@ function TurnView({
                 저장하는 중
               </span>
             ) : (
-              <Box style={smallBtn} hover={{ background: "#f2efe9" }} onClick={onSave}>
-                위키에 저장
-              </Box>
+              <span style={{ display: "inline-flex", gap: 4 }}>
+                {onCorrect && (
+                  <Box
+                    style={{ ...smallBtn, color: "#8f5d17", border: "1px solid #eeddc0" }}
+                    hover={{ background: "#fbf3e6" }}
+                    title="답이나 근거 페이지에 틀린 내용이 있으면 바로잡습니다 — 같은 내용을 담은 페이지를 함께 고칩니다"
+                    onClick={onCorrect}
+                  >
+                    틀린 내용 정정
+                  </Box>
+                )}
+                <Box style={smallBtn} hover={{ background: "#f2efe9" }} onClick={onSave}>
+                  위키에 저장
+                </Box>
+              </span>
             )}
           </span>
         </div>

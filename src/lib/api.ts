@@ -610,7 +610,7 @@ export const importDayLog = (
 // -- LLM 위키 (src-tauri/src/wiki.rs) ---------------------------------------
 
 /** 페이지 유형. 순서가 색인의 순서다(절차가 맨 앞). */
-export type WikiKind = "procedure" | "topic" | "entity" | "source" | "answer";
+export type WikiKind = "procedure" | "topic" | "entity" | "source" | "answer" | "ledger";
 
 export interface WikiPageMeta {
   /** `Wiki/` 기준 경로. 예: `procedures/배포 절차.md` */
@@ -631,6 +631,8 @@ export interface WikiPageMeta {
   /** 본문에서 나가는 위키링크의 대상. */
   links: string[];
   hash: string;
+  /** 소스 페이지: 반영 뒤 사람이 고쳤다 — 재반영이 고친 내용을 유지하며 합친다. */
+  edited?: boolean;
 }
 
 export interface WikiSourceState {
@@ -687,6 +689,10 @@ export interface WikiHit {
   summary: string;
   score: number;
   snippet: string;
+  /** 일치한 줄(최대 3) — `[글, 일치인가]` 조각. 하이라이트용(`wiki_search.rs`). */
+  lines?: [string, boolean][][];
+  tags?: string[];
+  updated?: string;
 }
 
 export interface WikiPageWrite {
@@ -698,14 +704,38 @@ export interface WikiPageWrite {
   sources?: string[];
   /** 모델에게 보여 준 기존 내용의 해시. 없는데 같은 이름이 있으면 백엔드가 덧붙인다. */
   baseHash?: string | null;
+  /** 정정(`correct`)만: 고칠 기존 페이지의 경로. */
+  path?: string | null;
+}
+
+/** 정정 한 건 — `Wiki/CORRECTIONS.md` 에 남는다. */
+export interface WikiCorrectionNote {
+  wrong: string;
+  right: string;
+  reason: string;
 }
 
 export interface WikiApplyReq {
-  op: "ingest" | "query" | "lint";
+  op: "ingest" | "query" | "lint" | "correct";
   title: string;
   taskId?: string | null;
   pages: WikiPageWrite[];
   log?: string[];
+  correction?: WikiCorrectionNote | null;
+}
+
+/** 이전 판 하나(`.history/<stamp>/`). */
+export interface WikiHistoryEntry {
+  stamp: string;
+  at: string;
+  size: number;
+  hash: string;
+}
+
+export interface WikiEditResult {
+  path: string;
+  stem: string;
+  hash: string;
 }
 
 export interface WikiApplyResult {
@@ -727,8 +757,27 @@ export const wikiReadSource = (root: string, taskId: string) =>
   invoke<WikiSourceBundle>("wiki_read_source", { root, taskId });
 export const wikiReadPages = (root: string, paths: string[]) =>
   invoke<WikiPage[]>("wiki_read_pages", { root, paths });
-export const wikiSearch = (root: string, query: string, limit?: number) =>
-  invoke<WikiHit[]>("wiki_search", { root, query, limit });
+/**
+ * 로컬 BM25 검색. `syntax` 를 켜면 질의 문법(`"정확한 구"` · `-제외` · `kind:절차` · `tag:x` · `since:2026-11`)을
+ * 읽는다 — 위키 화면의 검색 칸만 켠다. AI 파이프라인은 자연어 질문을 그대로 넣으므로 끈다(기본).
+ */
+export const wikiSearch = (root: string, query: string, limit?: number, syntax = false) =>
+  invoke<WikiHit[]>("wiki_search", { root, query, limit, syntax });
+
+// -- 위키 정정 (`wiki_edit.rs`) — 모두 읽은 본문의 해시가 맞을 때만 쓴다(아니면 `conflict`).
+
+export const wikiEdit = (root: string, path: string, body: string, baseHash: string, summary?: string, reason?: string) =>
+  invoke<WikiEditResult>("wiki_edit", { root, path, body, baseHash, summary: summary ?? null, reason: reason ?? null });
+export const wikiHistory = (root: string, path: string) => invoke<WikiHistoryEntry[]>("wiki_history", { root, path });
+export const wikiHistoryRead = (root: string, stamp: string, path: string) =>
+  invoke<string>("wiki_history_read", { root, stamp, path });
+/** 지운 페이지를 되살릴 때는 `baseHash` 가 빈 값. */
+export const wikiRestore = (root: string, stamp: string, path: string, baseHash: string) =>
+  invoke<WikiEditResult>("wiki_restore", { root, stamp, path, baseHash });
+export const wikiDelete = (root: string, path: string, baseHash: string, reason?: string) =>
+  invoke<void>("wiki_delete", { root, path, baseHash, reason: reason ?? null });
+export const wikiRename = (root: string, path: string, baseHash: string, title: string) =>
+  invoke<WikiEditResult>("wiki_rename", { root, path, baseHash, title });
 export const wikiApply = (root: string, req: WikiApplyReq) =>
   invoke<WikiApplyResult>("wiki_apply", { root, req });
 export const wikiRelink = (root: string, archDays: number) =>

@@ -8,6 +8,7 @@ import { openCategoryHub, reportObsidianOpen, useStore } from "../store/useStore
 import { routeInfo, useAi } from "../store/aiStore";
 import { useWiki, type QueueItem } from "../store/wikiStore";
 import { AskPanel } from "./wiki/AskPanel";
+import { CorrectPanel, type CorrectInit } from "./wiki/CorrectPanel";
 import {
   catLabel,
   KIND_LABEL,
@@ -27,7 +28,45 @@ const TABS: [Tab, string][] = [
 ];
 
 /** 분류 트리의 순서 — 색인(index.md)과 같다. 절차가 맨 앞이다. */
-const ORDER: api.WikiKind[] = ["procedure", "topic", "entity", "source", "answer"];
+const ORDER: api.WikiKind[] = ["procedure", "topic", "entity", "source", "answer", "ledger"];
+
+/** 최근 본 페이지 수. */
+const RECENT_MAX = 6;
+
+function loadRecent(vault: string): string[] {
+  try {
+    const raw = localStorage.getItem(`cf.wiki.recent:${vault}`);
+    const v = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, RECENT_MAX) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecent(vault: string, list: string[]) {
+  try {
+    localStorage.setItem(`cf.wiki.recent:${vault}`, JSON.stringify(list));
+  } catch {
+    /* 저장소를 못 쓰는 환경 — 이번 실행 동안만 기억한다 */
+  }
+}
+
+/** 검색 결과의 일치 줄 — 일치 조각을 형광펜으로. */
+function HitLine({ parts }: { parts: [string, boolean][] }) {
+  return (
+    <div style={{ fontSize: 11, color: "#6a665e", lineHeight: 1.55, marginTop: 2, wordBreak: "break-word" }}>
+      {parts.map(([text, on], i) =>
+        on ? (
+          <mark key={i} style={{ background: "rgba(255,205,64,.45)", color: "#3a3630", borderRadius: 2, padding: "0 1px" }}>
+            {text}
+          </mark>
+        ) : (
+          <span key={i}>{text}</span>
+        ),
+      )}
+    </div>
+  );
+}
 
 /** 검색 결과를 보이는 최대 건수. */
 const HIT_MAX = 30;
@@ -91,12 +130,24 @@ export default function Wiki() {
   const { vault } = s.settings;
   const [tab, setTab] = useState<Tab>("page");
   const [open, setOpen] = useState<string | null>(null);
+  /** 정정 패널 — 페이지의 고른 문장 · 답 · 점검 지적에서 연다. */
+  const [correct, setCorrect] = useState<CorrectInit | null>(null);
+  /** AI 답의 근거 문장 — 열린 페이지에서 칠한다. `n` 은 같은 문장을 다시 눌러도 다시 굴리게. */
+  const [quote, setQuote] = useState<{ path: string; text: string; n: number } | null>(null);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<api.WikiHit[] | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({
     source: true,
     answer: true,
+    ledger: true,
   });
+  /** 검색의 유형 거르기(칩). 질의에 `kind:` 로 붙여 보낸다. */
+  const [kindFilter, setKindFilter] = useState<api.WikiKind | null>(null);
+  /** 키보드로 고른 결과(↑↓ · Enter). */
+  const [activeHit, setActiveHit] = useState(0);
+  const hitList = useRef<HTMLDivElement | null>(null);
+  const [recent, setRecent] = useState<string[]>(() => loadRecent(vault));
+  useEffect(() => setRecent(loadRecent(vault)), [vault]);
   /** 점검 패널은 처음 열 때 올린다 — 위키 화면에 들어올 때마다 점검부터 돌릴 이유가 없다. */
   const [lintSeen, setLintSeen] = useState(false);
   const pick = (k: Tab) => {
@@ -157,7 +208,8 @@ export default function Wiki() {
   // 가 잠깐 잘못 뜬다. 거르지 않을 때는 `narrowHits` 가 30건으로 자른다. 그래서 거르기를 켜고 끄거나
   // 다른 카테고리로 바꿔도 다시 받지 않는다.
   useEffect(() => {
-    const q = query.trim();
+    const q = [query.trim(), kindFilter ? `kind:${kindFilter}` : ""].filter(Boolean).join(" ");
+    setActiveHit(0);
     if (!q) {
       setHits(null);
       return;
@@ -166,7 +218,7 @@ export default function Wiki() {
     const limit = pickable ? Math.max(HIT_MAX, pages.length) : HIT_MAX;
     const t = window.setTimeout(() => {
       void api
-        .wikiSearch(vault, q, limit)
+        .wikiSearch(vault, q, limit, true)
         .then((r) => alive && setHits(r))
         .catch(() => alive && setHits([]));
     }, 180);
@@ -176,7 +228,7 @@ export default function Wiki() {
     };
     // pages 는 w.status 에서 나온다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, vault, w.status, pickable]);
+  }, [query, kindFilter, vault, w.status, pickable]);
   /** 거르는 중이면 그 카테고리의 결과만, 거른 뒤에 자른다. `검색 결과 n` 도 이 수다. */
   const shownHits = useMemo(
     () => hits && narrowHits(hits, filtering ? cats.shown.map((p) => p.path) : null, HIT_MAX),
@@ -207,7 +259,22 @@ export default function Wiki() {
   const openPage = (path: string) => {
     setOpen(path);
     setTab("page");
+    setRecent((cur) => {
+      const next = [path, ...cur.filter((p) => p !== path)].slice(0, RECENT_MAX);
+      saveRecent(vault, next);
+      return next;
+    });
   };
+  const openQuote = (path: string, text: string) => {
+    openPage(path);
+    setQuote((q) => ({ path, text, n: (q?.n ?? 0) + 1 }));
+  };
+  // 키보드로 고른 결과가 보이게 굴린다.
+  useEffect(() => {
+    hitList.current?.querySelector<HTMLElement>(`[data-hit="${activeHit}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [activeHit]);
+  /** 결과가 있는 유형만 칩으로 — 전체 페이지 기준. */
+  const kindsPresent = ORDER.filter((k) => pages.some((p) => p.kind === k));
 
   /**
    * 패널 셋은 늘 그려 두고 고른 것만 보인다 — 대화 · 점검 결과(AI 검토 포함) · 페이지 스크롤이 탭을
@@ -328,7 +395,27 @@ export default function Wiki() {
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="위키 검색 — 제목 · 요약 · 본문"
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              const n = shownHits?.length ?? 0;
+              if (e.key === "ArrowDown" && n) {
+                e.preventDefault();
+                setActiveHit((i) => Math.min(n - 1, i + 1));
+              } else if (e.key === "ArrowUp" && n) {
+                e.preventDefault();
+                setActiveHit((i) => Math.max(0, i - 1));
+              } else if (e.key === "Enter" && n) {
+                e.preventDefault();
+                openPage(shownHits![Math.min(activeHit, n - 1)]!.path);
+              } else if (e.key === "Escape" && (query || kindFilter)) {
+                e.preventDefault();
+                e.stopPropagation();
+                setQuery("");
+                setKindFilter(null);
+              }
+            }}
+            title={'질의 문법: "정확한 구" · -제외어 · kind:절차 · tag:이름 · since:2026-11  —  ↑↓ 로 고르고 Enter 로 열기'}
+            placeholder={'위키 검색 — "정확한 구" · -제외 · tag:이름'}
             style={{
               marginTop: 8,
               width: "100%",
@@ -343,9 +430,48 @@ export default function Wiki() {
             }}
             focusStyle={{ borderColor: "#3a6fd8", boxShadow: "0 0 0 2px #e6eefc" }}
           />
+          {(query.trim() || kindFilter) && kindsPresent.length > 1 && (
+            <div className="cf-fade" role="radiogroup" aria-label="유형으로 거르기" style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 7 }}>
+              {([null, ...kindsPresent] as (api.WikiKind | null)[]).map((k) => {
+                const on = kindFilter === k;
+                return (
+                  <Box
+                    key={k ?? "all"}
+                    role="radio"
+                    aria-checked={on}
+                    tabIndex={0}
+                    onClick={() => setKindFilter(k)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setKindFilter(k);
+                      }
+                    }}
+                    className="cf-focus"
+                    style={{
+                      height: 20,
+                      padding: "0 7px",
+                      display: "flex",
+                      alignItems: "center",
+                      borderRadius: 10,
+                      fontSize: 11,
+                      cursor: "pointer",
+                      border: `1px solid ${on ? "#cddcf8" : "#e2ddd3"}`,
+                      background: on ? "#eef3fd" : "#fff",
+                      color: on ? "#2f5cbb" : "#6a665e",
+                      fontWeight: on ? 600 : 400,
+                      transition: "background var(--m-quick) linear, border-color var(--m-quick) linear",
+                    }}
+                  >
+                    {k ? KIND_LABEL[k] : "전체"}
+                  </Box>
+                );
+              })}
+            </div>
+          )}
         </div>
 
-        <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
+        <div ref={hitList} style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
           {shownHits ? (
             <>
               <div style={head}>검색 결과 {shownHits.length}</div>
@@ -365,27 +491,77 @@ export default function Wiki() {
                 ) : (
                   <div style={{ ...hint, padding: "0 12px" }}>찾지 못했습니다.</div>
                 ))}
-              {shownHits.map((h) => (
-                <Box
-                  key={h.path}
-                  onClick={() => openPage(h.path)}
-                  style={{
-                    padding: "6px 12px",
-                    cursor: "pointer",
-                    background: open === h.path ? "#eef3fd" : "transparent",
-                  }}
-                  hover={{ background: open === h.path ? "#eef3fd" : "#f2efe9" }}
-                >
-                  <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                    <KindChip kind={h.kind} />
-                    <span style={{ fontSize: 12.5, fontWeight: 500, minWidth: 0 }}>{h.title}</span>
-                  </div>
-                  <div style={{ ...hint, fontSize: 11, marginTop: 2 }}>{h.snippet}</div>
-                </Box>
-              ))}
+              {shownHits.map((h, i) => {
+                const on = open === h.path;
+                const kb = i === activeHit;
+                return (
+                  <Box
+                    key={h.path}
+                    data-hit={i}
+                    onClick={() => openPage(h.path)}
+                    onMouseEnter={() => setActiveHit(i)}
+                    className="cf-enter"
+                    style={{
+                      padding: "6px 12px",
+                      cursor: "pointer",
+                      background: on ? "#eef3fd" : kb ? "#f4f1ec" : "transparent",
+                      borderLeft: `2px solid ${kb ? "#3a6fd8" : "transparent"}`,
+                      animationDelay: `${Math.min(i, 10) * 18}ms`,
+                    }}
+                    hover={{ background: on ? "#eef3fd" : "#f2efe9" }}
+                  >
+                    <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                      <KindChip kind={h.kind} />
+                      <span style={{ fontSize: 12.5, fontWeight: 500, minWidth: 0 }}>{h.title}</span>
+                      {h.updated && (
+                        <span style={{ marginLeft: "auto", fontSize: 10.5, color: "#a09a8f", flex: "0 0 auto" }}>
+                          {h.updated.slice(0, 10)}
+                        </span>
+                      )}
+                    </div>
+                    {h.lines?.length ? (
+                      h.lines.map((parts, j) => <HitLine key={j} parts={parts} />)
+                    ) : (
+                      <div style={{ ...hint, fontSize: 11, marginTop: 2 }}>{h.snippet}</div>
+                    )}
+                  </Box>
+                );
+              })}
             </>
           ) : (
-            ORDER.filter((k) => grouped[k]?.length).map((k) => (
+            <>
+            {recent.some((r) => pages.some((p) => p.path === r)) && (
+              <div>
+                <div style={head}>최근 본 페이지</div>
+                {recent
+                  .map((r) => pages.find((p) => p.path === r))
+                  .filter((p): p is api.WikiPageMeta => !!p)
+                  .map((p) => (
+                    <Box
+                      key={p.path}
+                      title={p.summary}
+                      onClick={() => openPage(p.path)}
+                      style={{
+                        padding: "3px 12px 3px 14px",
+                        fontSize: 12.5,
+                        cursor: "pointer",
+                        display: "flex",
+                        gap: 6,
+                        alignItems: "center",
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        background: open === p.path ? "#eef3fd" : "transparent",
+                        color: open === p.path ? "#2f5cbb" : "#23211e",
+                      }}
+                      hover={{ background: open === p.path ? "#eef3fd" : "#f2efe9" }}
+                    >
+                      <KindChip kind={p.kind} />
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{p.title}</span>
+                    </Box>
+                  ))}
+              </div>
+            )}
+            {ORDER.filter((k) => grouped[k]?.length).map((k) => (
               <div key={k}>
                 <Box
                   onClick={() => setCollapsed((c) => ({ ...c, [k]: !c[k] }))}
@@ -417,7 +593,8 @@ export default function Wiki() {
                     </Box>
                   ))}
               </div>
-            ))
+            ))}
+            </>
           )}
           {!shownHits && pages.length === 0 && (
             <div style={{ ...hint, padding: "10px 12px" }}>아직 위키 페이지가 없습니다.</div>
@@ -626,15 +803,40 @@ export default function Wiki() {
         */}
         <div style={{ position: "relative", flex: 1, minHeight: 0, overflow: "hidden" }}>
           <div className="cf-mv" style={panel("page")} aria-hidden={tab !== "page"}>
-            <PagePanel path={open} onOpen={openPage} cats={cats} />
+            <PagePanel
+              path={open}
+              onOpen={openPage}
+              cats={cats}
+              quote={quote && quote.path === open ? quote : null}
+              onCorrect={setCorrect}
+              onGone={() => setOpen(null)}
+            />
           </div>
           <div className="cf-mv" style={panel("ask")} aria-hidden={tab !== "ask"}>
-            <AskPanel onOpen={openPage} cats={cats} />
+            <AskPanel
+              onOpen={openPage}
+              cats={cats}
+              onQuote={openQuote}
+              onCorrect={(c) =>
+                setCorrect({ wrong: "", paths: c.paths, context: `질문: ${c.question}\n\n답: ${c.answer}`, from: "answer" })
+              }
+            />
           </div>
           {lintSeen && (
             <div className="cf-mv" style={panel("lint")} aria-hidden={tab !== "lint"}>
-              <LintPanel onOpen={openPage} />
+              <LintPanel onOpen={openPage} onCorrect={setCorrect} />
             </div>
+          )}
+          {/* 정정 — 오른쪽에서 미끄러져 들어와 지금 패널 위에 덮인다. 닫으면 보던 패널 그대로. */}
+          {correct && (
+            <CorrectPanel
+              key={JSON.stringify(correct)}
+              init={correct}
+              onClose={() => setCorrect(null)}
+              onOpen={(p) => {
+                openPage(p);
+              }}
+            />
           )}
         </div>
       </div>

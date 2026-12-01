@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Box, BusyLabel, Span, Spinner } from "../../lib/ui";
 import { AI, VIOLET } from "../../lib/design";
 import { joinPath } from "../../lib/format";
@@ -6,8 +6,11 @@ import { mdParse, splitFrontmatter } from "../../lib/markdown";
 import * as api from "../../lib/api";
 import { label } from "../../lib/category";
 import { pageChips, type WikiCategoryView } from "../../lib/wiki/categories";
-import { resolveLink } from "../../lib/wiki/links";
+import { backlinks, closestPage, relatedPages, resolveLink } from "../../lib/wiki/links";
 import { aiLint } from "../../lib/wiki/pipeline";
+import { findTextRange, paintRange } from "../../lib/textHighlight";
+import { EditPane, HistoryPane, RenameDelete, toolBtn } from "./PageTools";
+import type { CorrectInit } from "./CorrectPanel";
 import type { AiLintIssue } from "../../lib/wiki/prompts";
 import MarkdownView, { WikiLinkContext, type WikiLinks } from "../../components/MarkdownView";
 import { CategoryChip } from "../../components/CategoryPicker";
@@ -21,6 +24,7 @@ export const KIND_LABEL: Record<api.WikiKind, string> = {
   entity: "시스템·도구",
   source: "업무 소스",
   answer: "질의 답변",
+  ledger: "인라인 기록",
 };
 
 export const KIND_COLOR: Record<api.WikiKind, { fg: string; bg: string }> = {
@@ -29,6 +33,7 @@ export const KIND_COLOR: Record<api.WikiKind, { fg: string; bg: string }> = {
   entity: { fg: "#8f5d17", bg: "#fbf3e4" },
   source: { fg: "#6a665e", bg: "#f0ede7" },
   answer: { fg: "#5a44b4", bg: "#f4f0fd" },
+  ledger: { fg: "#2f6f80", bg: "#e8f3f5" },
 };
 
 export function KindChip({ kind }: { kind: api.WikiKind }) {
@@ -65,6 +70,7 @@ export const smallBtn: React.CSSProperties = {
 };
 
 const hint: React.CSSProperties = { fontSize: 11.5, color: "#6a665e", lineHeight: 1.6 };
+const TEXT_WARN = "#8f5d17";
 
 /** 안정된 빈 목록 — 스토어 셀렉터의 기본값으로 쓴다. */
 export const NO_PAGES: api.WikiPageMeta[] = [];
@@ -124,10 +130,19 @@ export function PagePanel({
   path,
   onOpen,
   cats,
+  quote,
+  onCorrect,
+  onGone,
 }: {
   path: string | null;
   onOpen: (path: string) => void;
   cats: WikiCats;
+  /** AI 답의 근거 문장 — 이 페이지에서 찾아 칠하고 그 자리로 굴린다. */
+  quote?: { text: string; n: number } | null;
+  /** 잘못 적힌 내용을 정정한다(문장을 고른 채로). */
+  onCorrect?: (init: CorrectInit) => void;
+  /** 페이지를 지웠다 — 첫 화면으로. */
+  onGone?: () => void;
 }) {
   const s = useStore();
   const status = useWiki((w) => w.status);
@@ -138,7 +153,17 @@ export function PagePanel({
    * 그리고 있는 본문과 그 페이지. 다른 페이지를 열면 새 글이 올 때까지 앞 페이지를 흐리게 남겨 둔다 —
    * 예전에는 비웠다가 채워서 그 사이 "빈 문서입니다" 가 한 번 번쩍였다.
    */
-  const [content, setContent] = useState<{ path: string; text: string } | null>(null);
+  const [content, setContent] = useState<{ path: string; text: string; hash: string } | null>(null);
+  /** 보기 · 고치기 · 이전 판. 다른 페이지를 열면 보기로 돌아간다. */
+  const [mode, setMode] = useState<"view" | "edit" | "history">("view");
+  const [more, setMore] = useState(false);
+  /** 고른 문장 — 그 아래 [이 내용 정정] 이 뜬다. */
+  const [sel, setSel] = useState<{ text: string; x: number; y: number } | null>(null);
+  useEffect(() => {
+    setMode("view");
+    setMore(false);
+    setSel(null);
+  }, [path]);
   const [error, setError] = useState<{ path: string; msg: string } | null>(null);
 
   useEffect(() => {
@@ -151,7 +176,7 @@ export function PagePanel({
     }
     void api
       .wikiReadPages(s.settings.vault, [path])
-      .then((r) => alive && setContent({ path, text: r[0]?.content ?? "" }))
+      .then((r) => alive && setContent({ path, text: r[0]?.content ?? "", hash: r[0]?.hash ?? "" }))
       .catch((e) => alive && setError({ path, msg: api.errMessage(e) }));
     return () => {
       alive = false;
@@ -163,6 +188,38 @@ export function PagePanel({
     () => (content === null ? [] : mdParse(splitFrontmatter(content.text).body)),
     [content],
   );
+  /** 본문을 그린 상자 — 근거 문장을 찾는다. */
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const [quoteMiss, setQuoteMiss] = useState(false);
+  useEffect(() => {
+    setQuoteMiss(false);
+    if (!quote || !content || content.path !== path) {
+      paintRange("cf-quote", null);
+      return;
+    }
+    // 그린 다음 프레임에 찾는다(마크다운 뷰어가 막 붙었다).
+    const raf = requestAnimationFrame(() => {
+      const root = bodyRef.current;
+      const range = root ? findTextRange(root, quote.text) : null;
+      paintRange("cf-quote", range);
+      if (!range) {
+        setQuoteMiss(true);
+        return;
+      }
+      const el = range.startContainer.parentElement;
+      el?.scrollIntoView({ block: "center", behavior: "smooth" });
+      // 칠한 줄이 한 번 빛난다 — 어디가 근거인지 눈이 따라가게.
+      const line = el?.closest("p, li, td, h1, h2, h3, h4, blockquote") as HTMLElement | null;
+      if (line) {
+        line.classList.remove("cf-flash");
+        void line.offsetWidth;
+        line.classList.add("cf-flash");
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [quote?.n, quote?.text, content, path]);
+  // 페이지를 떠나면 칠한 것을 지운다.
+  useEffect(() => () => void paintRange("cf-quote", null), []);
   /** 새 페이지의 글을 기다리는 중(앞 페이지가 흐리게 남아 있다). */
   const waiting = !!path && content?.path !== path && error?.path !== path;
 
@@ -180,6 +237,9 @@ export function PagePanel({
     .map((id) => ({ id, page: pages.find((p) => p.kind === "source" && p.taskId === id) }));
   // 카테고리를 쓰지 않는 Vault 에는 칩을 달지 않는다 — 모든 페이지에 `미분류` 하나씩 붙을 뿐이다.
   const cat = meta && cats.hasCats ? pageChips(meta, cats.idx, cats.byKey) : null;
+  // 이 페이지를 가리키는 문서(역링크)와 같은 근거 업무 · 태그를 나눈 관련 페이지 — 링크를 따라 위키를 넓혀 읽는 길.
+  const inbound = meta ? backlinks(meta, pages) : [];
+  const related = meta ? relatedPages(meta, pages) : [];
 
   return (
     <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
@@ -247,6 +307,55 @@ export function PagePanel({
             원본 업무 열기
           </Box>
         )}
+        {meta && content?.path === path && (
+          <span style={{ display: "inline-flex", gap: 4 }}>
+            <Box
+              role="button"
+              tabIndex={0}
+              aria-pressed={mode === "edit"}
+              style={{ ...toolBtn, ...(mode === "edit" ? { background: "#eef3fd", borderColor: "#cddcf8", color: "#2f5cbb" } : {}) }}
+              hover={mode === "edit" ? undefined : { background: "#f2efe9" }}
+              title="이 페이지를 앱 안에서 고칩니다(지금 판은 이전 판으로 남습니다)"
+              onClick={() => setMode(mode === "edit" ? "view" : "edit")}
+            >
+              고치기
+            </Box>
+            <Box
+              role="button"
+              tabIndex={0}
+              aria-pressed={mode === "history"}
+              style={{ ...toolBtn, ...(mode === "history" ? { background: "#eef3fd", borderColor: "#cddcf8", color: "#2f5cbb" } : {}) }}
+              hover={mode === "history" ? undefined : { background: "#f2efe9" }}
+              title="이전 판 — 바뀐 줄을 보고 되돌립니다"
+              onClick={() => setMode(mode === "history" ? "view" : "history")}
+            >
+              기록
+            </Box>
+            {onCorrect && (
+              <Box
+                role="button"
+                tabIndex={0}
+                style={{ ...toolBtn, color: "#8f5d17", borderColor: "#eeddc0" }}
+                hover={{ background: "#fbf3e6" }}
+                title="잘못 적힌 내용을 바로잡습니다 — 같은 내용을 담은 다른 페이지도 함께(본문에서 문장을 골라도 됩니다)"
+                onClick={() => onCorrect({ wrong: window.getSelection()?.toString().trim() ?? "", paths: [path], from: "page" })}
+              >
+                정정
+              </Box>
+            )}
+            <Box
+              role="button"
+              tabIndex={0}
+              aria-expanded={more}
+              aria-label="이름 바꾸기 · 지우기"
+              style={toolBtn}
+              hover={{ background: "#f2efe9" }}
+              onClick={() => setMore((v) => !v)}
+            >
+              ⋯
+            </Box>
+          </span>
+        )}
         <Box
           style={smallBtn}
           hover={{ background: "#f2efe9" }}
@@ -260,6 +369,26 @@ export function PagePanel({
           Obsidian
         </Box>
       </div>
+      {more && meta && content?.path === path && (
+        <RenameDelete
+          meta={meta}
+          content={content}
+          onRenamed={(p) => {
+            setMore(false);
+            onOpen(p);
+          }}
+          onDeleted={() => {
+            setMore(false);
+            onGone?.();
+          }}
+          onClose={() => setMore(false)}
+        />
+      )}
+      {meta?.edited && (
+        <div style={{ ...hint, padding: "4px 14px", borderBottom: "1px solid #f4f1ec", color: TEXT_WARN }}>
+          사람이 고친 업무 소스입니다 — 다시 반영해도 고친 내용을 유지하며 합칩니다.
+        </div>
+      )}
       {meta?.summary && (
         <div style={{ ...hint, padding: "6px 14px", borderBottom: "1px solid #f4f1ec" }}>
           {meta.summary}
@@ -298,8 +427,42 @@ export function PagePanel({
           ))}
         </div>
       )}
+      {(inbound.length > 0 || related.length > 0) && (
+        <div
+          className="cf-fade"
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            gap: 4,
+            alignItems: "center",
+            padding: "6px 14px",
+            borderBottom: "1px solid #f4f1ec",
+          }}
+        >
+          {inbound.length > 0 && (
+            <span style={{ ...hint, marginRight: 2 }} title="이 페이지를 링크하는 문서">
+              ← 가리키는 문서 {inbound.length}
+            </span>
+          )}
+          {inbound.map((p) => (
+            <LinkChip key={p.path} page={p} onOpen={onOpen} />
+          ))}
+          {related.length > 0 && (
+            <span style={{ ...hint, margin: inbound.length ? "0 2px 0 8px" : "0 2px 0 0" }} title="같은 근거 업무 · 태그를 나눈 페이지">
+              관련 {related.length}
+            </span>
+          )}
+          {related.map((p) => (
+            <LinkChip key={p.path} page={p} onOpen={onOpen} dashed />
+          ))}
+        </div>
+      )}
       {error?.path === path && <div style={{ ...hint, color: "#c04a4a", padding: 14 }}>{error.msg}</div>}
-      {content ? (
+      {mode === "edit" && meta && content?.path === path ? (
+        <EditPane key={content.hash} meta={meta} content={content} onDone={() => setMode("view")} />
+      ) : mode === "history" && meta && content?.path === path ? (
+        <HistoryPane key={content.hash} meta={meta} content={content} onDone={() => setMode("view")} />
+      ) : content ? (
         <div
           // 새 글이 오면 다시 마운트해 들어오게 한다. 같은 페이지를 다시 읽은 것(해시 변경)이면 그대로 —
           // 읽던 스크롤 자리를 지킨다.
@@ -315,9 +478,67 @@ export function PagePanel({
             pointerEvents: waiting ? "none" : undefined,
           }}
         >
-          <WikiLinkContext.Provider value={wikiLinks(pages, follow)}>
-            <MarkdownView blocks={blocks} />
-          </WikiLinkContext.Provider>
+          {quote && quoteMiss && (
+            <div className="cf-fade" style={{ ...hint, padding: "6px 14px", background: "#fffbea", borderBottom: "1px solid #f3e7b5" }}>
+              근거 문장을 이 페이지에서 그대로 찾지 못했습니다 — “{quote.text}”
+            </div>
+          )}
+          <div
+            ref={bodyRef}
+            onMouseUp={() => {
+              if (!onCorrect) return;
+              const sl = window.getSelection();
+              const text = sl?.toString().trim() ?? "";
+              if (!sl || sl.rangeCount === 0 || text.length < 2 || text.length > 400 || !bodyRef.current?.contains(sl.anchorNode)) {
+                setSel(null);
+                return;
+              }
+              const r = sl.getRangeAt(0).getBoundingClientRect();
+              setSel({ text, x: r.left + r.width / 2, y: r.bottom + 6 });
+            }}
+            onScroll={() => setSel(null)}
+            onMouseDown={() => setSel(null)}
+            style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}
+          >
+            <WikiLinkContext.Provider value={wikiLinks(pages, follow)}>
+              <MarkdownView blocks={blocks} />
+            </WikiLinkContext.Provider>
+          </div>
+          {sel && onCorrect && (
+            <Box
+              role="button"
+              tabIndex={0}
+              className="cf-pop"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                onCorrect({ wrong: sel.text, paths: [path], from: "page" });
+                setSel(null);
+              }}
+              style={{
+                position: "fixed",
+                left: sel.x,
+                top: sel.y,
+                transform: "translateX(-50%)",
+                zIndex: 40,
+                height: 26,
+                padding: "0 10px",
+                display: "flex",
+                alignItems: "center",
+                gap: 5,
+                borderRadius: 13,
+                background: "#23211e",
+                color: "#fff",
+                fontSize: 11.5,
+                fontWeight: 600,
+                boxShadow: "0 4px 14px rgba(35,33,30,.25)",
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+              hover={{ background: "#3a3630" }}
+            >
+              ✎ 이 내용 정정
+            </Box>
+          )}
         </div>
       ) : (
         waiting && (
@@ -328,6 +549,40 @@ export function PagePanel({
         )
       )}
     </div>
+  );
+}
+
+/** 다른 페이지로 가는 칩 — 역링크(실선) · 관련 페이지(점선). */
+function LinkChip({ page, onOpen, dashed }: { page: api.WikiPageMeta; onOpen: (path: string) => void; dashed?: boolean }) {
+  const c = KIND_COLOR[page.kind] ?? KIND_COLOR.topic;
+  return (
+    <Box
+      role="link"
+      tabIndex={0}
+      title={page.summary || page.title}
+      onClick={() => onOpen(page.path)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") onOpen(page.path);
+      }}
+      className="cf-focus"
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 4,
+        fontSize: 11.5,
+        border: `1px ${dashed ? "dashed" : "solid"} #e2ddd3`,
+        borderRadius: 4,
+        padding: "1px 7px",
+        background: "#fdfcfa",
+        color: "#2f5cbb",
+        cursor: "pointer",
+        maxWidth: 220,
+      }}
+      hover={{ borderColor: "#cddcf8", background: "#f7f9fe" }}
+    >
+      <span aria-hidden style={{ width: 6, height: 6, borderRadius: 2, background: c.fg, opacity: 0.6, flex: "0 0 6px" }} />
+      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{page.title}</span>
+    </Box>
   );
 }
 
@@ -428,7 +683,7 @@ const AI_LABEL: Record<AiLintIssue["kind"], string> = {
 };
 
 /** 점검 — 기계적 문제(로컬)는 바로, 내용의 문제(모순 · 누락)는 AI 에게. 고치지는 않는다. */
-export function LintPanel({ onOpen }: { onOpen: (path: string) => void }) {
+export function LintPanel({ onOpen, onCorrect }: { onOpen: (path: string) => void; onCorrect?: (init: CorrectInit) => void }) {
   const s = useStore();
   const ai = useAi();
   const info = routeInfo(ai, "wiki.lint");
@@ -488,6 +743,23 @@ export function LintPanel({ onOpen }: { onOpen: (path: string) => void }) {
 
   const byStem = (name: string) =>
     (status?.pages ?? NO_PAGES).find((p) => p.stem === name || p.title === name);
+
+  /** 깨진 링크를 가장 가까운 페이지로 고친다 — 그 페이지 본문의 `[[대상` 만 바꾼다(편집과 같은 백업 · 기록). */
+  const fixLink = async (issue: api.WikiLintIssue, target: string, to: api.WikiPageMeta) => {
+    try {
+      const [page] = await api.wikiReadPages(vault, [issue.path]);
+      if (!page) return;
+      const body = page.content.replace(/^---[\s\S]*?\n---\s*\n?/, "");
+      const esc = target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const next = body.replace(new RegExp(`\\[\\[${esc}(?=[\\]|#^])`, "g"), `[[${to.stem}`);
+      if (next === body) return;
+      await api.wikiEdit(vault, issue.path, next, page.hash, undefined, `깨진 링크 [[${target}]] → [[${to.stem}]]`);
+      s.toast("링크를 고쳤습니다", `[[${target}]] → [[${to.title}]]`, "#5fbf8d");
+      await refresh();
+    } catch (e) {
+      s.fail(e, "링크를 고치지 못했습니다");
+    }
+  };
 
   return (
     <div
@@ -580,6 +852,16 @@ export function LintPanel({ onOpen }: { onOpen: (path: string) => void }) {
                 {i.path.replace(/\.md$/, "")}
               </Box>
               <span style={{ ...hint, flex: 1 }}>{i.detail}</span>
+              {i.kind === "broken-link" &&
+                (() => {
+                  const target = /\[\[(.+?)\]\]/.exec(i.detail)?.[1];
+                  const to = target ? closestPage(target, status?.pages ?? NO_PAGES) : null;
+                  return target && to ? (
+                    <Box style={smallBtn} hover={{ background: "#f2efe9" }} title={`[[${target}]] 를 [[${to.stem}]] 로`} onClick={() => void fixLink(i, target, to)}>
+                      → {to.title} 로 고치기
+                    </Box>
+                  ) : null;
+                })()}
               {task && (
                 <Box
                   style={smallBtn}
@@ -625,6 +907,24 @@ export function LintPanel({ onOpen }: { onOpen: (path: string) => void }) {
               </div>
               <div style={{ fontSize: 12.5, marginTop: 2 }}>{i.detail}</div>
               {i.suggestion && <div style={{ ...hint, marginTop: 1 }}>→ {i.suggestion}</div>}
+              {onCorrect && (i.kind === "contradiction" || i.kind === "stale" || i.kind === "missing-link") && (
+                <Box
+                  style={{ ...smallBtn, display: "inline-flex", marginTop: 4, color: "#8f5d17", border: "1px solid #eeddc0" }}
+                  hover={{ background: "#fbf3e6" }}
+                  title="이 지적대로 해당 페이지들을 바로잡는 정정안을 만듭니다(쓰기 전에 고릅니다)"
+                  onClick={() =>
+                    onCorrect({
+                      wrong: i.detail,
+                      right: i.suggestion,
+                      paths: i.pages.map((n) => byStem(n)?.path).filter((x): x is string => !!x),
+                      context: `AI 점검 지적(${AI_LABEL[i.kind]}): ${i.detail}${i.suggestion ? `\n제안: ${i.suggestion}` : ""}`,
+                      from: "lint",
+                    })
+                  }
+                >
+                  고치기
+                </Box>
+              )}
             </div>
           ))}
         </section>

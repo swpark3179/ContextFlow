@@ -33,7 +33,7 @@ export interface PageBlock {
 const OPEN = /^\s*<{2,3}\s*PAGE\s+([^>\s]+)\s*>{1,3}\s*$/i;
 const CLOSE = /^\s*<{2,3}\s*\/?\s*(?:END|PAGE)\s*>{1,3}\s*$/i;
 /** 응답 끝의 계획 · 점검 펜스. 블록 안에서 만나면 블록이 끝난 것이다. */
-const TAIL_FENCE = /^\s*```(?:wikiplan|wikilint)\b/;
+const TAIL_FENCE = /^\s*```(?:wikiplan|wikilint|wikifix)\b/;
 const SUMMARY = /^\s*(?:요약|summary)\s*[:：]\s*(.+?)\s*$/i;
 
 /** 모델이 본문 전체를 ```markdown … ``` 으로 감쌌으면 벗긴다(안쪽 코드 블록은 그대로). */
