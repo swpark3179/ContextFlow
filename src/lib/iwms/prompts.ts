@@ -192,6 +192,13 @@ export function buildIwmsPrompt(input: IwmsPromptInput): string {
     const fixed = m.fixed ? table.codeOf.get(categoryKey(m.fixed)) : undefined;
     if (fixed) out.push(`- 카테고리 고정: ${fixed} (사용자가 정한 매핑 — 이 코드를 그대로 씁니다)`);
     if (m.taskCategory) out.push(`- 업무 분류: ${cfLabel(m.taskCategory)}`);
+    if (m.inline) {
+      const base = m.inline.minutesEach * m.inline.count;
+      out.push(
+        `- 인라인 기록 '${m.inline.name}' ${m.inline.count}건 — 건당 ${m.inline.minutesEach}분 기준(합계 ${base}분 안팎).` +
+          (m.inline.count > 1 ? " 상세 내용은 건수와 대표 값으로 짧게(예: '… 3건 처리')." : ""),
+      );
+    }
     if (m.tags.length) out.push(`- 태그: ${m.tags.join(", ")}`);
     if (m.body) out.push(`- 메모: ${cut(m.body, 600)}`);
     if (m.runLog.length) out.push("- 그날 작업 이력:", ...m.runLog.map((l) => `  - ${l}`));

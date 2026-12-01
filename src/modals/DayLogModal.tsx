@@ -11,6 +11,8 @@ import type { IwmsMark, IwmsPush, Price } from "../lib/iwms/types";
 import IwmsPriceSwitch from "../components/IwmsPriceSwitch";
 import { liveHandoff, useIwms } from "../store/iwmsStore";
 import { useStore } from "../store/useStore";
+import { useInline } from "../store/inlineStore";
+import { leadMap } from "../lib/inline";
 import { GhostButton, Modal, ModalFooter, PrimaryButton, inputFocus, inputStyle } from "./Modal";
 import { SlidePane } from "./motion";
 
@@ -184,6 +186,7 @@ function DayLogView({ day }: { day: string }) {
   }, [isAdding]);
 
   const close = () => s.set({ dayLogOpen: null });
+  const inlineTemplates = useInline((st) => st.templates);
   const dock = s.dayLog;
   const inDock = (id: number) => dock.day === today() && dock.entries.some((e) => e.id === id);
   /** 되돌리기를 기다리는 줄은 숨긴다. 오늘 줄은 도크가 원본이다 — 도크로 돌아왔으면(되돌리기 · 다시 손댐) 보인다. */
@@ -192,8 +195,17 @@ function DayLogView({ day }: { day: string }) {
   const goneOn = (d: string) => [...gone].filter(([id, g]) => g === d && !inDock(id)).length;
   const priceOf = markMap(marks);
   const pushedOf = pushesByEntry(pushes);
-  /** 대가 구분을 고른 줄 — 지금 보이는 줄만 센다(지운 줄의 선택은 이미 빠져 있다). */
-  const marked = visible.filter((e) => priceOf.has(e.id)).length;
+  /**
+   * 같은 날 같은 인라인 템플릿의 기록은 i-WMS 에 한 행으로 간다 — 대가 구분 · 입력 이력은 대표 줄(가장 먼저
+   * 남긴 줄)에 붙고, 묶인 줄은 모두 그 값을 보인다. 어느 줄에서 골라도 대표 줄에 적힌다.
+   */
+  const lead = leadMap(visible, inlineTemplates);
+  const leadOf = (id: number) => lead.get(id) ?? id;
+  const groupSize = new Map<number, number>();
+  for (const id of lead.values()) groupSize.set(id, (groupSize.get(id) ?? 0) + 1);
+  const tplName = (id: string | null | undefined) => (id ? inlineTemplates.find((t) => t.id === id)?.name : undefined);
+  /** 대가 구분을 고른 i-WMS 행 — 지금 보이는 줄만 센다(지운 줄의 선택은 이미 빠져 있다). */
+  const marked = new Set(visible.map((e) => leadOf(e.id)).filter((id) => priceOf.has(id))).size;
   /** 다른 날짜를 읽는 중 — 옛 목록을 흐리게 두고 누르지 못하게 한다. */
   const stale = loading && shownDay !== day;
   // 오늘 수는 도크가 원본이다 — 되돌리기를 기다리는 줄은 이미 빠져 있다.
@@ -396,11 +408,16 @@ function DayLogView({ day }: { day: string }) {
                 <EntryRow
                   key={e.id}
                   entry={e}
-                  price={priceOf.get(e.id) ?? null}
-                  pushed={pushedOf.get(e.id) ?? []}
+                  price={priceOf.get(leadOf(e.id)) ?? null}
+                  pushed={pushedOf.get(leadOf(e.id)) ?? []}
+                  inlineLabel={
+                    tplName(e.tplId)
+                      ? `${tplName(e.tplId)}${(groupSize.get(leadOf(e.id)) ?? 1) > 1 ? ` · ${groupSize.get(leadOf(e.id))}건 묶음` : ""}`
+                      : undefined
+                  }
                   pop={popped.has(e.id)}
                   fresh={fresh === e.id}
-                  onPrice={(p) => setPrice(e.id, p)}
+                  onPrice={(p) => setPrice(leadOf(e.id), p)}
                   open={open === e.id}
                   onToggle={() => setOpen(open === e.id ? null : e.id)}
                   onRemove={() => remove(e)}
@@ -577,8 +594,11 @@ function EntryRow({
   onRemove,
   onSaved,
   onError,
+  inlineLabel,
 }: {
   entry: DayEntry;
+  /** 인라인 템플릿으로 남긴 줄의 표시(템플릿 이름 · 묶음 건수). */
+  inlineLabel?: string;
   /** i-WMS 대가 구분. `null` = 입력 안 함. */
   price: Price | null;
   /** 이 줄로 i-WMS 에 넣은 행(되돌리지 않은 것). */
@@ -698,9 +718,9 @@ function EntryRow({
               lineHeight: "15px",
               flex: "0 0 auto",
             }}
-            title="업무와 연결되지 않은 기록입니다"
+            title={inlineLabel ? "인라인 템플릿 기록 — i-WMS 에는 같은 템플릿끼리 한 행으로 갑니다" : "업무와 연결되지 않은 기록입니다"}
           >
-            메모
+            {inlineLabel ?? "메모"}
           </span>
         )}
         {!!entry.body && !open && (

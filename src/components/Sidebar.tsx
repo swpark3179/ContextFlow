@@ -29,6 +29,8 @@ import {
 import type { TaskMeta } from "../lib/api";
 import { emptyNewTask, isArchived, openCategoryHub, useStore, type Screen } from "../store/useStore";
 import { useWiki } from "../store/wikiStore";
+import TodayAdd from "./TodayAdd";
+import { useInline } from "../store/inlineStore";
 
 /**
  * 상태 필터. `완료` 칸은 두지 않는다 — 앱에서 완료로 바꾼 업무는 그 자리에서 보관되어
@@ -449,23 +451,12 @@ function TodayDock() {
   const listRef = useRef<HTMLDivElement | null>(null);
   useFlip(listRef, items.map((it) => it.id).join(","), { enter: true, ms: 240 });
 
-  // 직접 적어 넣기 — 회의 · 전화처럼 업무가 아닌 일. 예전에는 팝업을 열어야 했다.
+  // 직접 적어 넣기 — 회의 · 전화처럼 업무가 아닌 일, 또는 인라인 템플릿으로 값만 채워 빠르게(`TodayAdd`).
   const [adding, setAdding] = useState(false);
-  const [draft, setDraft] = useState("");
   const addRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     if (adding) addRef.current?.focus();
   }, [adding]);
-  const commit = async () => {
-    const text = draft.trim();
-    if (!text) {
-      setAdding(false);
-      return;
-    }
-    setDraft("");
-    // 이어서 또 적을 수 있게 칸은 열어 둔다. 못 넣었으면 쓴 글을 돌려놓는다.
-    if (!(await s.addTodayNote(text))) setDraft(text);
-  };
 
   /**
    * ✕ — 줄을 접어 없앤 뒤 지운다. 확인을 묻지 않는 대신 6초 [되돌리기] 가 있다(`dropEntry` 의 `undo`).
@@ -486,6 +477,8 @@ function TodayDock() {
 
   const open = !s.todayMin;
   const peek = items[0]?.title;
+  const inlineTemplates = useInline((st) => st.templates);
+  const tplNames = useMemo(() => new Map(inlineTemplates.map((t) => [t.id, t.name])), [inlineTemplates]);
 
   return (
     <div
@@ -618,43 +611,8 @@ function TodayDock() {
 
       <Collapse open={open} ms={220}>
         <Collapse open={adding} ms={180}>
-          <div style={{ padding: "2px 6px 4px 6px" }}>
-            <Input
-              ref={addRef}
-              value={draft}
-              aria-label="오늘 한 일"
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing) return;
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  void commit();
-                } else if (e.key === "Escape") {
-                  // 겹친 레이어를 닫는 App 의 Esc 사슬로 넘기지 않는다.
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setDraft("");
-                  setAdding(false);
-                }
-              }}
-              onBlur={() => {
-                if (!draft.trim()) setAdding(false);
-              }}
-              placeholder="무엇을 했습니까 — Enter 로 추가"
-              style={{
-                width: "100%",
-                height: 24,
-                border: "1px solid #ddd8cf",
-                borderRadius: 4,
-                background: "#fff",
-                padding: "0 7px",
-                fontSize: 11.5,
-                color: "#23211e",
-                outline: "none",
-              }}
-              focusStyle={{ borderColor: "#cddcf8", boxShadow: "0 0 0 2px #e6eefc" }}
-            />
-          </div>
+          {/* 이어서 또 적을 수 있게 칸은 열어 둔다. 못 넣었으면 쓴 글을 돌려놓는다. */}
+          <TodayAdd inputRef={addRef} onFree={(text) => s.addTodayNote(text)} onClose={() => setAdding(false)} />
         </Collapse>
 
         {!items.length && (
@@ -723,20 +681,25 @@ function TodayDock() {
                   >
                     {it.title}
                   </span>
-                  {/* 업무가 아닌 줄 — 손으로 넣은 일이다. */}
+                  {/* 업무가 아닌 줄 — 손으로 넣은 일이다. 인라인 템플릿으로 남긴 줄은 템플릿 이름을 단다. */}
                   {it.folder === null && (
                     <span
+                      title={it.tplId ? "인라인 템플릿으로 남긴 기록" : undefined}
                       style={{
                         fontSize: 10.5,
-                        color: "#4e4a43",
-                        background: "#ece8e0",
+                        color: it.tplId ? "#2f5cbb" : "#4e4a43",
+                        background: it.tplId ? "#eef3fd" : "#ece8e0",
                         borderRadius: 3,
                         padding: "0 4px",
                         lineHeight: "15px",
-                        flex: "0 0 auto",
+                        flex: "0 1 auto",
+                        maxWidth: 72,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
                       }}
                     >
-                      메모
+                      {(it.tplId && tplNames.get(it.tplId)) || "메모"}
                     </span>
                   )}
                   {/* 내용이 있는 줄에는 점을 하나 찍는다 — 팝업에 더 있다는 표시다. */}

@@ -52,12 +52,14 @@ const BODY_CAP: usize = 200_000;
 
 /// 페이지 유형 → 폴더. 순서가 색인의 순서다 — 절차를 맨 앞에 두는 것은 "그 일 어떻게 했더라"
 /// 가 이 위키에 가장 자주 묻는 질문이라서다. 카테고리 허브(`hub.rs`)도 이 순서로 묶는다.
-pub(crate) const KINDS: [(&str, &str, &str); 5] = [
+pub(crate) const KINDS: [(&str, &str, &str); 6] = [
     ("procedure", "procedures", "절차"),
     ("topic", "topics", "주제"),
     ("entity", "entities", "시스템 · 도구"),
     ("source", "sources", "업무 소스"),
     ("answer", "answers", "질의 답변"),
+    // 인라인 템플릿의 기록 대장 — 앱이 오늘의 한일 DB 에서 통째로 쓴다(AI 가 쓰지 않는다, `write_ledgers`).
+    ("ledger", "ledgers", "인라인 기록"),
 ];
 
 /// 소스 페이지 꼬리말의 시작 표시. 그 아래는 앱 소유라 업무가 옮겨지면 통째로 다시 쓴다.
@@ -1005,6 +1007,100 @@ pub fn rebuild_index(root: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+// ---------------------------------------------------------------------------
+// 인라인 기록 대장
+// ---------------------------------------------------------------------------
+
+/// 인라인 템플릿 하나의 기록 대장 — `Wiki/ledgers/<이름> 기록.md`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LedgerPage {
+    pub name: String,
+    pub pattern: String,
+    pub category: Option<String>,
+    /// (날짜, 시각, 남긴 문장) — 최신 먼저.
+    pub rows: Vec<(String, String, String)>,
+}
+
+/// 대장 페이지의 제목. 파일 이름(`stem_of`)도 여기서 나온다.
+pub fn ledger_title(name: &str) -> String {
+    format!("{} 기록", name.trim())
+}
+
+fn ledger_markdown(l: &LedgerPage) -> String {
+    let title = ledger_title(&l.name);
+    let latest = l.rows.first().map(|r| r.0.clone()).unwrap_or_default();
+    let summary = format!(
+        "인라인 기록 {}건{} — {}",
+        l.rows.len(),
+        if latest.is_empty() { String::new() } else { format!(" · 최근 {latest}") },
+        l.pattern.trim()
+    );
+    let mut md = String::new();
+    md.push_str("---\n");
+    md.push_str("type: ledger\n");
+    md.push_str(&format!("title: {}\n", yaml_quote(&title)));
+    md.push_str(&format!("summary: {}\n", yaml_quote(&summary)));
+    md.push_str("tags:\n  - 인라인기록\n");
+    if let Some(c) = l.category.as_deref().filter(|c| !c.trim().is_empty()) {
+        md.push_str(&format!("category: {}\n", yaml_quote(c)));
+    }
+    if !latest.is_empty() {
+        md.push_str(&format!("updated: {latest}\n"));
+    }
+    md.push_str("---\n");
+    md.push_str(&format!("# {title}\n\n"));
+    md.push_str(&format!("> 문장: `{}` · 누적 {}건\n", l.pattern.trim().replace('`', "'"), l.rows.len()));
+    md.push_str("> ContextFlow 가 인라인 템플릿 기록(오늘의 한일)으로 자동으로 쓰는 페이지입니다. 고치면 다음 기록 때 덮어써집니다.\n");
+    let mut month = String::new();
+    for (day, at, text) in &l.rows {
+        let m = day.get(..7).unwrap_or(day).to_string();
+        if m != month {
+            month = m;
+            md.push_str(&format!("\n## {month}\n\n| 날짜 | 시각 | 내용 |\n| --- | --- | --- |\n"));
+        }
+        let cell = text.replace(['\r', '\n'], " ").replace('|', "\\|");
+        md.push_str(&format!("| {} | {} | {} |\n", day.get(5..).unwrap_or(day), at, cell.trim()));
+    }
+    if l.rows.is_empty() {
+        md.push_str("\n아직 기록이 없습니다.\n");
+    }
+    md
+}
+
+/// 대장을 통째로 쓴다. `ledgers` 는 **전체 집합**이다 — 여기 없는 대장 파일(이름을 바꿨거나 지운 템플릿)은
+/// 앱이 쓴 것(`type: ledger`)일 때만 지운다. 바뀐 것이 있을 때만 색인을 다시 만든다. 쓴 · 지운 파일 수를 돌려준다.
+pub fn write_ledgers(root: &Path, ledgers: &[LedgerPage]) -> Result<usize> {
+    let dir = wiki_dir(root).join("ledgers");
+    fs::create_dir_all(&dir)?;
+    let mut keep: HashSet<String> = HashSet::new();
+    let mut changed = 0usize;
+    for l in ledgers {
+        let file = format!("{}.md", stem_of(&ledger_title(&l.name)));
+        keep.insert(file.to_lowercase());
+        if write_if_changed(&dir.join(&file), &ledger_markdown(l))? {
+            changed += 1;
+        }
+    }
+    for entry in fs::read_dir(&dir)?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".md") || keep.contains(&name.to_lowercase()) {
+            continue;
+        }
+        let text = fs::read_to_string(entry.path()).unwrap_or_default();
+        if Doc::parse(&text).get("type").map(|t| t.trim() == "ledger").unwrap_or(false) {
+            fs::remove_file(entry.path())?;
+            changed += 1;
+        }
+    }
+    if changed > 0 {
+        if !wiki_dir(root).join("SCHEMA.md").exists() {
+            init(root)?;
+        }
+        rebuild_index(root)?;
+    }
+    Ok(changed)
+}
+
 fn append_log(root: &Path, head: &str, lines: &[String]) -> Result<()> {
     let path = wiki_dir(root).join("log.md");
     let mut text = fs::read_to_string(&path).unwrap_or_default();
@@ -1119,6 +1215,13 @@ pub fn apply(root: &Path, req: &ApplyReq) -> Result<ApplyResult> {
             });
             continue;
         };
+        if w.kind == "ledger" {
+            skipped.push(Skipped {
+                title: title.to_string(),
+                reason: "인라인 기록 대장은 앱이 기록에서 씁니다".into(),
+            });
+            continue;
+        }
         // 소스 페이지는 지금 반영 중인 업무의 것만 쓸 수 있다 — 모델이 다른 업무의 소스를
         // 고쳐 쓰면 그 업무의 반영 상태가 거짓이 된다.
         let rel = if w.kind == "source" {
@@ -1406,8 +1509,8 @@ pub fn lint_local(root: &Path, arch_days: i64) -> Result<Vec<LintIssue>> {
                 detail: "요약(summary)이 비어 색인에 설명이 없습니다".into(),
             });
         }
-        // 소스와 답변은 들어오는 링크가 없는 것이 정상이다(색인이 다리다).
-        if m.kind != "source" && m.kind != "answer" && !inbound.contains_key(&m.stem.to_lowercase())
+        // 소스 · 답변 · 인라인 기록 대장은 들어오는 링크가 없는 것이 정상이다(색인이 다리다).
+        if m.kind != "source" && m.kind != "answer" && m.kind != "ledger" && !inbound.contains_key(&m.stem.to_lowercase())
         {
             issues.push(LintIssue {
                 kind: "orphan".into(),
@@ -1415,7 +1518,7 @@ pub fn lint_local(root: &Path, arch_days: i64) -> Result<Vec<LintIssue>> {
                 detail: "이 페이지로 오는 링크가 없습니다(색인 제외)".into(),
             });
         }
-        if m.kind != "source" && m.kind != "answer" {
+        if m.kind != "source" && m.kind != "answer" && m.kind != "ledger" {
             let newer: Vec<&String> = m
                 .sources
                 .iter()
@@ -1972,5 +2075,44 @@ mod tests {
         assert!(read_pages(v.path(), &["../Tasks/x.md".into()]).is_err());
         assert!(read_pages(v.path(), &[".history/x.md".into()]).is_err());
         assert!(read_pages(v.path(), &["topics/x.txt".into()]).is_err());
+    }
+
+    #[test]
+    fn ledgers_are_written_rewritten_and_pruned() {
+        let v = TempVault::new("wiki-ledger");
+        let root = v.path();
+        init(root).unwrap();
+        let mut l = LedgerPage {
+            name: "DNS 매핑".into(),
+            pattern: "DNS 서버에 {도메인} 을 {IP} 에 맵핑".into(),
+            category: Some("인프라/DNS".into()),
+            rows: vec![
+                ("2026-12-01".into(), "09:10".into(), "DNS 서버에 test2.com 을 1.2.3.5 에 맵핑".into()),
+                ("2026-11-30".into(), "17:00".into(), "a | b".into()),
+            ],
+        };
+        assert_eq!(write_ledgers(root, &[l.clone()]).unwrap(), 1);
+        let path = root.join(WIKI_DIR).join("ledgers").join("DNS 매핑 기록.md");
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("type: ledger"));
+        assert!(text.contains("인라인 기록 2건 · 최근 2026-12-01"));
+        assert!(text.contains("## 2026-12") && text.contains("## 2026-11"));
+        assert!(text.contains("a \\| b"), "표의 | 는 이스케이프한다");
+        // 같으면 쓰지 않는다.
+        assert_eq!(write_ledgers(root, &[l.clone()]).unwrap(), 0);
+        // 색인 · 검색에 잡힌다.
+        let index = fs::read_to_string(root.join(WIKI_DIR).join("index.md")).unwrap();
+        assert!(index.contains("인라인 기록 (1)"));
+        let hits = search(root, "test2.com", 10);
+        assert!(hits.iter().any(|h| h.path.ends_with("DNS 매핑 기록.md")));
+        // 이름을 바꾸면 옛 대장은 지워진다. 사람이 둔 다른 노트는 남는다.
+        fs::write(root.join(WIKI_DIR).join("ledgers").join("메모.md"), "# 메모\n").unwrap();
+        l.name = "DNS 등록".into();
+        assert_eq!(write_ledgers(root, &[l]).unwrap(), 2);
+        assert!(!path.exists());
+        assert!(root.join(WIKI_DIR).join("ledgers").join("메모.md").exists());
+        // AI 는 대장을 쓸 수 없다.
+        let lint = lint_local(root, 30).unwrap();
+        assert!(!lint.iter().any(|i| i.kind == "orphan" && i.path.contains("ledgers/")));
     }
 }

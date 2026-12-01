@@ -3,10 +3,12 @@ import { Box, CheckMark, Collapse, EASE_OUT } from "../lib/ui";
 import { GREEN } from "../lib/design";
 import CategoryPicker, { CategoryChip } from "../components/CategoryPicker";
 import { useStore } from "../store/useStore";
+import { useInline } from "../store/inlineStore";
+import InlineTemplates from "./InlineTemplates";
 
 const GRID = "1fr 92px 128px 108px";
 
-export default function Templates() {
+function TaskTemplates() {
   const s = useStore();
   const { templates } = s;
   /** 기본 카테고리를 고르는 중인 템플릿과 입력칸 그대로의 값. */
@@ -416,6 +418,83 @@ export default function Templates() {
             </div>
           );
         })}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 템플릿 화면 — 업무 템플릿(새 업무의 골격 · Run Log 누적)과 인라인 템플릿(업무 없이 한 줄 기록 · 건수)을
+ * 탭으로 나눈다. 선택 표시는 탭 사이를 미끄러진다.
+ */
+export default function Templates() {
+  const tab = useInline((s) => s.tab);
+  const setTab = useInline((s) => s.setTab);
+  const tabs: ["task" | "inline", string][] = [
+    ["task", "업무 템플릿"],
+    ["inline", "인라인 템플릿"],
+  ];
+  return (
+    <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", background: "#fdfcfa" }}>
+      <div style={{ padding: "12px 22px 0 22px" }}>
+        <div
+          role="tablist"
+          aria-label="템플릿 종류"
+          style={{ position: "relative", display: "inline-grid", gridTemplateColumns: "1fr 1fr", gap: 2, padding: 2, borderRadius: 7, background: "#ebe7df" }}
+        >
+          <div
+            aria-hidden
+            className="cf-mv"
+            style={{
+              position: "absolute",
+              top: 2,
+              bottom: 2,
+              left: 2,
+              width: "calc(50% - 3px)",
+              borderRadius: 5,
+              background: "#fff",
+              boxShadow: "0 1px 2px rgba(35,33,30,.10), 0 0 0 1px #ddd8ce",
+              transform: tab === "inline" ? "translateX(calc(100% + 2px))" : "none",
+              transition: `transform var(--m-base) ${EASE_OUT}`,
+            }}
+          />
+          {tabs.map(([k, text]) => (
+            <Box
+              key={k}
+              role="tab"
+              aria-selected={tab === k}
+              tabIndex={0}
+              className="cf-focus"
+              onClick={() => setTab(k)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  setTab(k);
+                }
+              }}
+              style={{
+                position: "relative",
+                zIndex: 1,
+                height: 28,
+                minWidth: 120,
+                padding: "0 14px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                fontSize: 12.5,
+                fontWeight: tab === k ? 600 : 500,
+                color: tab === k ? "#23211e" : "#6a665e",
+                cursor: "pointer",
+                transition: `color var(--m-quick) ${EASE_OUT}`,
+              }}
+            >
+              {text}
+            </Box>
+          ))}
+        </div>
+      </div>
+      <div key={tab} className="cf-fade" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+        {tab === "task" ? <TaskTemplates /> : <InlineTemplates />}
       </div>
     </div>
   );
