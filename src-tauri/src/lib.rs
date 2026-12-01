@@ -17,6 +17,7 @@ mod snapshot;
 mod sse;
 mod vault;
 mod wiki;
+mod wiki_search;
 
 use ai_settings::{AiSettings, FabrixConfig, ModelSlots};
 use error::{AppError, Result};

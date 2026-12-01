@@ -6,7 +6,7 @@ import { mdParse, splitFrontmatter } from "../../lib/markdown";
 import * as api from "../../lib/api";
 import { label } from "../../lib/category";
 import { pageChips, type WikiCategoryView } from "../../lib/wiki/categories";
-import { resolveLink } from "../../lib/wiki/links";
+import { backlinks, relatedPages, resolveLink } from "../../lib/wiki/links";
 import { aiLint } from "../../lib/wiki/pipeline";
 import type { AiLintIssue } from "../../lib/wiki/prompts";
 import MarkdownView, { WikiLinkContext, type WikiLinks } from "../../components/MarkdownView";
@@ -21,6 +21,7 @@ export const KIND_LABEL: Record<api.WikiKind, string> = {
   entity: "시스템·도구",
   source: "업무 소스",
   answer: "질의 답변",
+  ledger: "인라인 기록",
 };
 
 export const KIND_COLOR: Record<api.WikiKind, { fg: string; bg: string }> = {
@@ -29,6 +30,7 @@ export const KIND_COLOR: Record<api.WikiKind, { fg: string; bg: string }> = {
   entity: { fg: "#8f5d17", bg: "#fbf3e4" },
   source: { fg: "#6a665e", bg: "#f0ede7" },
   answer: { fg: "#5a44b4", bg: "#f4f0fd" },
+  ledger: { fg: "#2f6f80", bg: "#e8f3f5" },
 };
 
 export function KindChip({ kind }: { kind: api.WikiKind }) {
@@ -180,6 +182,9 @@ export function PagePanel({
     .map((id) => ({ id, page: pages.find((p) => p.kind === "source" && p.taskId === id) }));
   // 카테고리를 쓰지 않는 Vault 에는 칩을 달지 않는다 — 모든 페이지에 `미분류` 하나씩 붙을 뿐이다.
   const cat = meta && cats.hasCats ? pageChips(meta, cats.idx, cats.byKey) : null;
+  // 이 페이지를 가리키는 문서(역링크)와 같은 근거 업무 · 태그를 나눈 관련 페이지 — 링크를 따라 위키를 넓혀 읽는 길.
+  const inbound = meta ? backlinks(meta, pages) : [];
+  const related = meta ? relatedPages(meta, pages) : [];
 
   return (
     <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
@@ -298,6 +303,36 @@ export function PagePanel({
           ))}
         </div>
       )}
+      {(inbound.length > 0 || related.length > 0) && (
+        <div
+          className="cf-fade"
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            gap: 4,
+            alignItems: "center",
+            padding: "6px 14px",
+            borderBottom: "1px solid #f4f1ec",
+          }}
+        >
+          {inbound.length > 0 && (
+            <span style={{ ...hint, marginRight: 2 }} title="이 페이지를 링크하는 문서">
+              ← 가리키는 문서 {inbound.length}
+            </span>
+          )}
+          {inbound.map((p) => (
+            <LinkChip key={p.path} page={p} onOpen={onOpen} />
+          ))}
+          {related.length > 0 && (
+            <span style={{ ...hint, margin: inbound.length ? "0 2px 0 8px" : "0 2px 0 0" }} title="같은 근거 업무 · 태그를 나눈 페이지">
+              관련 {related.length}
+            </span>
+          )}
+          {related.map((p) => (
+            <LinkChip key={p.path} page={p} onOpen={onOpen} dashed />
+          ))}
+        </div>
+      )}
       {error?.path === path && <div style={{ ...hint, color: "#c04a4a", padding: 14 }}>{error.msg}</div>}
       {content ? (
         <div
@@ -328,6 +363,40 @@ export function PagePanel({
         )
       )}
     </div>
+  );
+}
+
+/** 다른 페이지로 가는 칩 — 역링크(실선) · 관련 페이지(점선). */
+function LinkChip({ page, onOpen, dashed }: { page: api.WikiPageMeta; onOpen: (path: string) => void; dashed?: boolean }) {
+  const c = KIND_COLOR[page.kind] ?? KIND_COLOR.topic;
+  return (
+    <Box
+      role="link"
+      tabIndex={0}
+      title={page.summary || page.title}
+      onClick={() => onOpen(page.path)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") onOpen(page.path);
+      }}
+      className="cf-focus"
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 4,
+        fontSize: 11.5,
+        border: `1px ${dashed ? "dashed" : "solid"} #e2ddd3`,
+        borderRadius: 4,
+        padding: "1px 7px",
+        background: "#fdfcfa",
+        color: "#2f5cbb",
+        cursor: "pointer",
+        maxWidth: 220,
+      }}
+      hover={{ borderColor: "#cddcf8", background: "#f7f9fe" }}
+    >
+      <span aria-hidden style={{ width: 6, height: 6, borderRadius: 2, background: c.fg, opacity: 0.6, flex: "0 0 6px" }} />
+      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{page.title}</span>
+    </Box>
   );
 }
 

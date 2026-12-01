@@ -55,6 +55,7 @@ const HISTORY_TOTAL_CAP = 8_000;
 
 const PLAN_TYPES: WikiKind[] = ["procedure", "topic", "entity"];
 export const KIND_LABEL: Record<WikiKind, string> = {
+  ledger: "인라인 기록",
   procedure: "절차",
   topic: "주제",
   entity: "시스템·도구",

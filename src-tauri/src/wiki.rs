@@ -197,17 +197,7 @@ pub struct WikiPage {
     pub hash: String,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WikiHit {
-    pub path: String,
-    pub stem: String,
-    pub kind: String,
-    pub title: String,
-    pub summary: String,
-    pub score: f64,
-    pub snippet: String,
-}
+pub use crate::wiki_search::WikiHit;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -794,110 +784,9 @@ pub fn read_pages(root: &Path, paths: &[String]) -> Result<Vec<WikiPage>> {
 // 검색
 // ---------------------------------------------------------------------------
 
-fn count_tokens(text: &str) -> HashMap<String, usize> {
-    let mut m = HashMap::new();
-    for t in crate::recommend::tokens(text) {
-        *m.entry(t).or_insert(0) += 1;
-    }
-    m
-}
-
-/// 로컬 검색 — 네트워크 없이 즉시. `recommend::tokens`(영문 단어 + 한글 바이그램) 위의 IDF
-/// 가중 점수로, 제목 ×3 · 요약 ×2 · 태그 ×2 · 본문(포화) 를 더한다. 본문은 많이 나올수록
-/// 점수가 끝없이 오르지 않게 `tf/(tf+1.5)` 로 눌러 둔다 — 긴 소스 페이지가 짧은 절차
-/// 페이지를 밀어내지 않게.
+/// 로컬 검색(`wiki_search.rs`) — 문법 없이(자연어 질문 · 반영 중 관련 페이지 찾기).
 pub fn search(root: &Path, query: &str, limit: usize) -> Vec<WikiHit> {
-    let q: Vec<String> = {
-        let mut seen = HashSet::new();
-        crate::recommend::tokens(query)
-            .into_iter()
-            .filter(|t| seen.insert(t.clone()))
-            .collect()
-    };
-    if q.is_empty() {
-        return Vec::new();
-    }
-    let pages = load_pages(root);
-    struct Doc3 {
-        title: HashMap<String, usize>,
-        summary: HashMap<String, usize>,
-        tags: HashMap<String, usize>,
-        body: HashMap<String, usize>,
-    }
-    let docs: Vec<Doc3> = pages
-        .iter()
-        .map(|(m, text)| Doc3 {
-            title: count_tokens(&m.title),
-            summary: count_tokens(&m.summary),
-            tags: count_tokens(&m.tags.join(" ")),
-            body: count_tokens(&Doc::parse(text).body),
-        })
-        .collect();
-    let n = docs.len().max(1) as f64;
-    let idf = |t: &String| {
-        let df = docs
-            .iter()
-            .filter(|d| {
-                d.title.contains_key(t)
-                    || d.summary.contains_key(t)
-                    || d.tags.contains_key(t)
-                    || d.body.contains_key(t)
-            })
-            .count() as f64;
-        ((n + 1.0) / (df + 1.0)).ln() + 1.0
-    };
-
-    let words: Vec<String> = query
-        .split_whitespace()
-        .map(|w| w.to_lowercase())
-        .filter(|w| w.chars().count() >= 2)
-        .collect();
-
-    let mut hits: Vec<WikiHit> = Vec::new();
-    for ((meta, text), d) in pages.iter().zip(docs.iter()) {
-        let mut score = 0.0;
-        for t in &q {
-            let present = |m: &HashMap<String, usize>| if m.contains_key(t) { 1.0 } else { 0.0 };
-            let tf = *d.body.get(t).unwrap_or(&0) as f64;
-            let local = 3.0 * present(&d.title)
-                + 2.0 * present(&d.summary)
-                + 2.0 * present(&d.tags)
-                + tf / (tf + 1.5);
-            if local > 0.0 {
-                score += idf(t) * local;
-            }
-        }
-        if score <= 0.0 {
-            continue;
-        }
-        let body = Doc::parse(text).body;
-        let snippet = body
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with("<!--"))
-            .find(|l| {
-                let low = l.to_lowercase();
-                words.iter().any(|w| low.contains(w.as_str()))
-            })
-            .map(|l| l.chars().take(120).collect())
-            .unwrap_or_else(|| meta.summary.chars().take(120).collect());
-        hits.push(WikiHit {
-            path: meta.path.clone(),
-            stem: meta.stem.clone(),
-            kind: meta.kind.clone(),
-            title: meta.title.clone(),
-            summary: meta.summary.clone(),
-            score: (score * 100.0).round() / 100.0,
-            snippet,
-        });
-    }
-    hits.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    hits.truncate(limit.max(1));
-    hits
+    crate::wiki_search::search(root, query, limit, false)
 }
 
 // ---------------------------------------------------------------------------
@@ -1603,8 +1492,12 @@ pub async fn wiki_search(
     root: String,
     query: String,
     limit: Option<usize>,
+    syntax: Option<bool>,
 ) -> Result<Vec<WikiHit>> {
-    blocking(move || Ok(search(Path::new(&root), &query, limit.unwrap_or(20)))).await
+    blocking(move || {
+        Ok(crate::wiki_search::search(Path::new(&root), &query, limit.unwrap_or(20), syntax.unwrap_or(false)))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2114,5 +2007,40 @@ mod tests {
         // AI 는 대장을 쓸 수 없다.
         let lint = lint_local(root, 30).unwrap();
         assert!(!lint.iter().any(|i| i.kind == "orphan" && i.path.contains("ledgers/")));
+    }
+
+    #[test]
+    fn bm25_search_supports_phrases_filters_prefixes_and_highlights() {
+        let v = TempVault::new("search-bm25");
+        let t = archived_task(v.path(), "업무");
+        ingest(
+            v.path(),
+            &t,
+            vec![
+                page("procedure", "DNS 레코드 등록", "1. DNS 서버에 test1.com 을 1.2.3.4 로 등록한다.\n2. nslookup 으로 확인한다."),
+                page("topic", "DNS 정책", "사내 DNS 는 폐기 예정인 구 서버를 쓰지 않는다. test2.com 참고."),
+                page("entity", "nslookup", "이름 조회 도구. DNS 확인에 쓴다."),
+            ],
+        );
+        let root = v.path();
+        let ws = |q: &str| crate::wiki_search::search(root, q, 10, true);
+        // 제목에 나온 페이지가 먼저, 일치 줄은 조각으로 하이라이트된다.
+        let hits = ws("DNS 등록");
+        assert_eq!(hits[0].title, "DNS 레코드 등록");
+        assert!(hits[0].lines[0].iter().any(|p| p.1 && p.0.to_lowercase() == "dns"));
+        // 영문 접두 일치 — 치는 중인 단어.
+        assert!(ws("nsloo").iter().any(|h| h.title == "nslookup"));
+        // 정확한 구는 반드시 있어야 한다.
+        let ph = ws("\"test1.com\"");
+        assert_eq!(ph.len(), 1);
+        assert_eq!(ph[0].title, "DNS 레코드 등록");
+        // 제외어 · 유형 거르기.
+        assert!(!ws("DNS -폐기").iter().any(|h| h.title == "DNS 정책"));
+        let only = ws("DNS kind:절차");
+        assert_eq!(only.iter().map(|h| h.title.as_str()).collect::<Vec<_>>(), ["DNS 레코드 등록"]);
+        // 거르기만 해도 목록이 나온다(최근 순).
+        assert_eq!(ws("kind:도구").len(), 1);
+        // 문법을 끈 자연어 질문은 따옴표 · 기호를 거르기로 읽지 않는다.
+        assert!(!crate::wiki_search::search(root, "\"없는 구\" DNS", 10, false).is_empty());
     }
 }
