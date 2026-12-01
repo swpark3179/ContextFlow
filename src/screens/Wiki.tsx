@@ -129,6 +129,8 @@ export default function Wiki() {
   const { vault } = s.settings;
   const [tab, setTab] = useState<Tab>("page");
   const [open, setOpen] = useState<string | null>(null);
+  /** AI 답의 근거 문장 — 열린 페이지에서 칠한다. `n` 은 같은 문장을 다시 눌러도 다시 굴리게. */
+  const [quote, setQuote] = useState<{ path: string; text: string; n: number } | null>(null);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<api.WikiHit[] | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({
@@ -259,6 +261,10 @@ export default function Wiki() {
       saveRecent(vault, next);
       return next;
     });
+  };
+  const openQuote = (path: string, text: string) => {
+    openPage(path);
+    setQuote((q) => ({ path, text, n: (q?.n ?? 0) + 1 }));
   };
   // 키보드로 고른 결과가 보이게 굴린다.
   useEffect(() => {
@@ -794,10 +800,10 @@ export default function Wiki() {
         */}
         <div style={{ position: "relative", flex: 1, minHeight: 0, overflow: "hidden" }}>
           <div className="cf-mv" style={panel("page")} aria-hidden={tab !== "page"}>
-            <PagePanel path={open} onOpen={openPage} cats={cats} />
+            <PagePanel path={open} onOpen={openPage} cats={cats} quote={quote && quote.path === open ? quote : null} />
           </div>
           <div className="cf-mv" style={panel("ask")} aria-hidden={tab !== "ask"}>
-            <AskPanel onOpen={openPage} cats={cats} />
+            <AskPanel onOpen={openPage} cats={cats} onQuote={openQuote} />
           </div>
           {lintSeen && (
             <div className="cf-mv" style={panel("lint")} aria-hidden={tab !== "lint"}>

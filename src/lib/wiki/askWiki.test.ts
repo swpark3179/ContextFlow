@@ -10,6 +10,7 @@ import type { RunEvent } from "../ai";
 interface Run {
   model: string;
   prompt: string;
+  history?: { role: string; content: string }[];
 }
 
 const runs: Run[] = [];
@@ -79,7 +80,7 @@ vi.mock("@tauri-apps/api/core", () => ({
         return { url: args.url, finalUrl: args.url, title: "읽은 페이지", text: `본문 of ${args.url}`, truncated: false };
       case "run_agent": {
         const a = args.args as Run;
-        runs.push({ model: a.model, prompt: a.prompt });
+        runs.push({ model: a.model, prompt: a.prompt, history: a.history });
         const ch = args.onEvent as { onmessage: (ev: RunEvent) => void };
         const text = replies.shift() ?? "답";
         queueMicrotask(() => {
@@ -140,7 +141,12 @@ describe("askWiki — conversation", () => {
       carry: ["topics/Jenkins.md"],
     });
     expect(out.used.map((p) => p.path).sort()).toEqual(["procedures/QA 배포.md", "topics/Jenkins.md"]);
-    expect(runs[0]!.prompt.startsWith("# 지금까지의 대화")).toBe(true);
+    // 앞선 대화는 프롬프트에 접지 않고 FabriX contents 교대 배열로 간다.
+    expect(runs[0]!.prompt.startsWith("# 지금 질문 (앞선 대화에 이어서)")).toBe(true);
+    expect(runs[0]!.history).toEqual([
+      { role: "user", content: "QA 배포 어떻게 해?" },
+      { role: "assistant", content: "1. 빌드 2. 헬스 체크" },
+    ]);
     // 앞선 질문과 합친 검색을 한 번 더 했다.
     expect(calls.filter((c) => c.cmd === "wiki_search").map((c) => c.args.query)).toEqual([
       "그럼 두 번째 단계는?",
@@ -328,5 +334,45 @@ describe("askWiki — 카테고리 범위", () => {
     expect(limits()).toEqual([6, 6]);
     expect(runs[0]!.prompt).not.toContain("카테고리");
     expect(runs[0]!.prompt).toContain("# 그 밖의 페이지 목록 (본문은 싣지 않음)\n- [[A 절차]]");
+  });
+});
+
+describe("askWiki — AI 로 찾기", () => {
+  it("근거가 부족하면 한 번 페이지를 더 읽고 다시 묻는다", async () => {
+    replies = ["```wikiread\n[\"Jenkins\"]\n```", "Jenkins 로 빌드 [[Jenkins]]"];
+    search = () => [{ path: "procedures/QA 배포.md", stem: "QA 배포", kind: "procedure", title: "QA 배포", summary: "", snippet: "", score: 1 }];
+    const out = await askWiki({ root: "/v", question: "빌드 도구는?", route: QUERY, ai: AI });
+    expect(runs).toHaveLength(2);
+    expect(runs[0]!.prompt).toContain("```wikiread");
+    expect(runs[1]!.prompt).toContain('<page name="Jenkins"');
+    // 두 번째에는 더 읽기를 다시 권하지 않는다.
+    expect(runs[1]!.prompt).not.toContain("# 페이지 더 읽기");
+    expect(out.used.map((p) => p.title)).toEqual(["QA 배포", "Jenkins"]);
+    expect(out.answer).toBe("Jenkins 로 빌드 [[Jenkins]]");
+  });
+
+  it("근거 문장 펜스는 답에서 떼어 페이지로 푼다", async () => {
+    replies = ['빌드 후 헬스 체크 [[QA 배포]]\n```wikicite\n[{"page": "QA 배포", "quote": "2. 헬스 체크"}, {"page": "없는 페이지", "quote": "아무 말"}]\n```'];
+    const out = await askWiki({ root: "/v", question: "QA 배포 어떻게 해?", route: QUERY, ai: AI });
+    expect(out.answer).toBe("빌드 후 헬스 체크 [[QA 배포]]");
+    expect(out.quotes).toEqual([{ path: "procedures/QA 배포.md", title: "QA 배포", quote: "2. 헬스 체크" }]);
+  });
+
+  it("위키가 크면 색인에서 먼저 고른 페이지 · 검색어를 앞세운다", async () => {
+    wikiPages = [
+      ...PAGES,
+      ...Array.from({ length: 14 }, (_, i) => meta(`topics/주제${i}.md`, `주제${i}`, "topic")),
+      meta("entities/CI 서버.md", "CI 서버", "entity"),
+    ];
+    search = (q) =>
+      q === "CI 파이프라인"
+        ? [{ path: "entities/CI 서버.md", stem: "CI 서버", kind: "entity", title: "CI 서버", summary: "", snippet: "", score: 1 }]
+        : [];
+    replies = ['```wikifind\n{"pages": ["Jenkins"], "keywords": ["CI", "파이프라인"]}\n```', "답 [[Jenkins]]"];
+    const out = await askWiki({ root: "/v", question: "빌드는 어디서 돌아?", route: QUERY, ai: AI });
+    expect(runs).toHaveLength(2);
+    expect(runs[0]!.prompt).toContain("# 위키 색인");
+    expect(out.used.map((p) => p.title)).toEqual(["Jenkins", "CI 서버"]);
+    expect(out.picked.byIndex).toBe(1);
   });
 });

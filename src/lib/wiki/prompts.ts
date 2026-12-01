@@ -408,6 +408,13 @@ export function buildQueryPrompt(i: {
   history?: ChatTurnText[];
   web?: QueryWebState | null;
   scope?: string;
+  /**
+   * 앞선 대화는 FabriX `contents` 교대 배열로 따로 보냈다(`historyTurns`) — 프롬프트에는 이력을 싣지 않고
+   * "이어지는 질문" 이라는 것만 밝힌다.
+   */
+  continued?: boolean;
+  /** 근거가 부족하면 페이지를 더 읽어 달라고 할 수 있다(`wikiread`, 한 번). */
+  readMore?: boolean;
 }): string {
   let used = 0;
   const bodies: string[] = [];
@@ -424,10 +431,11 @@ export function buildQueryPrompt(i: {
     .slice(0, CATALOG_CAP)
     .map((p) => `- [[${p.stem}]] (${KIND_LABEL[p.kind] ?? p.kind}) — ${p.summary}`);
   const history = historyBlock(i.history ?? []);
+  const continued = !!history || !!i.continued;
   const web = i.web ?? null;
   const found = web ? webFindingsBlock(web.findings) : "";
   const scope = i.scope ? `카테고리 ‘${i.scope}’ 안에서` : "";
-  const head = history
+  const head = continued
     ? `# 지금 질문 (앞선 대화에 이어서${scope ? ` · ${scope}` : ""})`
     : scope
       ? `# 질문 (${scope})`
@@ -447,6 +455,7 @@ export function buildQueryPrompt(i: {
     "",
     found,
     web ? webRequestBlock(web.remaining) : "",
+    i.readMore && catalog.length ? readMoreBlock() : "",
     i.inject,
     "# 답변 형식",
     "",
@@ -456,12 +465,17 @@ export function buildQueryPrompt(i: {
     found
       ? "- 웹 검색 결과에서 온 문장 끝에는 `[웹1]` 처럼 출처 번호를 붙입니다. 위키와 웹이 다르면 둘 다 밝히고, 업무에 관한 것은 위키를 앞세웁니다."
       : "",
-    history
+    continued
       ? "- 앞선 대화에 이어지는 질문이면 그 맥락(가리키는 대상 · 생략된 주어)을 이어받아 답하고, 앞선 답을 그대로 되풀이하지 않습니다."
       : "",
     "- 근거로 쓴 페이지를 문장 끝에 `[[이름]]` 으로 인용합니다.",
     "- 과거에 한 작업을 찾는 질문이면, 해당하는 업무를 목록으로 정리합니다(업무 소스 페이지 이름으로).",
     "- 맨 마지막 줄에 `관련 업무: [[task-…]], [[task-…]]` 처럼 근거가 된 업무 소스 페이지를 적습니다(없으면 생략).",
+    "- 답의 핵심 근거가 된 **원문 문장**을 맨 끝에 아래 펜스로 최대 5개 적습니다 — 위 페이지 본문에서 그대로 복사한",
+    "  20~120자, 고쳐 쓰지 않습니다. 화면이 그 문장을 페이지에서 찾아 칠해 보여 줍니다. 근거가 없으면 생략합니다.",
+    "```" + CITE_LABEL,
+    '[{"page": "이름", "quote": "본문에 있는 그대로의 문장"}]',
+    "```",
   ]
     .filter((p) => p !== "")
     .join("\n");
@@ -544,4 +558,128 @@ export function parseLint(text: string): AiLintIssue[] | null {
     });
   }
   return out;
+}
+
+/* ── AI 로 찾기 — 색인 우선 · 더 읽기 · 근거 문장 ───────────────────────── */
+
+/** 색인에서 읽을 페이지를 고르는 응답 펜스. */
+export const FIND_LABEL = "wikifind";
+/** 답 대신 페이지를 더 읽어 달라는 펜스. */
+export const READ_LABEL = "wikiread";
+/** 답의 근거 원문 문장 펜스. */
+export const CITE_LABEL = "wikicite";
+export const FIND_MAX_TOKENS = 4_096;
+/** 색인으로 고르기는 이보다 페이지가 많을 때만 — 적으면 검색 결과만으로 충분하다. */
+export const FIND_THRESHOLD = 12;
+const FIND_CATALOG_CAP = 400;
+const FIND_PAGES_MAX = 6;
+const READ_MAX = 4;
+const CITE_MAX = 5;
+
+/**
+ * 색인 우선 탐색(Karpathy LLM Wiki 의 "index.md 를 먼저 읽고 페이지를 고른다"). 질문과 전체 목록(이름 · 유형 ·
+ * 요약)을 주고, 읽을 페이지와 로컬 검색에 넣을 낱말을 고르게 한다 — 질문의 낱말이 페이지의 낱말과 다를 때
+ * (동의어 · 약어 · 다른 말투) 키워드 검색만으로는 놓치는 페이지를 잡는다.
+ */
+export function buildFindPrompt(i: {
+  question: string;
+  history: ChatTurnText[];
+  catalog: WikiPageMeta[];
+  scope?: string;
+}): string {
+  const prev = i.history.slice(-2).map((t) => `- 앞선 질문: ${cap(t.question.trim(), 200)}`);
+  const lines = i.catalog
+    .slice(0, FIND_CATALOG_CAP)
+    .map((p) => `- [[${p.stem}]] (${KIND_LABEL[p.kind] ?? p.kind}) — ${cap(p.summary || p.title, 140)}`);
+  return [
+    `# 질문${i.scope ? ` (카테고리 ‘${i.scope}’ 안에서)` : ""}`,
+    "",
+    i.question.trim(),
+    ...(prev.length ? ["", ...prev] : []),
+    "",
+    "# 위키 색인 (이름 · 유형 · 요약)",
+    "",
+    lines.join("\n"),
+    "",
+    "# 할 일",
+    `질문에 답하려면 본문을 읽어야 할 페이지를 색인에서 최대 ${FIND_PAGES_MAX}개 고르고, 위키 본문을 찾을 검색어(동의어 · 약어 ·`,
+    "영문 표기 · 관련 시스템 이름)를 최대 6개 적습니다. 답은 쓰지 않습니다. 아래 펜스 하나만 냅니다.",
+    "",
+    "```" + FIND_LABEL,
+    '{"pages": ["이름"], "keywords": ["검색어"]}',
+    "```",
+  ].join("\n");
+}
+
+export function parseFind(text: string): { pages: string[]; keywords: string[] } | null {
+  const v = extractFencedJson(text, FIND_LABEL)?.value as { pages?: unknown; keywords?: unknown } | undefined;
+  if (!v || typeof v !== "object") return null;
+  const list = (x: unknown, n: number) =>
+    (Array.isArray(x) ? x : []).filter((s): s is string => typeof s === "string" && !!s.trim()).map((s) => s.trim()).slice(0, n);
+  return { pages: list(v.pages, FIND_PAGES_MAX).map((s) => s.replace(/^\[\[|\]\]$/g, "")), keywords: list(v.keywords, 6) };
+}
+
+/** 질의 프롬프트의 "더 읽기" 안내. */
+export function readMoreBlock(): string {
+  return [
+    "# 페이지 더 읽기",
+    "",
+    `위 본문만으로 근거가 부족하고 목록에 더 읽을 페이지가 있으면, 답 대신 아래 펜스 하나만 냅니다(최대 ${READ_MAX}개).`,
+    "그 페이지 본문을 붙여 다시 묻습니다. 근거가 충분하면 이 펜스를 쓰지 않고 바로 답합니다.",
+    "",
+    "```" + READ_LABEL,
+    '["이름", "이름"]',
+    "```",
+    "",
+  ].join("\n");
+}
+
+export function parseRead(text: string): string[] | null {
+  const v = extractFencedJson(text, READ_LABEL)?.value;
+  if (!Array.isArray(v)) return null;
+  const out = v
+    .filter((s): s is string => typeof s === "string" && !!s.trim())
+    .map((s) => s.trim().replace(/^\[\[|\]\]$/g, ""))
+    .slice(0, READ_MAX);
+  return out.length ? out : null;
+}
+
+/** 답의 근거 문장 — 펜스를 떼어 낸 답과 `(페이지, 문장)` 들. */
+export function parseCites(text: string): { answer: string; quotes: { page: string; quote: string }[] } {
+  const at = text.indexOf("```" + CITE_LABEL);
+  if (at < 0) return { answer: text.trim(), quotes: [] };
+  const v = extractFencedJson(text, CITE_LABEL)?.value;
+  const quotes = (Array.isArray(v) ? v : [])
+    .map((x) => x as { page?: unknown; quote?: unknown })
+    .filter((x) => typeof x?.page === "string" && typeof x?.quote === "string" && x.quote.trim().length >= 4)
+    .map((x) => ({ page: (x.page as string).trim().replace(/^\[\[|\]\]$/g, ""), quote: (x.quote as string).trim() }))
+    .slice(0, CITE_MAX);
+  return { answer: text.slice(0, at).trim(), quotes };
+}
+
+/** 스트리밍 중 보이는 답 — 펜스(웹 검색 · 더 읽기 · 근거)가 시작되면 그 앞까지만. */
+export function stripFences(text: string, labels: string[]): string {
+  let cut = text.length;
+  for (const l of labels) {
+    const at = text.indexOf("```" + l);
+    if (at >= 0 && at < cut) cut = at;
+  }
+  return text.slice(0, cut).trim();
+}
+
+/**
+ * 앞선 대화 → FabriX `contents` 교대 배열(`user` · `assistant`). `historyBlock` 과 같은 상한(최근 턴 · 턴당 ·
+ * 합계)으로 자른다. 페이지 본문은 턴마다 다시 고르므로 이력에는 질문과 답만 둔다.
+ */
+export function historyTurns(history: ChatTurnText[]): { role: "user" | "assistant"; content: string }[] {
+  let turns = history.slice(-HISTORY_TURNS).map((t) => ({
+    q: cap(t.question.trim(), HISTORY_QUESTION_CAP),
+    a: cap(t.answer.trim(), HISTORY_ANSWER_CAP),
+  }));
+  const size = () => turns.reduce((n, t) => n + t.q.length + t.a.length, 0);
+  while (turns.length > 1 && size() > HISTORY_TOTAL_CAP) turns = turns.slice(1);
+  return turns.flatMap((t) => [
+    { role: "user" as const, content: t.q },
+    { role: "assistant" as const, content: t.a || "(답 없음)" },
+  ]);
 }

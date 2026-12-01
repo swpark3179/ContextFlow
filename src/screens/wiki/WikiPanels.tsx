@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Box, BusyLabel, Span, Spinner } from "../../lib/ui";
 import { AI, VIOLET } from "../../lib/design";
 import { joinPath } from "../../lib/format";
@@ -8,6 +8,7 @@ import { label } from "../../lib/category";
 import { pageChips, type WikiCategoryView } from "../../lib/wiki/categories";
 import { backlinks, relatedPages, resolveLink } from "../../lib/wiki/links";
 import { aiLint } from "../../lib/wiki/pipeline";
+import { findTextRange, paintRange } from "../../lib/textHighlight";
 import type { AiLintIssue } from "../../lib/wiki/prompts";
 import MarkdownView, { WikiLinkContext, type WikiLinks } from "../../components/MarkdownView";
 import { CategoryChip } from "../../components/CategoryPicker";
@@ -126,10 +127,13 @@ export function PagePanel({
   path,
   onOpen,
   cats,
+  quote,
 }: {
   path: string | null;
   onOpen: (path: string) => void;
   cats: WikiCats;
+  /** AI 답의 근거 문장 — 이 페이지에서 찾아 칠하고 그 자리로 굴린다. */
+  quote?: { text: string; n: number } | null;
 }) {
   const s = useStore();
   const status = useWiki((w) => w.status);
@@ -165,6 +169,38 @@ export function PagePanel({
     () => (content === null ? [] : mdParse(splitFrontmatter(content.text).body)),
     [content],
   );
+  /** 본문을 그린 상자 — 근거 문장을 찾는다. */
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const [quoteMiss, setQuoteMiss] = useState(false);
+  useEffect(() => {
+    setQuoteMiss(false);
+    if (!quote || !content || content.path !== path) {
+      paintRange("cf-quote", null);
+      return;
+    }
+    // 그린 다음 프레임에 찾는다(마크다운 뷰어가 막 붙었다).
+    const raf = requestAnimationFrame(() => {
+      const root = bodyRef.current;
+      const range = root ? findTextRange(root, quote.text) : null;
+      paintRange("cf-quote", range);
+      if (!range) {
+        setQuoteMiss(true);
+        return;
+      }
+      const el = range.startContainer.parentElement;
+      el?.scrollIntoView({ block: "center", behavior: "smooth" });
+      // 칠한 줄이 한 번 빛난다 — 어디가 근거인지 눈이 따라가게.
+      const line = el?.closest("p, li, td, h1, h2, h3, h4, blockquote") as HTMLElement | null;
+      if (line) {
+        line.classList.remove("cf-flash");
+        void line.offsetWidth;
+        line.classList.add("cf-flash");
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [quote?.n, quote?.text, content, path]);
+  // 페이지를 떠나면 칠한 것을 지운다.
+  useEffect(() => () => void paintRange("cf-quote", null), []);
   /** 새 페이지의 글을 기다리는 중(앞 페이지가 흐리게 남아 있다). */
   const waiting = !!path && content?.path !== path && error?.path !== path;
 
@@ -350,9 +386,16 @@ export function PagePanel({
             pointerEvents: waiting ? "none" : undefined,
           }}
         >
-          <WikiLinkContext.Provider value={wikiLinks(pages, follow)}>
-            <MarkdownView blocks={blocks} />
-          </WikiLinkContext.Provider>
+          {quote && quoteMiss && (
+            <div className="cf-fade" style={{ ...hint, padding: "6px 14px", background: "#fffbea", borderBottom: "1px solid #f3e7b5" }}>
+              근거 문장을 이 페이지에서 그대로 찾지 못했습니다 — “{quote.text}”
+            </div>
+          )}
+          <div ref={bodyRef} style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+            <WikiLinkContext.Provider value={wikiLinks(pages, follow)}>
+              <MarkdownView blocks={blocks} />
+            </WikiLinkContext.Provider>
+          </div>
         </div>
       ) : (
         waiting && (

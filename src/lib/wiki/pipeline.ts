@@ -15,6 +15,16 @@ import { guessSummary, parsePageBlocks } from "./blocks";
 import { inCategory, narrowHits, taskCategories, type CatTask } from "./categories";
 import { extractWikiLinks, resolveLink } from "./links";
 import {
+  CITE_LABEL,
+  FIND_MAX_TOKENS,
+  FIND_THRESHOLD,
+  READ_LABEL,
+  buildFindPrompt,
+  historyTurns,
+  parseCites,
+  parseFind,
+  parseRead,
+  stripFences,
   INTEGRATE_MAX_TOKENS,
   LINT_MAX_TOKENS,
   QUERY_MAX_TOKENS,
@@ -42,7 +52,6 @@ import {
   numberSources,
   parseWebSearch,
   snippetsAsFindings,
-  stripWebFence,
   type WebFinding,
   type WebRequest,
   type WebSource,
@@ -238,6 +247,10 @@ export interface AskOutcome {
   searches: string[];
   /** 검색 · 정리 실패 사유(답은 그것 없이 나왔다). */
   webErrors: string[];
+  /** 답의 근거 원문 문장 — 페이지에서 찾아 칠한다(`wikicite`). */
+  quotes: { path: string; title: string; quote: string }[];
+  /** 색인에서 고른 · 더 읽은 페이지가 있었는가(진행 표시 · 기록용). */
+  picked: { byIndex: number; readMore: number };
 }
 
 /** 위키 질의 중 웹 검색 — 쓸 정리 모델과 브라우저 옵션. */
@@ -311,12 +324,44 @@ export async function askWiki(o: {
   const narrow = (hits: api.WikiHit[]) => (scopePaths ? narrowHits(hits, scopePaths, QUERY_PAGES) : hits);
   const history = o.history ?? [];
   const prev = history[history.length - 1]?.question;
+
+  // 색인 우선(Karpathy LLM Wiki): 위키가 크면 먼저 전체 목록(이름 · 요약)에서 읽을 페이지와 검색어를 고르게 한다 —
+  // 질문의 낱말이 페이지의 낱말과 다를 때(동의어 · 약어) 키워드 검색만으로는 놓치는 페이지를 잡는다. 실패하면 조용히
+  // 검색만으로 간다.
+  let planPaths: string[] = [];
+  let kwHits: api.WikiHit[] = [];
+  if (inScope.length > FIND_THRESHOLD) {
+    o.onStep?.("위키 색인에서 읽을 페이지 고르는 중");
+    const plan = await runWithRetry(
+      {
+        model: o.route.model,
+        systemPrompt: buildWikiSystemPrompt(),
+        temperature: 0.1,
+        maxTokens: FIND_MAX_TOKENS,
+        prompt: buildFindPrompt({ question: o.question, history, catalog: inScope, scope: scope?.label }),
+      },
+      { signal: o.signal },
+    );
+    canceled(o.signal);
+    const found = plan.ok || plan.text ? parseFind(plan.text) : null;
+    if (found) {
+      planPaths = found.pages
+        .map((n) => resolveLink(n, inScope)?.path)
+        .filter((x): x is string => !!x);
+      if (found.keywords.length) {
+        kwHits = await api.wikiSearch(o.root, found.keywords.join(" "), limit).then(narrow).catch(() => []);
+      }
+    }
+  }
+
   const [hits, ctxHits] = await Promise.all([
     api.wikiSearch(o.root, o.question, limit).then(narrow),
     prev ? api.wikiSearch(o.root, `${o.question} ${prev}`, limit).then(narrow) : Promise.resolve([]),
   ]);
   const carry = (o.carry ?? []).filter((p) => !scopePaths || scopePaths.has(p)).slice(0, 3);
-  const picked = pickContextPages([hits.map((h) => h.path), carry, ctxHits.map((h) => h.path)], QUERY_PAGES);
+  const lists = [hits.map((h) => h.path), carry, ctxHits.map((h) => h.path)];
+  if (planPaths.length || kwHits.length) lists.unshift(planPaths, kwHits.map((h) => h.path));
+  const picked = pickContextPages(lists, QUERY_PAGES);
   const used = picked
     .map((path) => pages.find((p) => p.path === path))
     .filter((p): p is api.WikiPageMeta => !!p);
@@ -333,47 +378,83 @@ export async function askWiki(o: {
   const searches: string[] = [];
   const webErrors: string[] = [];
   let answer = "";
+  let quotes: { page: string; quote: string }[] = [];
+  let readMore = 0;
+  let webRounds = 0;
+  // 앞선 대화는 프롬프트에 접어 넣지 않고 FabriX `contents` 교대 배열로 보낸다(진짜 다중 턴).
+  const turns = historyTurns(history);
 
-  // 웹 검색이 꺼져 있으면 한 바퀴. 켜져 있으면 모델이 검색을 요청할 때마다 검색 → 정리 →
-  // 다시 묻기를 `WEB_ROUNDS` 번까지 하고, 마지막 바퀴는 검색 없이 답하게 한다.
+  // 한 바퀴 = 모델 한 번. 근거가 부족하면 첫 바퀴에 한 번 페이지를 더 읽고(`wikiread`), 웹 검색이 켜져 있으면
+  // 모델이 검색을 요청할 때마다 검색 → 정리 → 다시 묻기를 `WEB_ROUNDS` 번까지 하고, 마지막 바퀴는 검색 없이 답하게 한다.
   for (let round = 0; ; round++) {
-    const remaining = o.web ? WEB_ROUNDS - round : 0;
-    o.onStep?.(round === 0 ? "답 쓰는 중" : "웹 검색 결과로 답 쓰는 중");
+    const remaining = o.web ? WEB_ROUNDS - webRounds : 0;
+    const canRead = readMore === 0 && webRounds === 0;
+    o.onStep?.(round === 0 ? "답 쓰는 중" : readMore && !webRounds ? "더 읽은 페이지로 답 쓰는 중" : "웹 검색 결과로 답 쓰는 중");
     const run = await runWithRetry(
       {
         model: o.route.model,
         systemPrompt: buildWikiSystemPrompt(),
         temperature: WIKI_TEMPERATURE,
         maxTokens: QUERY_MAX_TOKENS,
+        history: turns,
         prompt: buildQueryPrompt({
           question: o.question,
           pages: queryPages,
           catalog: inScope,
           inject: injectionFor("wiki.query", o.ai.packs, o.ai.settings),
-          history,
+          continued: turns.length > 0,
           web: o.web ? { remaining, findings } : null,
           scope: scope?.label,
+          readMore: canRead,
         }),
       },
       {
         signal: o.signal,
-        // 검색 요청이 시작되면 그 앞까지만 보여 준다 — 펜스가 답처럼 흘러나오면 안 된다.
-        onPartial: o.onPartial ? (t) => o.onPartial!(o.web ? stripWebFence(t) : t) : undefined,
+        // 펜스(웹 검색 · 더 읽기 · 근거 문장)가 시작되면 그 앞까지만 보여 준다 — 펜스가 답처럼 흘러나오면 안 된다.
+        onPartial: o.onPartial ? (t) => o.onPartial!(stripFences(t, [WEB_LABEL, READ_LABEL, CITE_LABEL])) : undefined,
         onThinking: o.onThinking,
       },
     );
     canceled(o.signal);
     if (!run.ok && !run.text.trim()) throw new Error(run.error ?? "응답이 비어 있습니다");
 
+    // 더 읽기 — 목록에서 고른 페이지 본문을 붙여 다시 묻는다(한 번).
+    const more = canRead ? parseRead(run.text) : null;
+    if (more) {
+      const fresh = more
+        .map((n) => resolveLink(n, inScope))
+        .filter((p): p is api.WikiPageMeta => !!p && !used.some((u) => u.path === p.path));
+      readMore = Math.max(1, fresh.length);
+      if (fresh.length) {
+        o.onPartial?.("");
+        o.onStep?.(`페이지 ${fresh.length}장 더 읽는 중`);
+        const extra = await api.wikiReadPages(o.root, fresh.map((p) => p.path));
+        canceled(o.signal);
+        used.push(...fresh);
+        queryPages.push(
+          ...fresh.map((p) => ({
+            stem: p.stem,
+            title: p.title,
+            kind: p.kind,
+            content: extra.find((b) => b.path === p.path)?.content ?? "",
+          })),
+        );
+        continue;
+      }
+    }
+
     const req = o.web && remaining > 0 ? parseWebSearch(run.text) : null;
     if (!req) {
-      answer = o.web ? stripWebFence(run.text) : run.text.trim();
+      const cites = parseCites(stripFences(run.text, [WEB_LABEL, READ_LABEL]) + cutFrom(run.text, CITE_LABEL));
+      answer = cites.answer;
+      quotes = cites.quotes;
       if (!answer) {
         const asked = o.web && run.text.includes("```" + WEB_LABEL);
         throw new Error(asked ? "AI 가 검색만 요청하고 답을 내지 못했습니다" : (run.error ?? "응답이 비어 있습니다"));
       }
       break;
     }
+    webRounds++;
     o.onPartial?.("");
     searches.push(...req.queries);
     const known = findings.flatMap((f) => f.sources);
@@ -398,7 +479,30 @@ export async function askWiki(o: {
     if (p && !cited.includes(p)) cited.push(p);
   }
   const web = citedWebSources(answer, findings);
-  return { answer, cited, used, webCited: web.cited, webUsed: web.used, searches, webErrors };
+  // 근거 문장은 페이지로 풀리는 것만 — 화면이 그 페이지를 열어 문장을 칠한다.
+  const quoted = quotes
+    .map((q) => {
+      const p = resolveLink(q.page, pages);
+      return p ? { path: p.path, title: p.title, quote: q.quote } : null;
+    })
+    .filter((x): x is { path: string; title: string; quote: string } => !!x);
+  return {
+    answer,
+    cited,
+    used,
+    webCited: web.cited,
+    webUsed: web.used,
+    searches,
+    webErrors,
+    quotes: quoted,
+    picked: { byIndex: planPaths.length, readMore: readMore ? used.length - picked.length : 0 },
+  };
+}
+
+/** `text` 에서 ``` + label 펜스부터 끝까지(없으면 빈 글). */
+function cutFrom(text: string, label: string): string {
+  const at = text.indexOf("```" + label);
+  return at < 0 ? "" : "\n" + text.slice(at);
 }
 
 const hostOf = (url: string) => {
