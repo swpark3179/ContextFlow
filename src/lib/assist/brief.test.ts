@@ -21,7 +21,7 @@ const b = await import("./brief");
 const { CANCELED } = await import("../runOnce");
 
 const TASK = { title: "결제 PG 교체", tags: ["결제"], category: "프로젝트/결제", overview: "" };
-const ROUTE = { agentId: "fabrix", model: "glm" };
+const ROUTE = { model: "glm" };
 const fence = (v: unknown) => "판단 근거…\n```brief\n" + JSON.stringify(v) + "\n```";
 const SOURCES = { sources: new Set(["in", "task", "a1"]), last: false };
 

@@ -313,7 +313,7 @@ fn live_read() {
 
 /// 정제 프롬프트를 앱과 **같은 실행 경로**(`run::execute_blocking`)로 실제 연결에 보낸다.
 ///
-/// `IWMS_PROMPT_DIR` 의 `system.txt` · `prompt.txt` 를 읽어 기능별 연결 `iwms.refine`(없으면 기본 연결)로
+/// `IWMS_PROMPT_DIR` 의 `system.txt` · `prompt.txt` 를 읽어 `iwms.refine` 의 FabriX 모델(없으면 기본 슬롯)로
 /// 돌리고 답을 `response.txt` 에 쓴다. 프롬프트는 `src/lib/iwms/live.test.ts` 가 만든다:
 ///
 /// ```powershell
@@ -331,31 +331,32 @@ fn live_refine_run() {
     let system = std::fs::read_to_string(dir.join("system.txt")).expect("system.txt");
     let prompt = std::fs::read_to_string(dir.join("prompt.txt")).expect("prompt.txt");
     let s = crate::ai_settings::load(&crate::app_home().unwrap());
-    let choice = s.routes.get("iwms.refine").cloned().unwrap_or_else(|| s.active.clone());
-    assert!(!choice.agent_id.is_empty(), "AI 연결이 없습니다 — 설정 → AI 연결");
-    println!("연결: {} · 모델 {}", choice.agent_id, choice.model);
+    // 기능별 지정이 없으면 i-WMS 정제의 기본 슬롯(simple) — 프런트 `AI_FEATURES` 와 같은 규칙.
+    let pick = s.features.get("iwms.refine").cloned().unwrap_or_else(|| "simple".to_string());
+    let model = match pick.as_str() {
+        "simple" => s.slots.simple.clone(),
+        "complex" => s.slots.complex.clone(),
+        "writing" => s.slots.writing.clone(),
+        id => id.to_string(),
+    };
+    println!("FabriX 모델 {model} ({pick})");
 
     let args = crate::run::RunArgs {
-        agent_id: choice.agent_id.clone(),
+        model: Some(model),
         prompt,
-        cwd: crate::resolve_cwd("").unwrap(),
         system_prompt: system,
-        model: Some(choice.model.clone()).filter(|m| !m.is_empty()),
-        session_id: None,
         max_tokens: Some(16_384),
         temperature: Some(0.2),
+        ..Default::default()
     };
     let started = Instant::now();
     let mut text = String::new();
     let mut truncated = false;
-    let status = crate::run::execute_blocking(&args, &Arc::new(AtomicBool::new(false)), &mut |_| {}, &mut |ev| {
+    let status = crate::run::execute_blocking(&args, &Arc::new(AtomicBool::new(false)), &mut |ev| {
         match ev {
             crate::run::RunEvent::TextDelta { delta } => text.push_str(&delta),
             crate::run::RunEvent::Truncated => truncated = true,
-            crate::run::RunEvent::Error { message } => println!("오류: {message}"),
-            crate::run::RunEvent::Usage { input_tokens, output_tokens } => {
-                println!("토큰: 입력 {input_tokens:?} · 출력 {output_tokens:?}")
-            }
+            crate::run::RunEvent::Error { message, .. } => println!("오류: {message}"),
             _ => {}
         }
     });

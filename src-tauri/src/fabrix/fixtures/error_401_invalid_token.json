@@ -1,0 +1,54 @@
+{
+  "case": "error_401_invalid_token",
+  "provenance": "captured",
+  "captured_at": "2026-10-18",
+  "description": "x-openapi-token 오류 → WSO2 401 (code 900901)",
+  "openai_request": {
+    "model": "01992d20-4584-752b-a3aa-4d17612e8df9",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Say hi in one short sentence."
+      }
+    ],
+    "stream": false
+  },
+  "request": {
+    "method": "POST",
+    "path": "/openapi/chat/v1/messages",
+    "headers": {
+      "x-fabrix-client": "<FABRIX_CLIENT_KEY>",
+      "x-openapi-token": "Bearer invalid-token",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "modelIds": [
+        "01992d20-4584-752b-a3aa-4d17612e8df9"
+      ],
+      "contents": [
+        "Say hi in one short sentence."
+      ],
+      "isStream": false
+    }
+  },
+  "response": {
+    "status": 401,
+    "content_type": "application/json; charset=UTF-8",
+    "body": {
+      "code": "900901",
+      "message": "Invalid Credentials",
+      "description": "Access failure for API: /sds/trial/api-chat/v1, version: v1 status: (900901) - Invalid Credentials. Make sure you have provided the correct security credentials"
+    }
+  },
+  "expected_openai": {
+    "status": 401,
+    "body": {
+      "error": {
+        "message": "Invalid Credentials: Access failure for API: /sds/trial/api-chat/v1, version: v1 status: (900901) - Invalid Credentials. Make sure you have provided the correct security credentials [FabriX hint: x-openapi-token 값을 확인하세요 ('Bearer ' 접두사 포함, 만료 여부).]",
+        "type": "invalid_request_error",
+        "param": null,
+        "code": "invalid_api_key"
+      }
+    }
+  }
+}

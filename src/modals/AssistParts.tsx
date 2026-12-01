@@ -43,8 +43,7 @@ export function AssistHead({ title, task, children }: { title: string; task: str
 export function RouteLabel({ info }: { info: RouteInfo }) {
   return (
     <span style={{ fontSize: 11, color: "#6a665e", whiteSpace: "nowrap" }}>
-      {info.run ? `${info.name} · ${info.modelLabel ?? "기본 모델"}` : "AI 연결 없음"}
-      {info.via === "default" ? " (기본 연결)" : ""}
+      {info.run ? `FabriX ${info.modelLabel ?? "기본 모델"} · ${info.name}` : "AI 연결 없음"}
     </span>
   );
 }

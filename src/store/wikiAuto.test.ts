@@ -5,6 +5,7 @@
  * 언제 보내지 않는지가 곧 약속이다 — 설정을 껐거나 반영 연결이 없으면 보내지 않고, 완료가
  * 아닌 보관(지금 보관함으로)과 폴더째 지워지는 가벼운 업무도 보내지 않는다.
  */
+import { DEFAULT_SLOTS } from "../lib/ai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const FOLDER = "/v/Tasks/[2026-09] 배포 정리";
@@ -78,23 +79,8 @@ function open(opts: { wikiAuto?: boolean; route?: boolean; notepad?: string } = 
     toasts: [],
   });
   useAi.setState({
-    settings: {
-      agents: {},
-      active: { agentId: opts.route === false ? "" : "claude", model: "" },
-    },
-    detected: {
-      claude: {
-        id: "claude",
-        name: "Claude Code",
-        available: true,
-        path: "c",
-        version: null,
-        source: "path",
-        models: [],
-        modelsSource: "fallback",
-        diagnostic: null,
-      },
-    },
+    settings: opts.route === false ? { version: 2, slots: DEFAULT_SLOTS } : { version: 2, slots: DEFAULT_SLOTS, fabrix: { endpointUrl: "https://f.test/api-chat", clientKey: "c", openapiToken: "t", allowInvalidCerts: false } },
+    envKeys: [],
   });
 }
 

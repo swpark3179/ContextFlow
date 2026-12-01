@@ -5,6 +5,7 @@
  * 뒤 한 번에 쓴다. 중간에 실패하거나 취소하면 위키는 그대로이고, 그 업무는 "반영 대기" 로
  * 남아 다시 시도할 수 있다.
  */
+import type { AiRoute } from "../ai";
 import type { AiSettings, PromptPack } from "../ai";
 import * as api from "../api";
 import { segments } from "../category";
@@ -47,10 +48,8 @@ import {
   type WebSource,
 } from "./web";
 
-export interface Route {
-  agentId: string;
-  model: string;
-}
+/** 기능이 쓸 FabriX 모델 — `routeRun(useAi.getState(), feature)`. */
+export type Route = AiRoute;
 
 /** 프롬프트 팩 주입에 필요한 AI 설정 조각. */
 export interface PackSource {
@@ -106,7 +105,6 @@ export async function ingestTask(o: IngestOptions): Promise<IngestOutcome> {
 
   const system = buildWikiSystemPrompt();
   const base = {
-    agentId: o.route.agentId,
     model: o.route.model,
     systemPrompt: system,
     temperature: WIKI_TEMPERATURE,
@@ -343,7 +341,6 @@ export async function askWiki(o: {
     o.onStep?.(round === 0 ? "답 쓰는 중" : "웹 검색 결과로 답 쓰는 중");
     const run = await runWithRetry(
       {
-        agentId: o.route.agentId,
         model: o.route.model,
         systemPrompt: buildWikiSystemPrompt(),
         temperature: WIKI_TEMPERATURE,
@@ -464,7 +461,6 @@ async function webRound(o: {
   step("웹 검색 결과 정리 중");
   const run = await runWithRetry(
     {
-      agentId: o.web.route.agentId,
       model: o.web.route.model,
       systemPrompt: buildWebSystemPrompt(),
       temperature: WEB_TEMPERATURE,
@@ -547,7 +543,6 @@ export async function aiLint(o: {
   if (!status.pages.length) return [];
   const run = await runWithRetry(
     {
-      agentId: o.route.agentId,
       model: o.route.model,
       systemPrompt: buildWikiSystemPrompt(),
       temperature: WIKI_TEMPERATURE,

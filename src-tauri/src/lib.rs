@@ -1,9 +1,7 @@
-mod agents;
 mod ai_settings;
 mod browser;
 mod category;
 mod daylog;
-mod detect;
 mod error;
 mod exec;
 mod fabrix;
@@ -11,10 +9,8 @@ mod frontmatter;
 mod fsops;
 mod hub;
 mod iwms;
-mod openai;
 mod prompts;
 mod recommend;
-mod resolve;
 mod run;
 mod shell;
 mod snapshot;
@@ -22,9 +18,7 @@ mod sse;
 mod vault;
 mod wiki;
 
-use agents::AgentKind;
-use ai_settings::{AiSettings, FabrixConfig};
-use detect::{AgentInfo, DetectedAgent};
+use ai_settings::{AiSettings, FabrixConfig, ModelSlots};
 use error::{AppError, Result};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -55,19 +49,6 @@ pub(crate) fn app_home() -> AiResult<PathBuf> {
         .map_err(|_| "홈 디렉터리를 찾을 수 없습니다 (USERPROFILE/HOME 미설정)".to_string())
 }
 
-/// AI 실행의 작업 폴더. 빈 값이면 전용 폴더로 해석한다.
-///
-/// `~/.contextflow/runs/current` 는 **빈 폴더**라 CLAUDE.md 자동 탐색에 오염되지 않는다.
-/// Vault 안에서 CLI 를 띄우면 업무 노트가 컨텍스트로 빨려 들어간다.
-pub(crate) fn resolve_cwd(raw: &str) -> AiResult<String> {
-    let path = if raw.trim().is_empty() {
-        app_home()?.join("runs").join("current")
-    } else {
-        PathBuf::from(raw.trim())
-    };
-    std::fs::create_dir_all(&path).map_err(|e| format!("작업 폴더를 만들 수 없다: {e}"))?;
-    Ok(path.to_string_lossy().into_owned())
-}
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -620,79 +601,13 @@ fn recommend_tasks(
 }
 
 // ---------------------------------------------------------------------------
-// AI 연결 · 탐지
+// AI 연결 — FabriX Chat API 하나(`fabrix/`). 모델 목록 · 연결 테스트 · `.env` 가져오기는 `fabrix::client`.
 // ---------------------------------------------------------------------------
 
-/// 탐지 없이 레지스트리만 — 설정 화면이 카드를 먼저 그리고 탐지 결과를 나중에 채운다.
-#[tauri::command]
-fn list_agents() -> Vec<AgentInfo> {
-    agents::all()
-        .iter()
-        .map(|d| AgentInfo {
-            id: d.id.to_string(),
-            name: d.name.to_string(),
-            kind: match d.kind {
-                AgentKind::Local => "local".to_string(),
-                AgentKind::Remote => "remote".to_string(),
-            },
-            env_var: d.env_var.map(str::to_string),
-        })
-        .collect()
-}
-
-/// 라이브로 받은 원격 모델 목록을 백엔드 소유 캐시에 반영한다(프런트는 보내지 않는다).
-fn cache_live_models(root: &Path, id: &str, models: &[detect::ModelOption]) {
-    let mut s = ai_settings::load(root);
-    let slot = match id {
-        "fabrix" => s.fabrix.as_mut().map(|f| &mut f.models),
-        _ => None,
-    };
-    if let Some(slot) = slot {
-        *slot = models.to_vec();
-        let _ = ai_settings::save(root, &s);
-    }
-}
-
-/// 한 서비스를 탐지한다. `force` 는 원격의 모델 목록을 캐시 대신 라이브로 다시 받는다.
-#[tauri::command]
-async fn detect_agent(id: String, force: Option<bool>) -> AiResult<DetectedAgent> {
-    let force = force.unwrap_or(false);
-    tauri::async_runtime::spawn_blocking(move || {
-        let def =
-            agents::find(&id).ok_or_else(|| format!("알 수 없는 AI 서비스입니다: {id}"))?;
-        let root = app_home()?;
-        let s = ai_settings::load(&root);
-
-        let agent = match def.id {
-            "fabrix" => fabrix::detect_fabrix(s.fabrix.clone(), force),
-            _ => detect::detect_local(def, s.agent_custom_bin(def.id).as_deref()),
-        };
-        if agent.models_source == "live" {
-            cache_live_models(&root, def.id, &agent.models);
-        }
-        Ok::<DetectedAgent, String>(agent)
-    })
-    .await
-    .map_err(|e| format!("탐지가 중단되었습니다: {e}"))?
-}
-
-/// AI 설정을 읽는다. 파일이 없으면 기본값.
-///
-/// 예전에는 `ai.json` 이 없을 때 임베딩 시절의 `settings.json` 필드(`api` · `apiKey`)를 AI Pro
-/// 연결로 옮겼다. AI Pro 를 걷어 내면서 옮길 곳이 없어져 그 마이그레이션도 함께 뺐다.
+/// AI 설정을 읽는다. 파일이 없으면 기본값(v1 파일은 여기서 v2 로 옮겨진다 — `ai_settings::load`).
 #[tauri::command]
 fn get_ai_settings() -> AiResult<AiSettings> {
     Ok(ai_settings::load(&app_home()?))
-}
-
-/// 사용자 지정 실행 파일 경로를 저장(`Some`)하거나 해제(`None`)한다.
-#[tauri::command]
-fn set_agent_bin(id: String, path: Option<String>) -> AiResult<AiSettings> {
-    let root = app_home()?;
-    let mut s = ai_settings::load(&root);
-    s.set_agent_bin(&id, ai_settings::normalize_secret(path));
-    ai_settings::save(&root, &s)?;
-    Ok(s)
 }
 
 /// 한 주입 지점에 붙일 프롬프트 팩 목록을 통째로 교체한다.
@@ -705,25 +620,10 @@ fn set_prompt_hook(stage: String, files: Vec<String>) -> AiResult<AiSettings> {
     Ok(s)
 }
 
-/// 추천에 쓸 연결과 모델. 빈 `agent_id` 는 "AI 를 쓰지 않는다" 는 뜻이다.
-#[tauri::command]
-fn set_active_ai(agent_id: String, model: String) -> AiResult<AiSettings> {
-    let agent_id = agent_id.trim().to_string();
-    if !agent_id.is_empty() && agents::find(&agent_id).is_none() {
-        return Err(format!("알 수 없는 AI 서비스입니다: {agent_id}"));
-    }
-    let root = app_home()?;
-    let mut s = ai_settings::load(&root);
-    s.active = ai_settings::ActiveChoice { agent_id, model: model.trim().to_string() };
-    ai_settings::save(&root, &s)?;
-    Ok(s)
-}
-
 /// FabriX 연결을 저장하거나(빈 엔드포인트면) 해제한다.
 ///
-/// 모델 캐시는 연결을 가리키는 값이 **하나라도** 바뀌면 버린다. 특히 API 방식(`api_style`)은
-/// 플래그가 아니라 다른 서비스다 — 네이티브 API 의 모델 id 를 게이트웨이에 보내면 그대로
-/// 실패하므로, 예전 목록을 이월하면 선택기에 쓸 수 없는 모델이 남는다.
+/// 모델 캐시는 연결을 가리키는 값이 **하나라도** 바뀌면 버린다 — 다른 계정 · 다른 엔드포인트의 모델 id 를
+/// 이월하면 선택기에 쓸 수 없는 모델이 남는다. 연결을 다시 저장하면 마이그레이션 알림도 지운다.
 #[tauri::command]
 fn set_fabrix_config(config: Option<FabrixConfig>) -> AiResult<AiSettings> {
     let root = app_home()?;
@@ -733,19 +633,20 @@ fn set_fabrix_config(config: Option<FabrixConfig>) -> AiResult<AiSettings> {
     s.fabrix = match config {
         Some(mut c) if !c.endpoint_url.trim().is_empty() => {
             c.endpoint_url = ai_settings::normalize_endpoint(&c.endpoint_url);
-            c.client = ai_settings::normalize_secret(c.client);
-            c.openapi_token = ai_settings::normalize_secret(c.openapi_token);
-            c.user_email = ai_settings::normalize_secret(c.user_email);
-            if c.api_style != "openai" {
-                c.api_style = String::new(); // 기본(chat)은 파일에 적지 않는다
+            c.prefix_path = c.prefix_path.trim().trim_matches('/').to_string();
+            if c.prefix_path == fabrix::config::DEFAULT_PREFIX {
+                c.prefix_path = String::new(); // 기본값은 파일에 적지 않는다
             }
+            c.client_key = ai_settings::normalize_secret(c.client_key);
+            c.openapi_token = ai_settings::normalize_secret(c.openapi_token);
+            c.lang = c.lang.trim().to_string();
             c.models = match &prev {
                 Some(p)
                     if p.endpoint_url == c.endpoint_url
-                        && p.api_style == c.api_style
-                        && p.client == c.client
+                        && p.prefix_path == c.prefix_path
+                        && p.client_key == c.client_key
                         && p.openapi_token == c.openapi_token
-                        && p.user_email == c.user_email =>
+                        && p.lang == c.lang =>
                 {
                     p.models.clone()
                 }
@@ -755,16 +656,37 @@ fn set_fabrix_config(config: Option<FabrixConfig>) -> AiResult<AiSettings> {
         }
         _ => None,
     };
+    s.notices.clear();
     ai_settings::save(&root, &s)?;
     Ok(s)
 }
 
-/// 기능별 연결. 빈 `agent_id` 는 지정 해제 — 그 기능은 기본 연결을 따른다.
+/// 모델 슬롯(기본 · 복잡 · 한국어 문서). 빈 슬롯은 레퍼런스 기본 모델로 돌아간다.
 #[tauri::command]
-fn set_ai_route(feature: String, agent_id: String, model: String) -> AiResult<AiSettings> {
+fn set_ai_slots(slots: ModelSlots) -> AiResult<AiSettings> {
     let root = app_home()?;
     let mut s = ai_settings::load(&root);
-    s.set_route(&feature, Some(ai_settings::ActiveChoice { agent_id, model }))?;
+    s.set_slots(slots);
+    ai_settings::save(&root, &s)?;
+    Ok(s)
+}
+
+/// 기능의 모델 — 슬롯 이름(`simple` · `complex` · `writing`) 또는 모델 id. 빈 값은 기능의 기본 슬롯.
+#[tauri::command]
+fn set_ai_feature(feature: String, value: String) -> AiResult<AiSettings> {
+    let root = app_home()?;
+    let mut s = ai_settings::load(&root);
+    s.set_feature(&feature, &value)?;
+    ai_settings::save(&root, &s)?;
+    Ok(s)
+}
+
+/// 마이그레이션 알림 하나를 닫는다.
+#[tauri::command]
+fn dismiss_ai_notice(id: String) -> AiResult<AiSettings> {
+    let root = app_home()?;
+    let mut s = ai_settings::load(&root);
+    s.notices.retain(|n| n != &id);
     ai_settings::save(&root, &s)?;
     Ok(s)
 }
@@ -843,13 +765,11 @@ pub fn run() {
             recommend_tasks,
             search_full_text,
             path_exists,
-            list_agents,
-            detect_agent,
             get_ai_settings,
-            set_agent_bin,
             set_fabrix_config,
-            set_active_ai,
-            set_ai_route,
+            set_ai_slots,
+            set_ai_feature,
+            dismiss_ai_notice,
             set_prompt_hook,
             daylog::day_entries,
             daylog::day_index,
@@ -861,7 +781,10 @@ pub fn run() {
             prompts::list_prompt_packs,
             prompts::prompt_dir_path,
             prompts::open_prompt_dir,
-            fabrix::probe_fabrix,
+            fabrix::client::fabrix_models,
+            fabrix::client::fabrix_probe,
+            fabrix::client::fabrix_import_env,
+            fabrix::client::fabrix_env_keys,
             run::run_agent,
             run::cancel_run,
             browser::browser_detect,

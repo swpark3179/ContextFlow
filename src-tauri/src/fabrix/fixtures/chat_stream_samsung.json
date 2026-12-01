@@ -1,0 +1,126 @@
+{
+  "case": "chat_stream_samsung",
+  "provenance": "captured",
+  "captured_at": "2026-10-18",
+  "description": "Samsung 2.3 37B 스트림: 추론 없이 CHUNK 이벤트로만 답변",
+  "openai_request": {
+    "model": "01992d20-4584-752b-a3aa-4d17612e8df9",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Say hi in one short sentence."
+      }
+    ],
+    "stream": true
+  },
+  "request": {
+    "method": "POST",
+    "path": "/openapi/chat/v1/messages",
+    "headers": {
+      "x-fabrix-client": "<FABRIX_CLIENT_KEY>",
+      "x-openapi-token": "Bearer <FABRIX_OPENAPI_TOKEN>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "modelIds": [
+        "01992d20-4584-752b-a3aa-4d17612e8df9"
+      ],
+      "contents": [
+        "Say hi in one short sentence."
+      ],
+      "isStream": true
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "text/event-stream; charset=utf-8",
+    "sse": [
+      "data: {\"user_id\":\"<USER_ID>\",\"model_type\":\"Gauss2\",\"content\":\"\",\"reasoning_content\":null,\"processing_content\":[],\"content_references\":[],\"truncated\":null,\"finish_reason\":null,\"filter_block_reason\":null,\"status\":\"SUCCESS\",\"response_code\":null,\"plugins\":[],\"orchestrator_type\":null,\"parent_message_created_at\":\"2026-10-18T23:19:15.952728+09:00\",\"references\":null,\"actions\":null,\"recommend_queries\":[],\"event_status\":\"CHUNK\",\"event_data\":\"\"}",
+      "data: {\"user_id\":\"<USER_ID>\",\"model_type\":\"Gauss2\",\"content\":null,\"reasoning_content\":null,\"processing_content\":[],\"content_references\":[],\"truncated\":null,\"finish_reason\":null,\"filter_block_reason\":{\"ko\":null,\"en\":null,\"policy_id\":null,\"message\":null,\"result_code\":\"FR-200\",\"filter_log_id\":null},\"status\":\"SUCCESS\",\"response_code\":null,\"plugins\":[],\"orchestrator_type\":null,\"parent_message_created_at\":\"2026-10-18T23:19:15.952728+09:00\",\"references\":null,\"actions\":null,\"recommend_queries\":[],\"event_status\":\"REQUEST_ANALYSIS\",\"event_data\":\"{}\"}",
+      "data: {\"user_id\":\"<USER_ID>\",\"model_type\":\"Gauss2\",\"content\":null,\"reasoning_content\":null,\"processing_content\":[],\"content_references\":[],\"truncated\":null,\"finish_reason\":null,\"filter_block_reason\":{\"ko\":\"Default\",\"en\":\"Default\",\"policy_id\":\"49\",\"message\":\"The content was allowed by the filter\",\"result_code\":\"FR-201\",\"filter_log_id\":\"73092464\"},\"status\":\"SUCCESS\",\"response_code\":null,\"plugins\":[],\"orchestrator_type\":null,\"parent_message_created_at\":\"2026-10-18T23:19:15.952728+09:00\",\"references\":null,\"actions\":null,\"recommend_queries\":[],\"event_status\":\"FINAL_ANSWER\",\"event_data\":\"{}\"}",
+      "data: {\"user_id\":\"<USER_ID>\",\"model_type\":\"Gauss2\",\"content\":\"Hello\",\"reasoning_content\":null,\"processing_content\":[],\"content_references\":[],\"truncated\":null,\"finish_reason\":null,\"filter_block_reason\":{\"ko\":\"Default\",\"en\":\"Default\",\"policy_id\":\"49\",\"message\":\"The content was allowed by the filter\",\"result_code\":\"FR-201\",\"filter_log_id\":\"73092464\"},\"status\":\"SUCCESS\",\"response_code\":null,\"plugins\":[],\"orchestrator_type\":null,\"parent_message_created_at\":\"2026-10-18T23:19:15.952728+09:00\",\"references\":null,\"actions\":null,\"recommend_queries\":[],\"event_status\":\"CHUNK\",\"event_data\":\"\"}",
+      "data: {\"user_id\":\"<USER_ID>\",\"model_type\":\"Gauss2\",\"content\":\"!\",\"reasoning_content\":null,\"processing_content\":[],\"content_references\":[],\"truncated\":null,\"finish_reason\":null,\"filter_block_reason\":{\"ko\":\"Default\",\"en\":\"Default\",\"policy_id\":\"49\",\"message\":\"The content was allowed by the filter\",\"result_code\":\"FR-201\",\"filter_log_id\":\"73092464\"},\"status\":\"SUCCESS\",\"response_code\":null,\"plugins\":[],\"orchestrator_type\":null,\"parent_message_created_at\":\"2026-10-18T23:19:15.952728+09:00\",\"references\":null,\"actions\":null,\"recommend_queries\":[],\"event_status\":\"CHUNK\",\"event_data\":\"\"}",
+      "data: {\"user_id\":\"<USER_ID>\",\"model_type\":\"Gauss2\",\"content\":\"\",\"reasoning_content\":null,\"processing_content\":[],\"content_references\":[],\"truncated\":false,\"finish_reason\":\"stop\",\"filter_block_reason\":{\"ko\":\"Default\",\"en\":\"Default\",\"policy_id\":\"49\",\"message\":\"The content was allowed by the filter\",\"result_code\":\"FR-201\",\"filter_log_id\":\"73092464\"},\"status\":\"SUCCESS\",\"response_code\":\"R20000\",\"plugins\":[\"LLM\"],\"orchestrator_type\":null,\"parent_message_created_at\":\"2026-10-18T23:19:15.952728+09:00\",\"references\":[],\"actions\":[],\"recommend_queries\":[],\"event_status\":\"CHUNK\",\"event_data\":\"\"}"
+    ]
+  },
+  "expected_openai": {
+    "status": 200,
+    "chunks": [
+      {
+        "id": "chatcmpl-48246cfb134659a68845ff75a1c07075",
+        "object": "chat.completion.chunk",
+        "created": 1792333155,
+        "model": "01992d20-4584-752b-a3aa-4d17612e8df9",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "role": "assistant",
+              "content": ""
+            },
+            "logprobs": null,
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "chatcmpl-48246cfb134659a68845ff75a1c07075",
+        "object": "chat.completion.chunk",
+        "created": 1792333155,
+        "model": "01992d20-4584-752b-a3aa-4d17612e8df9",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "content": "Hello"
+            },
+            "logprobs": null,
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "chatcmpl-48246cfb134659a68845ff75a1c07075",
+        "object": "chat.completion.chunk",
+        "created": 1792333155,
+        "model": "01992d20-4584-752b-a3aa-4d17612e8df9",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "content": "!"
+            },
+            "logprobs": null,
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "chatcmpl-48246cfb134659a68845ff75a1c07075",
+        "object": "chat.completion.chunk",
+        "created": 1792333155,
+        "model": "01992d20-4584-752b-a3aa-4d17612e8df9",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {},
+            "logprobs": null,
+            "finish_reason": "stop"
+          }
+        ],
+        "fabrix": {
+          "model_type": "Gauss2",
+          "status": "SUCCESS",
+          "response_code": "R20000",
+          "filter": {
+            "result_code": "FR-201",
+            "category": "Default",
+            "policy_id": "49",
+            "message": "The content was allowed by the filter"
+          }
+        }
+      }
+    ],
+    "error": null
+  }
+}

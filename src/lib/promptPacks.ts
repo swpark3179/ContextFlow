@@ -25,6 +25,7 @@ export type PromptHook =
   | "wiki.query"
   | "wiki.lint"
   | "wiki.web"
+  | "wiki.correct"
   | "iwms.refine"
   | "task.guide"
   | "task.brief"
@@ -43,6 +44,11 @@ export const PROMPT_HOOKS: { id: PromptHook; label: string; note: string }[] = [
     id: "wiki.web",
     label: "웹 검색 정리",
     note: "브라우저로 가져온 웹 페이지를 정리하는 요청의 출력 형식 앞 (예: 믿을 만한 출처 기준)",
+  },
+  {
+    id: "wiki.correct",
+    label: "위키 정정",
+    note: "잘못 저장된 내용을 바로잡는 요청의 출력 형식 앞 (예: 정정할 때 남길 근거 · 표기 규칙)",
   },
   {
     id: "iwms.refine",

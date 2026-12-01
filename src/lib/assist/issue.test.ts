@@ -23,7 +23,7 @@ const m = await import("./issue");
 const { CANCELED } = await import("../runOnce");
 
 const TASK = { title: "결제 PG 교체", tags: ["결제"], category: "프로젝트/결제", overview: "PG 사를 바꾼다." };
-const ROUTE = { agentId: "fabrix", model: "glm" };
+const ROUTE = { model: "glm" };
 const fence = (v: unknown) => "판단 근거…\n```issue\n" + JSON.stringify(v) + "\n```";
 
 const INDEX = "---\nid: task-1\n---\n## 개요\nPG 사를 바꾼다.\n\n## 할 일\n- [ ] 연동\n";

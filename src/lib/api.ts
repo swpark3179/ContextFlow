@@ -3,10 +3,12 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import type { DayEntry } from "./daylog";
 import type { FileEntry } from "./tree";
 import type {
-  AgentInfo,
   AiSettings,
-  DetectedAgent,
+  EnvDraft,
   FabrixConfig,
+  ModelSlots,
+  ModelsResult,
+  ProbeReport,
   PromptPack,
   RunArgs,
   RunEvent,
@@ -430,24 +432,26 @@ export const recommendTasks = (
   maxItems?: number,
 ) => invoke<RecommendResult>("recommend_tasks", { query, candidates, threshold, maxItems });
 
-// -- AI 연결 ---------------------------------------------------------------
-
-export const listAgents = () => invoke<AgentInfo[]>("list_agents");
-export const detectAgent = (id: string, force = false) =>
-  invoke<DetectedAgent>("detect_agent", { id, force });
+// -- AI 연결 (FabriX Chat API) ----------------------------------------------
 
 export const getAiSettings = () => invoke<AiSettings>("get_ai_settings");
-export const setAgentBin = (id: string, path: string | null) =>
-  invoke<AiSettings>("set_agent_bin", { id, path });
+/** `null` · 빈 엔드포인트 = 연결 해제. 모델 캐시는 백엔드가 소유하므로 `models` 는 보내지 않아도 된다. */
 export const setFabrixConfig = (config: FabrixConfig | null) =>
   invoke<AiSettings>("set_fabrix_config", { config });
-export const setActiveAi = (agentId: string, model: string) =>
-  invoke<AiSettings>("set_active_ai", { agentId, model });
-/** 빈 `agentId` = 지정 해제(기본 연결을 따른다). */
-export const setAiRoute = (feature: string, agentId: string, model: string) =>
-  invoke<AiSettings>("set_ai_route", { feature, agentId, model });
+export const setAiSlots = (slots: ModelSlots) => invoke<AiSettings>("set_ai_slots", { slots });
+/** 빈 `value` = 그 기능의 기본 슬롯으로. */
+export const setAiFeature = (feature: string, value: string) =>
+  invoke<AiSettings>("set_ai_feature", { feature, value });
+export const dismissAiNotice = (id: string) => invoke<AiSettings>("dismiss_ai_notice", { id });
 
-export const probeFabrix = () => invoke<string>("probe_fabrix");
+/** 모델 목록. `force` 가 아니면 캐시를 먼저 쓴다. */
+export const fabrixModels = (force = false) => invoke<ModelsResult>("fabrix_models", { force });
+/** 연결 테스트 — 모델 목록(경로 · 인증) → 짧은 질의(모델 · 응답). */
+export const fabrixProbe = (model?: string) => invoke<ProbeReport>("fabrix_probe", { model: model ?? null });
+/** `.env` 파일의 `FABRIX_*` 값을 초안으로 읽는다(저장하지 않는다). */
+export const fabrixImportEnv = (path: string) => invoke<EnvDraft>("fabrix_import_env", { path });
+/** 설정되어 있는 `FABRIX_*` 환경변수 이름(값은 오지 않는다). */
+export const fabrixEnvKeys = () => invoke<string[]>("fabrix_env_keys");
 
 // -- 프롬프트 팩 -----------------------------------------------------------
 

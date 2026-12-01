@@ -1,0 +1,55 @@
+{
+  "case": "error_404_unknown_model",
+  "provenance": "captured",
+  "captured_at": "2026-10-18",
+  "description": "존재하지 않는 modelId(GUID) → 모델 관리 계층 404 (COMMON_ERROR_4)",
+  "openai_request": {
+    "model": "01992d20-0000-0000-0000-000000000000",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Say hi in one short sentence."
+      }
+    ],
+    "stream": false
+  },
+  "request": {
+    "method": "POST",
+    "path": "/openapi/chat/v1/messages",
+    "headers": {
+      "x-fabrix-client": "<FABRIX_CLIENT_KEY>",
+      "x-openapi-token": "Bearer <FABRIX_OPENAPI_TOKEN>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "modelIds": [
+        "01992d20-0000-0000-0000-000000000000"
+      ],
+      "contents": [
+        "Say hi in one short sentence."
+      ],
+      "isStream": false
+    }
+  },
+  "response": {
+    "status": 404,
+    "content_type": "application/json",
+    "body": {
+      "error": "Not Found",
+      "message": "It does not exist",
+      "detailMessage": "[MANAGEMENT CLIENT] Fail to get model asset info by model id. response text: {'statusCode': 404, 'error': 'Not Found', 'message': 'The LLM Model [01992d20-0000-0000-0000-000000000000] does not exist', 'detailMessage': 'The LLM Model [01992d20-0000-0000-0000-000000000000] does not exist', 'errorCode': 'COMMON_ERROR_4'}",
+      "errorCode": "COMMON_ERROR_4"
+    }
+  },
+  "expected_openai": {
+    "status": 404,
+    "body": {
+      "error": {
+        "message": "It does not exist: The LLM Model [01992d20-0000-0000-0000-000000000000] does not exist [FabriX hint: modelIds 에는 GET {base}/models 의 modelId(GUID)를 넣어야 합니다. 숫자 ID(16, 70)는 LLM Serving API 전용입니다.]",
+        "type": "invalid_request_error",
+        "param": null,
+        "code": "model_not_found"
+      }
+    }
+  }
+}

@@ -8,7 +8,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunEvent } from "../ai";
 
 interface Run {
-  agentId: string;
   model: string;
   prompt: string;
 }
@@ -80,7 +79,7 @@ vi.mock("@tauri-apps/api/core", () => ({
         return { url: args.url, finalUrl: args.url, title: "읽은 페이지", text: `본문 of ${args.url}`, truncated: false };
       case "run_agent": {
         const a = args.args as Run;
-        runs.push({ agentId: a.agentId, model: a.model, prompt: a.prompt });
+        runs.push({ model: a.model, prompt: a.prompt });
         const ch = args.onEvent as { onmessage: (ev: RunEvent) => void };
         const text = replies.shift() ?? "답";
         queueMicrotask(() => {
@@ -100,8 +99,8 @@ vi.stubGlobal("window", { setTimeout, clearTimeout });
 const { askWiki } = await import("./pipeline");
 const { WEB_LABEL } = await import("./web");
 
-const QUERY = { agentId: "fabrix", model: "glm" };
-const WEB = { route: { agentId: "fabrix", model: "oss" }, browser: { path: null, show: false, engine: "google" as const }, pages: 2 };
+const QUERY = { model: "glm" };
+const WEB = { route: { model: "oss" }, browser: { path: null, show: false, engine: "google" as const }, pages: 2 };
 const AI = { packs: [], settings: null };
 const searchFence = (q: string) => "```" + WEB_LABEL + `\n{"queries": ["${q}"], "reason": "문서 확인"}\n` + "```";
 

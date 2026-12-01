@@ -598,7 +598,6 @@ export async function issueRun(i: IssueRunInput, opts: RunOnceOptions = {}): Pro
   if (!i.input.trim()) return fail("이슈 내용을 적어 주세요");
 
   const base = {
-    agentId: i.run.agentId,
     model: i.run.model,
     systemPrompt: buildIssueSystemPrompt(),
     maxTokens: ISSUE_MAX_TOKENS,

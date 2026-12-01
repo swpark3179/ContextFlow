@@ -1,4 +1,4 @@
-//! 원격 커넥터(FabriX 의 두 방식)가 공유하는 SSE 읽기.
+//! FabriX Chat API 의 SSE 읽기(`fabrix::client`).
 //!
 //! 예전에는 두 원격 커넥터(AI Pro · FabriX)가 같은 루프를 따로 들고 있었는데, 그 루프에는
 //! 두 가지 결함이 함께 있었다.
@@ -26,6 +26,11 @@ pub const STREAM_IDLE: Duration = Duration::from_secs(180);
 
 /// 취소 플래그를 보는 간격.
 const POLL: Duration = Duration::from_millis(150);
+
+/// 연결 · 대기 문제로 난 실패 — 다시 시도할 만하다.
+pub fn transient(message: String) -> RunEvent {
+    RunEvent::Error { message, code: Some("stream".into()), permanent: false, retry_after_ms: None }
+}
 
 /// SSE 본문을 끝까지 읽어 이벤트로 흘려보낸다. 종료 상태(`succeeded`/`failed`/`canceled`)를
 /// 돌려준다.
@@ -88,18 +93,16 @@ pub fn pump<R: Read + Send + 'static>(
                 }
             }
             Ok(Err(e)) => {
-                on_event(RunEvent::Error { message: format!("응답 스트림이 끊겼습니다: {e}") });
+                on_event(transient(format!("응답 스트림이 끊겼습니다: {e}")));
                 had_error = true;
                 break;
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if last.elapsed() >= idle {
-                    on_event(RunEvent::Error {
-                        message: format!(
-                            "AI 서비스가 {}초 동안 응답하지 않았습니다.",
-                            idle.as_secs()
-                        ),
-                    });
+                    on_event(transient(format!(
+                        "AI 서비스가 {}초 동안 응답하지 않았습니다.",
+                        idle.as_secs()
+                    )));
                     had_error = true;
                     break;
                 }
@@ -127,7 +130,7 @@ mod tests {
             if d.is_empty() {
                 Vec::new()
             } else if let Some(m) = d.strip_prefix("ERR ") {
-                vec![RunEvent::Error { message: m.to_string() }]
+                vec![transient(m.to_string())]
             } else {
                 vec![RunEvent::TextDelta { delta: d.to_string() }]
             }
@@ -173,7 +176,7 @@ mod tests {
     fn parser_errors_fail_the_run() {
         let (status, evs) = run("data: a\ndata: ERR 터짐\n");
         assert_eq!(status, "failed");
-        assert_eq!(evs.last(), Some(&RunEvent::Error { message: "터짐".into() }));
+        assert_eq!(evs.last(), Some(&transient("터짐".into())));
     }
 
     /// 한글 한 글자가 바이트 경계에 걸쳐도 줄이 끝날 때 디코딩하므로 깨지지 않는다.
@@ -230,6 +233,6 @@ mod tests {
         let status =
             pump(Stall, &flag, Duration::from_millis(400), &mut parse, &mut |e| evs.push(e));
         assert_eq!(status, "failed");
-        assert!(matches!(&evs[0], RunEvent::Error { message } if message.contains("응답하지")));
+        assert!(matches!(&evs[0], RunEvent::Error { message, permanent: false, .. } if message.contains("응답하지")));
     }
 }

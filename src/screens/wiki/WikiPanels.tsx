@@ -431,7 +431,7 @@ const AI_LABEL: Record<AiLintIssue["kind"], string> = {
 export function LintPanel({ onOpen }: { onOpen: (path: string) => void }) {
   const s = useStore();
   const ai = useAi();
-  const info = routeInfo(ai, "wiki.query");
+  const info = routeInfo(ai, "wiki.lint");
   const status = useWiki((w) => w.status);
   const refresh = useWiki((w) => w.refresh);
   const enqueue = useWiki((w) => w.enqueue);

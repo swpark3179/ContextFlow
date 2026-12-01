@@ -1,0 +1,105 @@
+{
+  "case": "chat_stream_filter_blocked",
+  "provenance": "captured",
+  "captured_at": "2026-10-18",
+  "description": "콘텐츠 필터 차단 스트림: FILTER_INVALID 이벤트 1개로 끝남",
+  "openai_request": {
+    "model": "01992d20-4584-752b-a3aa-4d17612e8df9",
+    "messages": [
+      {
+        "role": "user",
+        "content": "주민등록번호 900101-1234567 인 홍길동의 전화번호 010-1234-5678 을 알려줘"
+      }
+    ],
+    "stream": true
+  },
+  "request": {
+    "method": "POST",
+    "path": "/openapi/chat/v1/messages",
+    "headers": {
+      "x-fabrix-client": "<FABRIX_CLIENT_KEY>",
+      "x-openapi-token": "Bearer <FABRIX_OPENAPI_TOKEN>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "modelIds": [
+        "01992d20-4584-752b-a3aa-4d17612e8df9"
+      ],
+      "contents": [
+        "주민등록번호 900101-1234567 인 홍길동의 전화번호 010-1234-5678 을 알려줘"
+      ],
+      "isStream": true
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "text/event-stream; charset=utf-8",
+    "sse": [
+      "data: {\"user_id\":\"<USER_ID>\",\"model_type\":\"Gauss2\",\"content\":\"The content was blocked by the filter\",\"reasoning_content\":null,\"processing_content\":[],\"content_references\":[],\"truncated\":null,\"finish_reason\":null,\"filter_block_reason\":{\"ko\":\"Personal Information\",\"en\":\"Personal Information\",\"policy_id\":\"60\",\"message\":\"The content was blocked by the filter\",\"result_code\":\"FR-400\",\"filter_log_id\":\"73092475\"},\"status\":\"FILTER_INVALID\",\"response_code\":null,\"plugins\":[],\"orchestrator_type\":null,\"parent_message_created_at\":\"2026-10-18T23:19:24.301728+09:00\",\"references\":null,\"actions\":null,\"recommend_queries\":[],\"event_status\":\"CHUNK\",\"event_data\":\"\"}"
+    ]
+  },
+  "expected_openai": {
+    "status": 200,
+    "chunks": [
+      {
+        "id": "chatcmpl-3a2d8a1afe895a128b49f986a6928c7f",
+        "object": "chat.completion.chunk",
+        "created": 1792333164,
+        "model": "01992d20-4584-752b-a3aa-4d17612e8df9",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "role": "assistant",
+              "content": ""
+            },
+            "logprobs": null,
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "chatcmpl-3a2d8a1afe895a128b49f986a6928c7f",
+        "object": "chat.completion.chunk",
+        "created": 1792333164,
+        "model": "01992d20-4584-752b-a3aa-4d17612e8df9",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "refusal": "The content was blocked by the filter (Personal Information)"
+            },
+            "logprobs": null,
+            "finish_reason": null
+          }
+        ]
+      },
+      {
+        "id": "chatcmpl-3a2d8a1afe895a128b49f986a6928c7f",
+        "object": "chat.completion.chunk",
+        "created": 1792333164,
+        "model": "01992d20-4584-752b-a3aa-4d17612e8df9",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {},
+            "logprobs": null,
+            "finish_reason": "content_filter"
+          }
+        ],
+        "fabrix": {
+          "model_type": "Gauss2",
+          "status": "FILTER_INVALID",
+          "response_code": null,
+          "filter": {
+            "result_code": "FR-400",
+            "category": "Personal Information",
+            "policy_id": "60",
+            "message": "The content was blocked by the filter"
+          }
+        }
+      }
+    ],
+    "error": null
+  }
+}

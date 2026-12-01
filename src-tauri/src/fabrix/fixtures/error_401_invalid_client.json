@@ -1,0 +1,55 @@
+{
+  "case": "error_401_invalid_client",
+  "provenance": "captured",
+  "captured_at": "2026-10-18",
+  "description": "x-fabrix-client 오류 → OIDC 401 (OIDC-TOKEN-17)",
+  "openai_request": {
+    "model": "01992d20-4584-752b-a3aa-4d17612e8df9",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Say hi in one short sentence."
+      }
+    ],
+    "stream": false
+  },
+  "request": {
+    "method": "POST",
+    "path": "/openapi/chat/v1/messages",
+    "headers": {
+      "x-fabrix-client": "invalid-client-key",
+      "x-openapi-token": "Bearer <FABRIX_OPENAPI_TOKEN>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "modelIds": [
+        "01992d20-4584-752b-a3aa-4d17612e8df9"
+      ],
+      "contents": [
+        "Say hi in one short sentence."
+      ],
+      "isStream": false
+    }
+  },
+  "response": {
+    "status": 401,
+    "content_type": "application/json; charset=utf-8",
+    "body": {
+      "statusCode": 401,
+      "code": "OIDC-TOKEN-17",
+      "error": "Unauthorized",
+      "message": "Unauthorized"
+    }
+  },
+  "expected_openai": {
+    "status": 401,
+    "body": {
+      "error": {
+        "message": "Unauthorized (OIDC-TOKEN-17) [FabriX hint: x-fabrix-client 값이 잘못되었거나 만료되었습니다.]",
+        "type": "invalid_request_error",
+        "param": null,
+        "code": "invalid_api_key"
+      }
+    }
+  }
+}

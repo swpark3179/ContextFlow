@@ -1,17 +1,26 @@
 import { create } from "zustand";
-import type {
-  ActiveChoice,
-  AgentInfo,
-  AiFeature,
-  AiSettings,
-  DetectedAgent,
-  FabrixConfig,
-  PromptPack,
+import {
+  DEFAULT_SLOTS,
+  SLOT_INFO,
+  SLOT_KEYS,
+  featureSlot,
+  looksLikeGuid,
+  modelLabel,
+  type AiFeature,
+  type AiNotice,
+  type AiRoute,
+  type AiSettings,
+  type FabrixConfig,
+  type ModelInfo,
+  type ModelSlots,
+  type ProbeReport,
+  type PromptPack,
+  type SlotKey,
 } from "../lib/ai";
 import * as api from "../lib/api";
 
 /**
- * AI 서비스 연결 상태.
+ * AI 연결 상태 — FabriX Chat API 하나.
  *
  * Vault · 업무 상태(`useStore`)와 수명이 달라 스토어를 분리한다 — 업무를 오가도 연결은
  * 그대로 남아야 하고, 반대로 연결을 고쳤다고 Vault 를 다시 읽을 이유가 없다.
@@ -21,14 +30,17 @@ import * as api from "../lib/api";
  * 모델 캐시를 지운다.
  */
 interface AiState {
-  /** 레지스트리(탐지 전에도 카드를 그릴 수 있게) */
-  infos: AgentInfo[];
-  detected: Record<string, DetectedAgent>;
   settings: AiSettings | null;
-  loading: Record<string, boolean>;
-  errors: Record<string, string>;
+  /** 모델 목록(라이브 또는 캐시). */
+  models: ModelInfo[];
+  modelsSource: "live" | "cache" | "none";
+  modelsError: string | null;
+  modelsLoading: boolean;
+  /** 설정되어 있는 `FABRIX_*` 환경변수 이름 — 설정 화면이 비어 있어도 환경변수로 연결될 수 있다. */
+  envKeys: string[];
   /** 최초 1회 로딩이 끝났는지 — 설정 화면이 "연결 없음"을 성급히 띄우지 않도록 */
   ready: boolean;
+  error: string | null;
   /**
    * `~/.contextflow/prompts/` 의 팩 목록.
    *
@@ -39,120 +51,120 @@ interface AiState {
   packError: string | null;
 
   refreshAll: () => Promise<void>;
-  detectOne: (id: string, force?: boolean) => Promise<void>;
-  saveAgentBin: (id: string, path: string | null) => Promise<void>;
+  /** 모델 목록. `force` 면 라이브로 다시 받는다(실패하면 캐시와 사유). */
+  loadModels: (force?: boolean) => Promise<void>;
   saveFabrix: (config: FabrixConfig | null) => Promise<void>;
-  /**
-   * 원격 연결 테스트. 성공하면 백엔드가 모델 캐시를 고쳐 두므로 설정 사본과 탐지 결과를
-   * 다시 읽는다 — 예전에는 카드가 결과 문구만 띄워, 모델 칩과 선택기가 [모델 다시 조회] 를
-   * 누를 때까지 옛 목록에 머물렀다. 실패는 그대로 던진다(카드가 사유를 보여 준다).
-   */
-  probeOne: (id: "fabrix") => Promise<string>;
-  saveActive: (agentId: string, model: string) => Promise<void>;
-  /** 기능별 연결. 빈 `agentId` = 기본 연결을 따른다. */
-  saveRoute: (feature: AiFeature, agentId: string, model: string) => Promise<void>;
+  /** 연결 테스트. 성공하면 백엔드가 모델 캐시를 고쳐 두므로 목록을 다시 읽는다. */
+  probe: (model?: string) => Promise<ProbeReport>;
+  saveSlots: (slots: ModelSlots) => Promise<void>;
+  /** 기능의 모델 — 슬롯 이름 · 모델 id. 빈 값은 기본 슬롯. */
+  saveFeature: (feature: AiFeature, value: string) => Promise<void>;
+  dismissNotice: (id: AiNotice) => Promise<void>;
   loadPacks: () => Promise<void>;
   savePromptHook: (stage: string, files: string[]) => Promise<void>;
 }
 
-/** 연결이 확인된 서비스만. 추천 연결 선택기와 추천 경로의 게이트가 이 목록을 본다. */
-export function availableAgents(s: AiState): DetectedAgent[] {
-  return s.infos
-    .map((i) => s.detected[i.id])
-    .filter((a): a is DetectedAgent => !!a && a.available);
+const ENV_NEEDED = ["FABRIX_ENDPOINT_URL", "FABRIX_CLIENT_KEY", "FABRIX_OPENAPI_TOKEN"];
+
+/**
+ * 연결 정보가 있는가 — 설정의 엔드포인트 · 두 키, 또는 같은 이름의 환경변수(레퍼런스와 같은 규칙).
+ * 실제로 닿는지는 [연결 테스트] 가 확인한다. 없으면 AI 기능은 `null`(= AI 없이 간다)을 받는다.
+ */
+export function connected(s: Pick<AiState, "settings" | "envKeys">): boolean {
+  const f = s.settings?.fabrix;
+  const has = (v: string | null | undefined, env: string) => !!v?.trim() || s.envKeys.includes(env);
+  return (
+    has(f?.endpointUrl, ENV_NEEDED[0]) && has(f?.clientKey, ENV_NEEDED[1]) && has(f?.openapiToken, ENV_NEEDED[2])
+  );
 }
 
-/** 연결 하나를 지금 실제로 돌릴 수 있는 `{agentId, model}` 로 푼다. 못 쓰면 `null`. */
-function resolveChoice(s: AiState, choice: ActiveChoice | undefined | null) {
-  if (!choice?.agentId) return null;
-  const agent = s.detected[choice.agentId];
-  if (!agent?.available) return null;
-  // 원격은 실제 모델 id 를 요구한다. 로컬 CLI 는 비어 있으면 자체 설정을 따른다.
-  const model = choice.model || (agent.source === "remote" ? "" : "default");
-  if (!model) return null;
-  return { agentId: choice.agentId, model };
+/** 슬롯의 모델 id. */
+export function slotModel(s: Pick<AiState, "settings">, slot: SlotKey): string {
+  return s.settings?.slots?.[slot]?.trim() || DEFAULT_SLOTS[slot];
+}
+
+/** 기능이 고른 것 — 슬롯 이름 또는 모델 id. 지정이 없으면 기능의 기본 슬롯. */
+export function featureChoice(s: Pick<AiState, "settings">, feature: AiFeature): string {
+  return s.settings?.features?.[feature]?.trim() || featureSlot(feature);
+}
+
+/** 선택(슬롯 이름 · 모델 id) → 모델 id. */
+export function resolveChoice(s: Pick<AiState, "settings">, choice: string): string | null {
+  if ((SLOT_KEYS as string[]).includes(choice)) return slotModel(s, choice as SlotKey);
+  return looksLikeGuid(choice) ? choice : null;
 }
 
 /**
- * 지금 선택된 연결이 실제로 쓸 수 있는 상태인가. 쓸 수 있으면 `{agentId, model}`, 아니면
- * `null` — 호출부는 `null` 을 "로컬 유사도로 간다" 로 읽는다.
+ * 기능 하나가 쓸 모델. 연결이 없으면 `null` — 호출부는 `null` 을 "AI 없이 간다(로컬 유사도 · 빈 초안)" 로 읽는다.
+ * 이 결과에 `prompt` · `systemPrompt` 를 펼쳐 붙여 `runWithRetry` 에 넘긴다.
  */
-export function activeRun(s: AiState): { agentId: string; model: string } | null {
-  return resolveChoice(s, s.settings?.active);
+export function routeRun(s: Pick<AiState, "settings" | "envKeys">, feature: AiFeature): AiRoute | null {
+  if (!connected(s)) return null;
+  const model = resolveChoice(s, featureChoice(s, feature));
+  return model ? { model } : null;
 }
 
-/**
- * 기능 하나가 쓸 연결.
- *
- * 기능별 연결을 지정했으면 **그것만** 본다 — 지정한 연결이 지금 사용 불가여도 기본 연결로
- * 몰래 바꾸지 않는다. 값싼 모델을 일부러 반영에 골랐을 수 있고, 조용히 대체하면 사용자가
- * 모르는 사이에 다른 서비스로 업무 내용이 나간다. 지정하지 않았으면 기본 연결을 따른다.
- */
-export function routeRun(s: AiState, feature: AiFeature): { agentId: string; model: string } | null {
-  const route = s.settings?.routes?.[feature];
-  return route?.agentId ? resolveChoice(s, route) : activeRun(s);
+/** 유사 업무 추천이 쓸 모델. */
+export function activeRun(s: Pick<AiState, "settings" | "envKeys">): AiRoute | null {
+  return routeRun(s, "recommend");
 }
 
-/** 화면에 적을 사정 — 어느 연결을 쓰는지, 왜 못 쓰는지. */
+/** 화면에 적을 사정 — 어느 모델을 쓰는지, 왜 못 쓰는지. */
 export interface RouteInfo {
-  run: { agentId: string; model: string } | null;
-  /** `route` = 기능별 지정 · `default` = 기본 연결을 따름 · `none` = 쓸 연결이 없음 */
+  run: AiRoute | null;
+  /** `route` = 기능별 지정 · `default` = 기능의 기본 슬롯 · `none` = 연결 없음 */
   via: "route" | "default" | "none";
-  /** 쓰는(또는 쓰려던) 연결 이름. */
+  /** 슬롯 이름(`기본` · `복잡한 분석` · `한국어 문서`) 또는 `지정 모델`. */
   name: string | null;
-  /** 모델의 표시 이름. FabriX 의 id 는 UUID 라 그대로 보이면 무슨 모델인지 알 수 없다. */
+  /** 모델의 표시 이름. FabriX 의 id 는 GUID 라 그대로 보이면 무슨 모델인지 알 수 없다. */
   modelLabel: string | null;
 }
 
-export function routeInfo(s: AiState, feature: AiFeature): RouteInfo {
-  const route = s.settings?.routes?.[feature];
-  const choice = route?.agentId ? route : s.settings?.active;
-  const name = choice?.agentId ? (s.detected[choice.agentId]?.name ?? choice.agentId) : null;
-  const via = route?.agentId ? "route" : s.settings?.active?.agentId ? "default" : "none";
+export function routeInfo(s: Pick<AiState, "settings" | "envKeys" | "models">, feature: AiFeature): RouteInfo {
   const run = routeRun(s, feature);
-  const modelLabel = run
-    ? (s.detected[run.agentId]?.models.find((m) => m.id === run.model)?.label ?? run.model)
-    : null;
-  return { run, via, name, modelLabel };
+  if (!run) return { run: null, via: "none", name: null, modelLabel: null };
+  const choice = featureChoice(s, feature);
+  const name = (SLOT_KEYS as string[]).includes(choice) ? SLOT_INFO[choice as SlotKey].label : "지정 모델";
+  const via = s.settings?.features?.[feature]?.trim() ? "route" : "default";
+  return { run, via, name, modelLabel: modelLabel(s.models, run.model) };
 }
 
 export const useAi = create<AiState>((set, get) => ({
-  infos: [],
-  detected: {},
   settings: null,
-  loading: {},
-  errors: {},
+  models: [],
+  modelsSource: "none",
+  modelsError: null,
+  modelsLoading: false,
+  envKeys: [],
   ready: false,
+  error: null,
   packs: [],
   packError: null,
 
-  detectOne: async (id, force = false) => {
-    set((s) => ({ loading: { ...s.loading, [id]: true } }));
+  refreshAll: async () => {
     try {
-      const agent = await api.detectAgent(id, force);
-      set((s) => ({
-        detected: { ...s.detected, [id]: agent },
-        errors: { ...s.errors, [id]: "" },
-      }));
+      const [settings, envKeys] = await Promise.all([api.getAiSettings(), api.fabrixEnvKeys().catch(() => [])]);
+      set({ settings, envKeys, error: null });
+      // 팩 목록은 실패해도 연결을 막지 않는다 — 별도 오류 칸에 담는다.
+      void get().loadPacks();
+      // 캐시 우선(force 없음) — 앱을 열 때마다 사내 게이트웨이를 때리지 않는다.
+      await get().loadModels(false);
     } catch (err) {
-      set((s) => ({ errors: { ...s.errors, [id]: api.errMessage(err) } }));
+      set({ error: api.errMessage(err) });
     } finally {
-      set((s) => ({ loading: { ...s.loading, [id]: false } }));
+      set({ ready: true });
     }
   },
 
-  refreshAll: async () => {
+  loadModels: async (force = false) => {
+    set({ modelsLoading: true });
     try {
-      const [infos, settings] = await Promise.all([api.listAgents(), api.getAiSettings()]);
-      set({ infos, settings });
-      // 팩 목록은 실패해도 연결 탐지를 막지 않는다 — 별도 오류 칸에 담는다.
-      void get().loadPacks();
-      // 캐시 우선(force 없음) — 앱을 열 때마다 사내 게이트웨이를 때리지 않는다.
-      await Promise.all(infos.map((i) => get().detectOne(i.id)));
+      const r = await api.fabrixModels(force);
+      set({ models: r.models, modelsSource: r.source, modelsError: r.error });
     } catch (err) {
-      set((s) => ({ errors: { ...s.errors, _: api.errMessage(err) } }));
+      set({ modelsError: api.errMessage(err) });
     } finally {
-      set({ ready: true });
+      set({ modelsLoading: false });
     }
   },
 
@@ -168,33 +180,32 @@ export const useAi = create<AiState>((set, get) => ({
     set({ settings: await api.setPromptHook(stage, files) });
   },
 
-  saveAgentBin: async (id, path) => {
-    set({ settings: await api.setAgentBin(id, path) });
-    await get().detectOne(id, true);
-  },
-
   saveFabrix: async (config) => {
-    set({ settings: await api.setFabrixConfig(config) });
-    await get().detectOne("fabrix", true);
+    const settings = await api.setFabrixConfig(config);
+    // 연결 값이 바뀌면 백엔드가 모델 캐시를 버린다 — 화면의 목록도 비운다(옛 계정의 모델이 남지 않게).
+    set({ settings, models: settings.fabrix?.models ?? [], modelsSource: settings.fabrix?.models?.length ? "cache" : "none" });
   },
 
-  probeOne: async (id) => {
-    const msg = await api.probeFabrix();
+  probe: async (model) => {
+    const report = await api.fabrixProbe(model);
+    if (report.models.length) set({ models: report.models, modelsSource: "live", modelsError: null });
     try {
       set({ settings: await api.getAiSettings() });
     } catch {
       /* 사본 갱신 실패는 다음 저장이 바로잡는다 */
     }
-    // 캐시 우선 탐지 — 방금 테스트가 채운 캐시를 읽으므로 네트워크를 다시 타지 않는다.
-    await get().detectOne(id);
-    return msg;
+    return report;
   },
 
-  saveActive: async (agentId, model) => {
-    set({ settings: await api.setActiveAi(agentId, model) });
+  saveSlots: async (slots) => {
+    set({ settings: await api.setAiSlots(slots) });
   },
 
-  saveRoute: async (feature, agentId, model) => {
-    set({ settings: await api.setAiRoute(feature, agentId, model) });
+  saveFeature: async (feature, value) => {
+    set({ settings: await api.setAiFeature(feature, value) });
+  },
+
+  dismissNotice: async (id) => {
+    set({ settings: await api.dismissAiNotice(id) });
   },
 }));

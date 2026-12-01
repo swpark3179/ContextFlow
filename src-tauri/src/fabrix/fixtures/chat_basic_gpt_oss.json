@@ -1,0 +1,122 @@
+{
+  "case": "chat_basic_gpt_oss",
+  "provenance": "captured",
+  "captured_at": "2026-10-19",
+  "description": "gpt-oss-120b(Mid, 테스트 기본 모델) non-stream: system + 대화 이력. 추론 모델이지만 non-stream 응답의 reasoningContent 는 null",
+  "openai_request": {
+    "model": "019a774a-c6ad-7518-b37c-d651c2696c66",
+    "messages": [
+      {
+        "role": "system",
+        "content": "사용자 질문에 한 문장으로 답해."
+      },
+      {
+        "role": "user",
+        "content": "내 이름은 LCY야."
+      },
+      {
+        "role": "assistant",
+        "content": "반가워요, LCY님."
+      },
+      {
+        "role": "user",
+        "content": "내 이름이 뭐라고?"
+      }
+    ],
+    "temperature": 0.4,
+    "max_tokens": 256,
+    "stream": false
+  },
+  "request": {
+    "method": "POST",
+    "path": "/openapi/chat/v1/messages",
+    "headers": {
+      "x-fabrix-client": "<FABRIX_CLIENT_KEY>",
+      "x-openapi-token": "Bearer <FABRIX_OPENAPI_TOKEN>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "modelIds": [
+        "019a774a-c6ad-7518-b37c-d651c2696c66"
+      ],
+      "contents": [
+        "내 이름은 LCY야.",
+        "반가워요, LCY님.",
+        "내 이름이 뭐라고?"
+      ],
+      "isStream": false,
+      "systemPrompt": "사용자 질문에 한 문장으로 답해.",
+      "llmConfig": {
+        "max_new_tokens": 256,
+        "temperature": 0.4
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "userId": "<USER_ID>",
+      "modelType": "GPT-OSS",
+      "content": "당신의 이름은 LCY입니다.",
+      "reasoningContent": null,
+      "processingContent": [],
+      "contentReferences": [],
+      "truncated": false,
+      "finishReason": "stop",
+      "filterBlockReason": {
+        "ko": null,
+        "en": null,
+        "policyId": null,
+        "message": null,
+        "resultCode": "FR-201",
+        "filterLogId": null
+      },
+      "status": "SUCCESS",
+      "responseCode": "R20000",
+      "plugins": [
+        "LLM"
+      ],
+      "orchestratorType": null,
+      "parentMessageCreatedAt": "2026-10-19T01:20:33.622029+09:00",
+      "references": [],
+      "actions": [],
+      "recommendQueries": [],
+      "eventStatus": "CHUNK",
+      "eventData": ""
+    }
+  },
+  "expected_openai": {
+    "status": 200,
+    "body": {
+      "id": "chatcmpl-c09b6e367abe52e49c0ca5aa000d4bea",
+      "object": "chat.completion",
+      "created": 1792340433,
+      "model": "019a774a-c6ad-7518-b37c-d651c2696c66",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "당신의 이름은 LCY입니다.",
+            "refusal": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop"
+        }
+      ],
+      "fabrix": {
+        "model_type": "GPT-OSS",
+        "status": "SUCCESS",
+        "response_code": "R20000",
+        "filter": {
+          "result_code": "FR-201",
+          "category": null,
+          "policy_id": null,
+          "message": null
+        }
+      }
+    }
+  }
+}

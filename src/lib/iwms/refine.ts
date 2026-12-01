@@ -1,3 +1,4 @@
+import type { AiRoute } from "../ai";
 import { looksTruncated } from "../fencedJson";
 import { runWithRetry, type RunOnceOptions } from "../runOnce";
 import type { Material } from "./material";
@@ -23,7 +24,7 @@ import type { IwmsDay, IwmsPush, IwmsSettings, Price } from "./types";
  */
 export interface RefineInput {
   /** `routeRun(useAi.getState(), "iwms.refine")`. `null` 이면 AI 없이 빈 초안. */
-  run: { agentId: string; model: string } | null;
+  run: AiRoute | null;
   day: IwmsDay;
   items: Material[];
   settings: IwmsSettings;
@@ -71,11 +72,10 @@ export async function refine(input: RefineInput, opts: RunOnceOptions = {}): Pro
     truncated: false,
   });
 
-  if (!run) return blank("AI 연결이 없어 초안만 만들었습니다 — 설정 → AI 연결에서 'i-WMS 정제' 연결을 고르세요");
+  if (!run) return blank("AI 연결이 없어 초안만 만들었습니다 — 설정 → AI 에서 FabriX 연결을 저장하세요");
   if (!items.length) return blank("입력할 업무가 없습니다");
 
   const base = {
-    agentId: run.agentId,
     model: run.model,
     systemPrompt: buildIwmsSystemPrompt(),
     maxTokens: IWMS_MAX_TOKENS,

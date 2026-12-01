@@ -1,0 +1,37 @@
+{
+  "case": "chat_null_missing_contents",
+  "provenance": "captured",
+  "captured_at": "2026-10-18",
+  "description": "contents 누락: HTTP 200 + 본문 null (modelIds=[] 도 같음)",
+  "request": {
+    "method": "POST",
+    "path": "/openapi/chat/v1/messages",
+    "headers": {
+      "x-fabrix-client": "<FABRIX_CLIENT_KEY>",
+      "x-openapi-token": "Bearer <FABRIX_OPENAPI_TOKEN>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "modelIds": [
+        "01992d20-4584-752b-a3aa-4d17612e8df9"
+      ],
+      "isStream": false
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": null
+  },
+  "expected_openai": {
+    "status": 400,
+    "body": {
+      "error": {
+        "message": "FabriX 가 HTTP 200 + null 본문을 반환했습니다. modelIds 가 비었거나 contents 가 없는 요청입니다.",
+        "type": "invalid_request_error",
+        "param": null,
+        "code": null
+      }
+    }
+  }
+}

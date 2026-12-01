@@ -1,0 +1,35 @@
+{
+  "case": "error_404_wrong_path",
+  "provenance": "captured",
+  "captured_at": "2026-10-18",
+  "description": "GET /openapi/chat/models (v1 누락) → WSO2 404",
+  "request": {
+    "method": "GET",
+    "path": "/openapi/chat/models",
+    "headers": {
+      "x-fabrix-client": "<FABRIX_CLIENT_KEY>",
+      "x-openapi-token": "Bearer <FABRIX_OPENAPI_TOKEN>"
+    }
+  },
+  "response": {
+    "status": 404,
+    "content_type": "application/json; charset=UTF-8",
+    "body": {
+      "code": "404",
+      "type": "Status report",
+      "message": "Runtime Error",
+      "description": "No matching resource found for given API Request"
+    }
+  },
+  "expected_openai": {
+    "status": 404,
+    "body": {
+      "error": {
+        "message": "Runtime Error: No matching resource found for given API Request",
+        "type": "invalid_request_error",
+        "param": null,
+        "code": "not_found"
+      }
+    }
+  }
+}

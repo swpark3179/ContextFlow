@@ -32,7 +32,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 const { runOnce, runWithRetry, isRetryable, thinkingTail, CANCELED } = await import("./runOnce");
 
-const ARGS = { agentId: "claude", prompt: "q", systemPrompt: "" };
+const ARGS = { model: "019a774a-c6ad-7518-b37c-d651c2696c66", prompt: "q", systemPrompt: "" };
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 beforeEach(() => {
@@ -99,6 +99,37 @@ describe("runOnce", () => {
     const r = await p;
     expect(r.error).toBe(CANCELED);
     expect(calls.filter((c) => c.cmd === "run_agent")).toHaveLength(1);
+  });
+});
+
+describe("재시도 규칙(FabriX)", () => {
+  it("백엔드가 영구 실패라고 알리면(콘텐츠 필터 · 인증) 다시 보내지 않는다", async () => {
+    const p = runWithRetry(ARGS);
+    await tick();
+    channel!.onmessage!({ type: "error", message: "FabriX 콘텐츠 필터에 막혔습니다", code: "content_filter", permanent: true });
+    channel!.onmessage!({ type: "end", code: null, status: "failed" });
+    const r = await p;
+    expect(r).toMatchObject({ ok: false, permanent: true, code: "content_filter" });
+    expect(calls.filter((c) => c.cmd === "run_agent")).toHaveLength(1);
+  });
+
+  it("일시적 실패는 Retry-After 만큼 기다린 뒤 다시 보낸다", async () => {
+    vi.useFakeTimers();
+    try {
+      const p = runWithRetry(ARGS);
+      await vi.advanceTimersByTimeAsync(0);
+      channel!.onmessage!({ type: "error", message: "FabriX HTTP 429 — throttled", code: "rate_limit_exceeded", permanent: false, retryAfterMs: 5000 });
+      channel!.onmessage!({ type: "end", code: null, status: "failed" });
+      await vi.advanceTimersByTimeAsync(4900);
+      expect(calls.filter((c) => c.cmd === "run_agent")).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(calls.filter((c) => c.cmd === "run_agent")).toHaveLength(2);
+      channel!.onmessage!({ type: "textDelta", delta: "됐다" });
+      channel!.onmessage!({ type: "end", code: null, status: "succeeded" });
+      expect(await p).toMatchObject({ ok: true, text: "됐다" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

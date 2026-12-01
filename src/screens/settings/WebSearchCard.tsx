@@ -100,10 +100,8 @@ export default function WebSearchCard() {
   };
 
   const route = info.run
-    ? `${info.name} · ${info.modelLabel}${info.via === "default" ? " (기본 연결)" : ""}`
-    : info.via === "route"
-      ? `지정한 연결(${info.name})을 지금 쓸 수 없습니다`
-      : "연결이 없습니다 — 위 \"기능별 AI 연결\" 의 웹 검색에서 고르세요";
+    ? `FabriX ${info.modelLabel} · ${info.name} 슬롯${info.via === "default" ? "(기본)" : ""}`
+    : "AI 연결이 없습니다 — 위 \"FabriX 연결\" 에서 엔드포인트와 키를 저장하세요";
 
   return (
     <div style={cardStyle}>
