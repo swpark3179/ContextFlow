@@ -70,6 +70,15 @@ export default function TodayAdd({
   const [draft, setDraft] = useState("");
   const [picked, setPicked] = useState<InlineTemplate | null>(null);
 
+  // 명령 팔레트가 부른 템플릿 — 받으면 지운다(다음에 도크를 열 때 다시 고르지 않게).
+  const quick = useInline((s) => s.quick);
+  useEffect(() => {
+    if (!quick) return;
+    const t = templates.find((x) => x.id === quick.id);
+    if (t) setPicked(t);
+    useInline.setState({ quick: null });
+  }, [quick, templates]);
+
   const query = draft.startsWith("/") ? draft.slice(1).trim().toLowerCase() : "";
   const shown = draft.startsWith("/") ? live.filter((t) => t.name.toLowerCase().includes(query)) : live;
   const day = today();

@@ -457,6 +457,14 @@ function TodayDock() {
   useEffect(() => {
     if (adding) addRef.current?.focus();
   }, [adding]);
+  // 명령 팔레트의 "기록: …" — 도크를 펴고 칸 입력을 연다(`TodayAdd` 가 그 템플릿을 고른다).
+  const quick = useInline((st) => st.quick);
+  useEffect(() => {
+    if (!quick) return;
+    if (s.todayMin) s.set({ todayMin: false });
+    setAdding(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quick?.n]);
 
   /**
    * ✕ — 줄을 접어 없앤 뒤 지운다. 확인을 묻지 않는 대신 6초 [되돌리기] 가 있다(`dropEntry` 의 `undo`).

@@ -357,7 +357,7 @@ function TaskTemplates() {
                           borderRadius: 6,
                           boxShadow: "0 10px 26px rgba(35,33,30,.16)",
                           padding: 8,
-                          animation: "pIn .12s ease-out",
+                          animation: "cfMenuIn var(--m-quick) var(--e-out)",
                         }}
                       >
                         <CategoryPicker

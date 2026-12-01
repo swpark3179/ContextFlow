@@ -5,6 +5,7 @@ import MenuBar from "./components/MenuBar";
 import Sidebar from "./components/Sidebar";
 import Toasts from "./components/Toasts";
 import ContextMenu from "./components/ContextMenu";
+import CommandPalette, { usePalette } from "./components/CommandPalette";
 import TabMenu from "./components/TabMenu";
 import CategoryMenu from "./components/CategoryMenu";
 import TaskMenu from "./components/TaskMenu";
@@ -172,6 +173,10 @@ export default function App() {
         // 저장 성공은 알리지 않는다 — 탭의 dirty 표시가 사라지고 헤더의 "스냅샷 HH:MM"
         // 이 갱신되므로(Workspace.tsx) 토스트는 같은 말을 한 번 더 하는 것뿐이다.
         void st.saveAll();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        // 명령 팔레트 — 업무 · 위키 · 인라인 기록 · 동작을 한 칸에서.
+        e.preventDefault();
+        usePalette.getState().setOpen(!usePalette.getState().open);
       } else if (e.ctrlKey && e.key.toLowerCase() === "n") {
         e.preventDefault();
         // 카테고리 관리(zIndex 74) 아래에 새 업무 창(60)이 열리면 보이지도 않고 닫을 수도 없다.
@@ -382,6 +387,7 @@ export default function App() {
         </div>
       </div>
 
+      <CommandPalette />
       <ContextMenu />
       <TabMenu />
       <CategoryMenu />

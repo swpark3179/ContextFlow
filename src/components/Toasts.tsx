@@ -70,7 +70,7 @@ function ToastItem({ t }: { t: Toast }) {
         borderRadius: 6,
         padding: t.interactive ? "9px 8px 11px 13px" : "9px 13px",
         boxShadow: "0 10px 26px rgba(35,33,30,.28)",
-        animation: "tIn .2s cubic-bezier(.2,.8,.2,1)",
+        animation: "cfEnter var(--m-base) var(--e-out)",
         maxWidth: 420,
         overflow: "hidden",
         ...(t.interactive && { pointerEvents: "auto" as const }),
@@ -90,7 +90,8 @@ function ToastItem({ t }: { t: Toast }) {
         {t.sub && (
           <div
             style={{
-              fontFamily: "'Roboto Mono',monospace",
+              // 경로 · 숫자는 고정폭으로, 한글 문장은 본문 글꼴로 — 고정폭 한글은 자간이 벌어져 읽기 어렵다.
+              fontFamily: /[가-힣]/.test(t.sub) ? "inherit" : "'Roboto Mono',monospace",
               fontSize: 11.5,
               color: "#cfc9bf",
               marginTop: 2,

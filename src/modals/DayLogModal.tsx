@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
-import { Box, CheckMark, Collapse, Input, TextArea, reducedMotion } from "../lib/ui";
+import { Box, CheckMark, Collapse, Input, Notice, TextArea, reducedMotion } from "../lib/ui";
 import { TOAST } from "../lib/design";
 import * as api from "../lib/api";
 import { upsertEntry, type DayEntry } from "../lib/daylog";
@@ -372,21 +372,9 @@ function DayLogView({ day }: { day: string }) {
               }}
             >
               {err && (
-                <div
-                  className="cf-enter"
-                  style={{
-                    margin: "9px 12px 0 12px",
-                    padding: "7px 9px",
-                    borderRadius: 5,
-                    background: "#fdf3f2",
-                    border: "1px solid #f2d6d2",
-                    fontSize: 11.5,
-                    color: "#9b4b42",
-                    lineHeight: 1.6,
-                  }}
-                >
+                <Notice tone="error" style={{ margin: "9px 12px 0 12px", fontSize: 11.5 }} onClose={() => setErr("")}>
                   {err}
-                </div>
+                </Notice>
               )}
               {!loading && !visible.length && !adding && (
                 <div

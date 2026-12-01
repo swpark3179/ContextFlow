@@ -68,8 +68,16 @@ export const AI = {
   fieldBg: "#fcfbff",
 } as const;
 
-// 타입만 빌려 온다 — `import type` 은 컴파일에서 지워지므로 실행 시 순환이 생기지 않는다.
-
+/**
+ * 위험 · 오류 — 지우기 단추, 실패 알림, 충돌. 예전에는 빨강이 네 가지(`#c04a4a` · `#a83c3c` · `#9b4b42` · `#b03a2e`)로
+ * 흩어져 있었다. 새 코드는 이것을 쓴다(`fg` 글자 5.4:1 · `solid` 면 · `bg`/`bd` 알림 바탕). `global.css` 의 `--c-danger*`.
+ */
+export const DANGER = {
+  fg: "#8d3b33",
+  solid: "#c04a4a",
+  bg: "#fbeeec",
+  bd: "#f2d6d2",
+} as const;
 
 export type StatusKey = "in-progress" | "on-hold" | "completed";
 
@@ -307,7 +315,6 @@ export function extStyle(ext: string): { fg: string; bg: string } {
   return { fg: "#6a665e", bg: "#f0ede7" };
 }
 
-/** Toast accents used across the design's `toast(...)` calls. */
 /**
  * [되돌리기] 를 누를 수 있는 시간 — 토스트의 카운트다운 · 미뤄 둔 삭제 · 미뤄 둔 위키 반영이 같은
  * 값을 쓴다. 마우스를 올린 동안은 카운트다운이 멈추므로 실제로는 그보다 길 수 있다.
@@ -316,6 +323,7 @@ export const UNDO_MS = 6000;
 /** 단추 없는 토스트가 떠 있는 시간. */
 export const TOAST_MS = 2800;
 
+/** 토스트의 점 색 — `toast(...)` 의 셋째 인자. */
 export const TOAST = {
   info: "#6a9ff0",
   ok: "#5fbf8d",

@@ -16,6 +16,7 @@ import {
   useElapsed,
 } from "../../lib/ui";
 import { AI, GREEN, TEXT } from "../../lib/design";
+import { inputFocus } from "../../modals/Modal";
 
 export const cardStyle: CSSProperties = {
   border: "1px solid #e6e2da",
@@ -54,10 +55,8 @@ export const inputMono: CSSProperties = {
   color: "#23211e",
 };
 
-export const inputFocus: CSSProperties = {
-  borderColor: "#3a6fd8",
-  boxShadow: "0 0 0 2px #e6eefc",
-};
+/** 입력 칸의 초점 테두리 — 대화상자와 같은 값(`modals/Modal.tsx`). */
+export { inputFocus };
 
 /** 설명·경고 한 줄. 카드 전체가 공유한다. */
 export const hintStyle: CSSProperties = {

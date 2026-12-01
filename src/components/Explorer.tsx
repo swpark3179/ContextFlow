@@ -9,7 +9,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Box, Collapse, EASE_OUT, HoldRing, reducedMotion } from "../lib/ui";
+import { Box, Collapse, EASE_OUT, HoldRing, Spinner, reducedMotion } from "../lib/ui";
 import { TEXT, extOf, extStyle } from "../lib/design";
 import { dragCursor, dragKind } from "../lib/dragCursor";
 import { useDropGuard, useLongPress } from "../lib/longPress";
@@ -1245,7 +1245,13 @@ export default function Explorer() {
       >
         {level(tree, "", 0)}
 
-        {!tree.length && !s.mk && (
+        {!tree.length && !s.mk && s.filesFor !== s.activeFolder && (
+          <div className="cf-fade" role="status" style={{ padding: "6px 6px 0", fontSize: 12, lineHeight: 1.6, color: TEXT.sub, display: "flex", gap: 7, alignItems: "center" }}>
+            <Spinner color="#8a857c" />
+            파일 목록을 읽는 중
+          </div>
+        )}
+        {!tree.length && !s.mk && s.filesFor === s.activeFolder && (
           <div className="cf-fade" style={{ padding: "6px 6px 0", fontSize: 12, lineHeight: 1.6, color: TEXT.sub }}>
             아직 파일이 없습니다 — ＋ 파일 · ＋ 폴더, 또는 바탕화면에서 끌어다 놓으세요
           </div>

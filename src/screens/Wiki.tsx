@@ -265,6 +265,15 @@ export default function Wiki() {
       return next;
     });
   };
+  // 명령 팔레트에서 연 페이지.
+  const nav = useWiki((x) => x.nav);
+  useEffect(() => {
+    if (!nav) return;
+    openPage(nav.path);
+    // 받았으면 지운다 — 다음에 위키 화면에 들어올 때 같은 페이지를 다시 열지 않게.
+    useWiki.setState({ nav: null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nav?.n]);
   const openQuote = (path: string, text: string) => {
     openPage(path);
     setQuote((q) => ({ path, text, n: (q?.n ?? 0) + 1 }));
