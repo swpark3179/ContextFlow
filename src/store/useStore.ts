@@ -151,6 +151,15 @@ export interface Settings {
   webPages: number;
   /** 브라우저 실행 파일 직접 지정. 비우면 Chrome → Edge 순으로 찾는다. */
   webBrowser: string;
+  /**
+   * 검색 브라우저의 프록시 — `system` 은 OS 설정을 따르고, `manual` 은 아래 주소로 나가되 예외
+   * 목록의 주소만 바로 간다. `direct` 는 프록시 없이.
+   */
+  webProxyMode: api.WebProxyMode;
+  /** `manual` 의 프록시 주소(`host:port`). */
+  webProxyServer: string;
+  /** 프록시를 거치지 않을 주소들 — 한 줄에 하나(쉼표 · 세미콜론도 됨). */
+  webProxyBypass: string;
   /** 업무 리스트를 카테고리 트리로 묶어 보인다(진행 중 업무에 카테고리가 하나라도 있을 때). */
   sideGroup: boolean;
   /**
@@ -187,6 +196,9 @@ export const DEFAULT_SETTINGS: Settings = {
   webShow: false,
   webPages: 3,
   webBrowser: "",
+  webProxyMode: "system",
+  webProxyServer: "",
+  webProxyBypass: "",
   sideGroup: true,
   catClosed: [],
   catHubs: true,
@@ -207,6 +219,9 @@ export function mergeSettings(stored: unknown): Settings {
     catHubs: typeof raw.catHubs === "boolean" ? raw.catHubs : DEFAULT_SETTINGS.catHubs,
     aiSignal: AI_SIGNAL_KINDS.some(([k]) => k === raw.aiSignal) ? raw.aiSignal! : DEFAULT_SETTINGS.aiSignal,
     motion: raw.motion === "reduce" ? "reduce" : "system",
+    webProxyMode: raw.webProxyMode === "manual" || raw.webProxyMode === "direct" ? raw.webProxyMode : "system",
+    webProxyServer: typeof raw.webProxyServer === "string" ? raw.webProxyServer : "",
+    webProxyBypass: typeof raw.webProxyBypass === "string" ? raw.webProxyBypass : "",
     catClosed: Array.isArray(raw.catClosed)
       ? [...new Set(raw.catClosed.filter((k): k is string => typeof k === "string"))]
       : DEFAULT_SETTINGS.catClosed,
@@ -215,7 +230,12 @@ export function mergeSettings(stored: unknown): Settings {
 
 /** 설정 → 브라우저 조종 옵션(Rust `BrowserOptions`). */
 export function browserOptions(s: Settings): api.BrowserOptions {
-  return { path: s.webBrowser.trim() || null, show: s.webShow, engine: s.webEngine };
+  return {
+    path: s.webBrowser.trim() || null,
+    show: s.webShow,
+    engine: s.webEngine,
+    proxy: { mode: s.webProxyMode, server: s.webProxyServer.trim(), bypass: s.webProxyBypass },
+  };
 }
 
 /** 토스트 안의 단추 하나(예: [되돌리기]). */

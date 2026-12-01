@@ -101,7 +101,16 @@ const { askWiki } = await import("./pipeline");
 const { WEB_LABEL } = await import("./web");
 
 const QUERY = { model: "glm" };
-const WEB = { route: { model: "oss" }, browser: { path: null, show: false, engine: "google" as const }, pages: 2 };
+const WEB = {
+  route: { model: "oss" },
+  browser: {
+    path: null,
+    show: false,
+    engine: "google" as const,
+    proxy: { mode: "system" as const, server: "", bypass: "" },
+  },
+  pages: 2,
+};
 const AI = { packs: [], settings: null };
 const searchFence = (q: string) => "```" + WEB_LABEL + `\n{"queries": ["${q}"], "reason": "문서 확인"}\n` + "```";
 

@@ -498,12 +498,25 @@ export const cancelRun = (runId: string) => invoke<void>("cancel_run", { runId }
 
 export type WebEngine = "google" | "bing" | "duckduckgo" | "naver";
 
+/** `system` = OS 프록시 설정을 따름 · `manual` = 직접 지정 · `direct` = 프록시 없이. */
+export type WebProxyMode = "system" | "manual" | "direct";
+
+/** Rust `ProxyOptions` 와 1:1. 브라우저를 띄울 때의 인자라, 바꾸면 다음 검색에서 다시 띄운다. */
+export interface ProxyOptions {
+  mode: WebProxyMode;
+  /** `manual` 의 프록시 — `host:port` 나 `http://host:port`. */
+  server: string;
+  /** 프록시 없이 바로 갈 주소들 — 줄 · 쉼표 · 세미콜론으로 나눈다. 호스트 단위로만 고른다. */
+  bypass: string;
+}
+
 /** Rust `BrowserOptions` 와 1:1 — 설정(`settings.json`)의 웹 검색 항목에서 만든다. */
 export interface BrowserOptions {
   /** 직접 지정한 실행 파일. 비우면 Chrome → Edge → PATH 순으로 찾는다. */
   path: string | null;
   show: boolean;
   engine: WebEngine;
+  proxy: ProxyOptions;
 }
 
 export interface BrowserInfo {
@@ -539,6 +552,8 @@ export const webSearch = (opts: BrowserOptions, query: string) =>
   invoke<SerpResult>("web_search", { opts, query });
 export const webRead = (opts: BrowserOptions, url: string) => invoke<WebPage>("web_read", { opts, url });
 export const browserClose = () => invoke<void>("browser_close");
+/** 프록시 설정이 브라우저에 넘어갈 인자. 주소가 틀리면 그 사유로 실패한다(띄우지는 않는다). */
+export const browserProxyArgs = (proxy: ProxyOptions) => invoke<string[]>("browser_proxy_args", { proxy });
 
 /** 웹 주소를 사용자의 기본 브라우저로 연다(AI 가 조종하는 전용 창이 아니라). */
 export async function openWebUrl(url: string): Promise<void> {
