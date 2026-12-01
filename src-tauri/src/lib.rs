@@ -800,6 +800,7 @@ pub fn run() {
             browser::web_search,
             browser::web_read,
             browser::browser_close,
+            browser::browser_proxy_args,
             wiki::wiki_init,
             wiki::wiki_status,
             wiki::wiki_read_source,

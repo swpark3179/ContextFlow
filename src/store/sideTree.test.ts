@@ -78,7 +78,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 vi.stubGlobal("window", { setTimeout, clearTimeout });
 
-const { useStore, DEFAULT_SETTINGS, emptyNewTask, mergeSettings, openCategoryHub } =
+const { useStore, DEFAULT_SETTINGS, emptyNewTask, mergeSettings, browserOptions, openCategoryHub } =
   await import("./useStore");
 const { TOAST } = await import("../lib/design");
 
@@ -112,6 +112,34 @@ describe("mergeSettings", () => {
   it("catClosed 는 문자열만 남기고 중복을 지운다 — 미분류 빈 키도 키다", () => {
     const got = mergeSettings({ catClosed: ["운영", 3, null, "운영", "", ""] });
     expect(got.catClosed).toEqual(["운영", ""]);
+  });
+
+  it("웹 검색 프록시 — 이 기능 전의 파일은 OS 설정을 따르고, 모르는 방식은 system 으로", () => {
+    expect(mergeSettings({ webEngine: "bing" })).toMatchObject({
+      webProxyMode: "system",
+      webProxyServer: "",
+      webProxyBypass: "",
+    });
+    expect(mergeSettings({ webProxyMode: "pac", webProxyServer: 8080, webProxyBypass: null })).toMatchObject({
+      webProxyMode: "system",
+      webProxyServer: "",
+      webProxyBypass: "",
+    });
+    const kept = mergeSettings({ webProxyMode: "manual", webProxyServer: "p:8080", webProxyBypass: "a.com\nb.com" });
+    expect(kept).toMatchObject({ webProxyMode: "manual", webProxyServer: "p:8080", webProxyBypass: "a.com\nb.com" });
+  });
+});
+
+describe("browserOptions", () => {
+  it("프록시 설정을 브라우저 옵션에 싣는다 — 주소의 앞뒤 공백은 뗀다", () => {
+    const s = { ...DEFAULT_SETTINGS, webProxyMode: "manual" as const, webProxyServer: " p:3128 ", webProxyBypass: "*.corp" };
+    expect(browserOptions(s)).toEqual({
+      path: null,
+      show: false,
+      engine: "google",
+      proxy: { mode: "manual", server: "p:3128", bypass: "*.corp" },
+    });
+    expect(browserOptions(DEFAULT_SETTINGS).proxy).toEqual({ mode: "system", server: "", bypass: "" });
   });
 });
 
