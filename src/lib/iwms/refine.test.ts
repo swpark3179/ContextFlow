@@ -106,6 +106,30 @@ describe("프롬프트", () => {
     expect(p).toContain("```iwms");
     // wbsid 는 싣지 않는다 — 코드로만 주고받는다.
     expect(p).not.toContain("w2");
+    // 상세내용은 기본 최대 2줄.
+    expect(p).toContain("**최대 2줄**");
+  });
+
+  it("상세내용 길이 설정대로 출력 규칙과 인용 줄 수가 바뀐다", () => {
+    const long = des(day.categories[1], { samples: ["첫 줄\n- 둘째\n- 셋째\n- 넷째"] });
+    const base = {
+      day,
+      items: [mat(1, "O")],
+      table: codeTable(day, ["O"], [long]),
+      designated: [long],
+      styleGuide: "",
+      remaining: 60,
+      fill: true,
+      step: 10,
+      examples: [],
+      inject: "",
+    };
+    const two = buildIwmsPrompt(base);
+    expect(two).toContain("      | 첫 줄\n      | - 둘째\n");
+    expect(two).not.toContain("셋째");
+    const one = buildIwmsPrompt({ ...base, noteStyle: "one" });
+    expect(one).toContain("**한 줄");
+    expect(one).not.toContain("- 둘째");
   });
 });
 
@@ -152,12 +176,40 @@ describe("parseRefine", () => {
     );
     const [a, b, c] = r.drafts;
     expect(a.minutes).toBe(1440);
-    expect(a.note.length).toBe(1000);
+    // 한 줄이 줄당 상한(NOTE_LINE_MAX)을 넘으면 말줄임으로 자른다 — 1000자 상한보다 먼저 걸린다.
+    expect(a.note.length).toBe(80);
+    expect(a.note.endsWith("…")).toBe(true);
+    expect(a.issues.join()).toContain("2줄로 줄였습니다");
     expect(a.confidence).toBe(100);
     expect(b.minutes).toBe(0);
     expect(b.note).toBe("주간 회의");
     expect(c.confidence).toBeNull();
     expect(c.issues[0]).toContain("빠뜨렸습니다");
+  });
+
+  it("1줄 요약 설정이면 첫 줄(요약)만 남긴다", () => {
+    const r = parseRefine(
+      fence([{ entryId: 1, category: "O1", minutes: 30, note: "운영 서버 기동\n- 배포 스크립트 적용" }]),
+      [mat(1, "O")],
+      table,
+      "one",
+    );
+    expect(r.drafts[0].note).toBe("운영 서버 기동");
+    expect(r.drafts[0].issues.join()).toContain("한 줄로 줄였습니다");
+  });
+
+  it("짧은 답은 건드리지 않는다", () => {
+    const r = parseRefine(fence([{ entryId: 1, category: "O1", minutes: 30, note: "서버 기동\n- 점검 완료" }]), [mat(1, "O")], table);
+    expect(r.drafts[0].note).toBe("서버 기동\n- 점검 완료");
+    expect(r.drafts[0].issues).toEqual([]);
+  });
+
+  it("AI 를 거치지 않은 줄은 메모의 앞줄을 쓰고 머리말 · 코드 울타리는 거른다", async () => {
+    const { fallbackNote } = await import("./parse");
+    const body = ["## 개요", "DB 백업 스크립트 점검", "```sql", "select 1;", "```", "- 크론 주기 확인", "- 로그 정리"].join("\n");
+    expect(fallbackNote({ title: "백업", body })).toBe("개요\nDB 백업 스크립트 점검");
+    expect(fallbackNote({ title: "백업", body: "" })).toBe("백업");
+    expect(fallbackNote({ title: "백업", body: "한 줄\n둘째 줄" }, "one")).toBe("한 줄");
   });
 
   it("한 줄로 접힌 목록은 줄바꿈으로 편다", async () => {
@@ -191,7 +243,9 @@ describe("실제 응답 모양(사내 FabriX, 익명화)", () => {
       ["요청조사/조치/종료", 30],
       ["애플리케이션 운영", 10],
     ]);
-    expect(r.drafts[1].note).toBe("협력사 임직원 등록현황 확인\n- 임직원관리 화면 데이터 미조회 현상 확인\n- 배치프로그램 실행 조치");
+    // 접힌 목록을 편 뒤 설정 기본값(최대 2줄)으로 자른다.
+    expect(r.drafts[1].note).toBe("협력사 임직원 등록현황 확인\n- 임직원관리 화면 데이터 미조회 현상 확인");
+    expect(r.drafts[1].issues.join()).toContain("2줄로 줄였습니다");
     expect(r.drafts[2].alternatives).toEqual([]);
   });
 });

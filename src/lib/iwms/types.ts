@@ -93,11 +93,16 @@ export interface Designated {
   samples: string[];
 }
 
+/** 상세내용 길이 — `two` 최대 2줄(요약 한 줄 + 세부 한 줄) · `one` 한 줄 요약. Rust `settings::NOTE_STYLES`. */
+export type NoteStyle = "two" | "one";
+
 export interface IwmsSettings {
   baseUrl: string;
   fillToStandard: boolean;
   minuteStep: number;
   styleGuide: string;
+  /** 옛 설정 파일에는 없다 — 읽는 쪽은 `noteLineLimit` 으로 기본 2줄을 쓴다. */
+  noteStyle?: NoteStyle;
   categories: Designated[];
 }
 

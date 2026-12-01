@@ -32,7 +32,8 @@ const DEFAULTS: IwmsSettings = {
   baseUrl: "http://i-wms.sds.samsung.net",
   fillToStandard: true,
   minuteStep: 10,
-  styleGuide: "- 1~3줄로 쓰고 명사형으로 끝낸다(예: …수행, …확인, …조치, …배포).",
+  styleGuide: "- 1~2줄로 짧게 쓰고 명사형으로 끝낸다(예: …수행, …확인, …조치, …배포).",
+  noteStyle: "two",
   categories: [],
 };
 

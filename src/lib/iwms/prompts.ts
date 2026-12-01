@@ -8,6 +8,7 @@ import {
   type IwmsCategory,
   type IwmsDay,
   type IwmsPush,
+  type NoteStyle,
   type Price,
 } from "./types";
 
@@ -29,6 +30,16 @@ export const IWMS_MAX_TOKENS = 16_384;
 export const IWMS_TEMPERATURE = 0.2;
 /** i-WMS 의 상세내용 상한(서버 · 화면 모두). */
 export const NOTE_MAX = 1000;
+/**
+ * 상세내용 한 줄의 상한. 줄 수는 설정(`noteStyle` — 최대 2줄 · 1줄)이 정한다. i-WMS 목록에서 한눈에
+ * 읽히는 길이로 잡았다 — 예전에는 1~3줄에 줄마다 길게 써서 화면에서 넘쳤다(2026-12 사용자 피드백).
+ */
+export const NOTE_LINE_MAX = 80;
+
+/** 설정의 상세내용 길이 → 줄 수 상한. 값이 없는 옛 설정은 2줄. */
+export function noteLineLimit(style: NoteStyle | undefined): number {
+  return style === "one" ? 1 : 2;
+}
 
 const SAMPLE_CAP = 200;
 const TEMPLATE_CAP = 160;
@@ -74,11 +85,34 @@ function cut(text: string, n: number): string {
 /**
  * 줄바꿈을 살린 인용 블록 — 샘플 · 템플릿 · 확정한 예. 한 줄로 접어 보이면 모델이 ` / - ` 같은 접은 모양을
  * 그대로 흉내 내 상세내용을 쓴다(2026-10-04 실측). i-WMS 의 상세내용은 줄바꿈으로 나뉜다.
+ *
+ * 앞 `maxLines` 줄만 싣는다 — 긴 예를 그대로 보이면 모델이 그 길이를 따라 쓴다. 상세내용 길이 설정(최대 2줄 ·
+ * 1줄)과 같은 줄 수로 맞춘다.
  */
-function quote(label: string, text: string, n: number): string[] {
-  const t = text.replace(/\r\n/g, "\n").trim();
-  const body = t.length > n ? `${t.slice(0, n)}…` : t;
+function quote(label: string, text: string, n: number, maxLines = Infinity): string[] {
+  const lines = text
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim());
+  const kept = lines.slice(0, maxLines).join("\n");
+  const body = kept.length > n ? `${kept.slice(0, n)}…` : kept;
   return [`    ${label}:`, ...body.split("\n").map((l) => `      | ${l}`)];
+}
+
+/** 출력 규칙의 상세내용 줄 — 설정의 길이(`noteStyle`)대로. */
+function noteRule(style: NoteStyle | undefined): string[] {
+  if (noteLineLimit(style) === 1) {
+    return [
+      `- \`note\` 는 i-WMS '업무 상세 내용'. **한 줄, ${Math.round(NOTE_LINE_MAX * 0.6)}자 안팎**의 명사형 요약 하나만 씁니다.`,
+      "  줄바꿈 · 목록(`- `)을 쓰지 않습니다. 무엇을 · 어디에 했는지를 담고 결과는 꼭 필요할 때만 짧게.",
+    ];
+  }
+  return [
+    `- \`note\` 는 i-WMS '업무 상세 내용'. **최대 2줄**, 줄마다 ${NOTE_LINE_MAX}자 이하. 3줄 이상은 쓰지 않습니다.`,
+    "  1줄째: 무엇을 했는지 한 줄 요약(명사형, 40자 안팎). 2줄째(필요할 때만): `- ` 로 시작하는 대상 · 결과 핵심",
+    "  한 줄. 줄은 줄바꿈(\\n)으로 나눕니다. 기록의 세부를 다 옮기지 말고 핵심만 고릅니다.",
+  ];
 }
 
 export function buildIwmsSystemPrompt(): string {
@@ -108,6 +142,8 @@ export interface IwmsPromptInput {
   table: CodeTable;
   designated: Designated[];
   styleGuide: string;
+  /** 상세내용 길이. 없으면 최대 2줄. */
+  noteStyle?: NoteStyle;
   /** 배분할 분. `fill` 이 거짓이면 상한으로만 쓴다. */
   remaining: number;
   fill: boolean;
@@ -118,8 +154,9 @@ export interface IwmsPromptInput {
 }
 
 export function buildIwmsPrompt(input: IwmsPromptInput): string {
-  const { day, items, table, designated, styleGuide, remaining, fill, step, examples, inject } = input;
+  const { day, items, table, designated, styleGuide, noteStyle, remaining, fill, step, examples, inject } = input;
   const des = new Map(designated.map((d) => [categoryKey(d), d]));
+  const lines = noteLineLimit(noteStyle);
   const out: string[] = [];
 
   out.push(`# i-WMS 업무량 입력 초안 — ${day.workDate}${weekday(day.workDate)}`, "");
@@ -141,9 +178,9 @@ export function buildIwmsPrompt(input: IwmsPromptInput): string {
       out.push(`- ${code}: ${c.ciName} · ${c.path} > ${c.task}`);
       const d = des.get(categoryKey(c));
       if (d?.hint) out.push(`    설명: ${cut(d.hint, SAMPLE_CAP)}`);
-      for (const s of d?.samples.slice(0, 2) ?? []) out.push(...quote("샘플", s, SAMPLE_CAP));
+      for (const s of d?.samples.slice(0, 2) ?? []) out.push(...quote("샘플", s, SAMPLE_CAP, lines));
       const tpl = c.templates[0];
-      if (tpl) out.push(...quote("i-WMS 템플릿", tpl.content, TEMPLATE_CAP));
+      if (tpl) out.push(...quote("i-WMS 템플릿", tpl.content, TEMPLATE_CAP, lines));
     }
     out.push("");
   }
@@ -168,7 +205,10 @@ export function buildIwmsPrompt(input: IwmsPromptInput): string {
   if (ex.length) {
     out.push("## 예전에 확정한 예 (참고 — 같은 일이면 같은 카테고리 · 비슷한 문체)");
     for (const p of ex) {
-      out.push(`- "${p.title}" → ${p.ciName} · ${p.task} · ${p.minutes}분`, ...quote("상세 내용", p.note, SAMPLE_CAP));
+      out.push(
+        `- "${p.title}" → ${p.ciName} · ${p.task} · ${p.minutes}분`,
+        ...quote("상세 내용", p.note, SAMPLE_CAP, lines),
+      );
     }
     out.push("");
   }
@@ -187,8 +227,8 @@ export function buildIwmsPrompt(input: IwmsPromptInput): string {
     "- `category` 는 그 업무의 대가 구분 목록의 코드만(대가포함 업무는 O…, 대가미포함 업무는 N…).",
     "  '카테고리 고정' 이 있으면 그 코드.",
     `- \`minutes\` 는 ${step}의 배수인 정수.`,
-    `- \`note\` 는 i-WMS '업무 상세 내용'. 작성 규칙을 따르고 ${NOTE_MAX}자 이하. 줄은 줄바꿈(\\n)으로 나눕니다`,
-    "  (첫 줄은 무엇을 했는지 한 줄, 다음 줄부터 `- ` 로 세부 — 샘플 · 템플릿과 같은 모양).",
+    ...noteRule(noteStyle),
+    "  작성 규칙 · 샘플 · 템플릿과 줄 수가 다르면 **이 줄 수 상한이 우선**합니다.",
     "- `confidence` 는 카테고리 판단의 확신도 0~100, `alternatives` 는 차선 코드 최대 2개.",
   );
   return out.join("\n");
