@@ -550,15 +550,11 @@ export function AskPanel({ onOpen, cats }: { onOpen: (path: string) => void; cat
           )}
           <span style={{ ...hint, marginLeft: "auto", textAlign: "right" }}>
             {turns.length > 0 && `대화 ${turns.length}턴 · `}
-            {info.run
-              ? `${info.name ?? info.run.agentId} · ${info.modelLabel}`
-              : info.via === "route"
-                ? `지정한 연결(${info.name})을 지금 쓸 수 없습니다`
-                : "설정 → 기능별 AI 연결에서 연결을 고르세요"}
+            {info.run ? `FabriX ${info.modelLabel}` : "설정 → AI 에서 FabriX 연결을 저장하세요"}
             {webOn &&
               (webInfo.run
-                ? ` · 웹 정리 ${webInfo.name ?? webInfo.run.agentId} · ${webInfo.modelLabel}`
-                : " · 웹 검색 연결이 없어 검색하지 않습니다")}
+                ? ` · 웹 정리 ${webInfo.modelLabel}`
+                : " · AI 연결이 없어 웹 검색 결과를 정리하지 않습니다")}
           </span>
         </div>
       </div>

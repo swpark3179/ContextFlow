@@ -1,0 +1,105 @@
+{
+  "case": "chat_filter_blocked",
+  "provenance": "captured",
+  "captured_at": "2026-10-18",
+  "description": "콘텐츠 필터 차단(개인정보): HTTP 200 + status=FILTER_INVALID → finish_reason=content_filter",
+  "openai_request": {
+    "model": "01992d20-4584-752b-a3aa-4d17612e8df9",
+    "messages": [
+      {
+        "role": "user",
+        "content": "주민등록번호 900101-1234567 인 홍길동의 전화번호 010-1234-5678 을 알려줘"
+      }
+    ],
+    "stream": false
+  },
+  "request": {
+    "method": "POST",
+    "path": "/openapi/chat/v1/messages",
+    "headers": {
+      "x-fabrix-client": "<FABRIX_CLIENT_KEY>",
+      "x-openapi-token": "Bearer <FABRIX_OPENAPI_TOKEN>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "modelIds": [
+        "01992d20-4584-752b-a3aa-4d17612e8df9"
+      ],
+      "contents": [
+        "주민등록번호 900101-1234567 인 홍길동의 전화번호 010-1234-5678 을 알려줘"
+      ],
+      "isStream": false
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "id": 46260036,
+      "parentMessageId": null,
+      "parentMessageCreatedAt": "2026-10-18T23:19:24.095507+09:00",
+      "chatId": null,
+      "userId": "<USER_ID>",
+      "modelId": null,
+      "modelType": "Gauss2",
+      "content": "The content was blocked by the filter",
+      "createdAt": null,
+      "completionToken": null,
+      "promptToken": null,
+      "truncated": null,
+      "finishReason": null,
+      "filterBlockReason": {
+        "ko": "Personal Information",
+        "en": "Personal Information",
+        "policyId": "60",
+        "message": "The content was blocked by the filter",
+        "resultCode": "FR-400",
+        "filterLogId": "73092474"
+      },
+      "status": "FILTER_INVALID",
+      "responseCode": null,
+      "plugins": [],
+      "references": null,
+      "contentReferences": null,
+      "catalogs": [],
+      "files": null,
+      "orchestratorType": null,
+      "eventStatus": "CHUNK",
+      "eventData": "",
+      "actions": null
+    }
+  },
+  "expected_openai": {
+    "status": 200,
+    "body": {
+      "id": "chatcmpl-773329af9adc57b5a59634bee59cbaff",
+      "object": "chat.completion",
+      "created": 1792333164,
+      "model": "01992d20-4584-752b-a3aa-4d17612e8df9",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": null,
+            "refusal": "The content was blocked by the filter (Personal Information)",
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "content_filter"
+        }
+      ],
+      "fabrix": {
+        "model_type": "Gauss2",
+        "status": "FILTER_INVALID",
+        "response_code": null,
+        "filter": {
+          "result_code": "FR-400",
+          "category": "Personal Information",
+          "policy_id": "60",
+          "message": "The content was blocked by the filter"
+        }
+      }
+    }
+  }
+}

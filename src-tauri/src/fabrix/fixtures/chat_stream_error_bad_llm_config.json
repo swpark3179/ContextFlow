@@ -1,0 +1,81 @@
+{
+  "case": "chat_stream_error_bad_llm_config",
+  "provenance": "captured",
+  "captured_at": "2026-10-18",
+  "description": "llmConfig 타입 오류 스트림: 진행 이벤트 뒤 status=ERROR 이벤트",
+  "openai_request": {
+    "model": "01992d20-4584-752b-a3aa-4d17612e8df9",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Say hi in one short sentence."
+      }
+    ],
+    "temperature": "hot",
+    "stream": true
+  },
+  "request": {
+    "method": "POST",
+    "path": "/openapi/chat/v1/messages",
+    "headers": {
+      "x-fabrix-client": "<FABRIX_CLIENT_KEY>",
+      "x-openapi-token": "Bearer <FABRIX_OPENAPI_TOKEN>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "modelIds": [
+        "01992d20-4584-752b-a3aa-4d17612e8df9"
+      ],
+      "contents": [
+        "Say hi in one short sentence."
+      ],
+      "isStream": true,
+      "llmConfig": {
+        "temperature": "hot"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "text/event-stream; charset=utf-8",
+    "sse": [
+      "data: {\"user_id\":\"<USER_ID>\",\"model_type\":\"Gauss2\",\"content\":\"\",\"reasoning_content\":null,\"processing_content\":[],\"content_references\":[],\"truncated\":null,\"finish_reason\":null,\"filter_block_reason\":null,\"status\":\"SUCCESS\",\"response_code\":null,\"plugins\":[],\"orchestrator_type\":null,\"parent_message_created_at\":\"2026-10-18T23:19:24.743831+09:00\",\"references\":null,\"actions\":null,\"recommend_queries\":[],\"event_status\":\"CHUNK\",\"event_data\":\"\"}",
+      "data: {\"user_id\":\"<USER_ID>\",\"model_type\":\"Gauss2\",\"content\":null,\"reasoning_content\":null,\"processing_content\":[],\"content_references\":[],\"truncated\":null,\"finish_reason\":null,\"filter_block_reason\":{\"ko\":null,\"en\":null,\"policy_id\":null,\"message\":null,\"result_code\":\"FR-200\",\"filter_log_id\":null},\"status\":\"SUCCESS\",\"response_code\":null,\"plugins\":[],\"orchestrator_type\":null,\"parent_message_created_at\":\"2026-10-18T23:19:24.743831+09:00\",\"references\":null,\"actions\":null,\"recommend_queries\":[],\"event_status\":\"REQUEST_ANALYSIS\",\"event_data\":\"{}\"}",
+      "data: {\"user_id\":\"<USER_ID>\",\"model_type\":\"Gauss2\",\"content\":null,\"reasoning_content\":null,\"processing_content\":[],\"content_references\":[],\"truncated\":null,\"finish_reason\":null,\"filter_block_reason\":{\"ko\":null,\"en\":null,\"policy_id\":null,\"message\":null,\"result_code\":\"FR-200\",\"filter_log_id\":null},\"status\":\"SUCCESS\",\"response_code\":null,\"plugins\":[],\"orchestrator_type\":null,\"parent_message_created_at\":\"2026-10-18T23:19:24.743831+09:00\",\"references\":null,\"actions\":null,\"recommend_queries\":[],\"event_status\":\"REQUEST_ANALYSIS_ERROR\",\"event_data\":\"{\\\"asset_ids\\\":[],\\\"workflow\\\":null,\\\"type\\\":null,\\\"ask_back\\\":null,\\\"result\\\":null,\\\"error\\\":{\\\"code\\\":\\\"R50000\\\",\\\"title_message\\\":{\\\"ko\\\":\\\"내부 서버 오류\\\",\\\"en\\\":\\\"Internal Server Error\\\"},\\\"message\\\":{\\\"ko\\\":\\\"서버 처리 중 문제가 발생했습니다.\\\\n잠시 후 다시 시도해 주세요.\\\",\\\"en\\\":\\\"An error occurred during server processing.\\\\nPlease try again later\\\"},\\\"detail\\\":\\\"1 validation error for UserLLM\\\\ntemperature\\\\n  Input should be a valid number, unable to parse string as a number [type=float_parsing, input_value='hot', input_type=str]\\\\n    For further information visit https://errors.pydantic.dev/2.11/v/float_parsing\\\"}}\"}",
+      "data: {\"user_id\":\"<USER_ID>\",\"model_type\":\"Gauss2\",\"content\":\"1 validation error for UserLLM\\ntemperature\\n  Input should be a valid number, unable to parse string as a number [type=float_parsing, input_value='hot', input_type=str]\\n    For further information visit https://errors.pydantic.dev/2.11/v/float_parsing, Error occurred from orchestrator. reason: 1 validation error for UserLLM\\ntemperature\\n  Input should be a valid number, unable to parse string as a number [type=float_parsing, input_value='hot', input_type=str]\\n    For further information visit https://errors.pydantic.dev/2.11/v/float_parsing\",\"reasoning_content\":null,\"processing_content\":[],\"content_references\":[],\"truncated\":null,\"finish_reason\":null,\"filter_block_reason\":null,\"status\":\"ERROR\",\"response_code\":\"R50000\",\"plugins\":[],\"orchestrator_type\":null,\"parent_message_created_at\":\"2026-10-18T23:19:24.743831+09:00\",\"references\":null,\"actions\":null,\"recommend_queries\":[],\"event_status\":\"CHUNK\",\"event_data\":\"\"}"
+    ]
+  },
+  "expected_openai": {
+    "status": 200,
+    "chunks": [
+      {
+        "id": "chatcmpl-98ce1f0ac3c153fe9a31dbb335233bb1",
+        "object": "chat.completion.chunk",
+        "created": 1792333164,
+        "model": "01992d20-4584-752b-a3aa-4d17612e8df9",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "role": "assistant",
+              "content": ""
+            },
+            "logprobs": null,
+            "finish_reason": null
+          }
+        ]
+      }
+    ],
+    "error": {
+      "status": 400,
+      "body": {
+        "error": {
+          "message": "1 validation error for UserLLM\ntemperature\n  Input should be a valid number, unable to parse string as a number [type=float_parsing, input_value='hot', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.11/v/float_parsing, Error occurred from orchestrator. reason: 1 validation error for UserLLM\ntemperature\n  Input should be a valid number, unable to parse string as a number [type=float_parsing, input_value='hot', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.11/v/float_parsing",
+          "type": "invalid_request_error",
+          "param": null,
+          "code": "R50000"
+        }
+      }
+    }
+  }
+}

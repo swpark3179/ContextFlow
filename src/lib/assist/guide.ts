@@ -245,7 +245,6 @@ export async function makeGuide(o: {
   o.onStep?.("가이드를 쓰는 중…");
   const run = await runWithRetry(
     {
-      agentId: o.route.agentId,
       model: o.route.model,
       systemPrompt: buildGuideSystemPrompt(),
       temperature: WIKI_TEMPERATURE,

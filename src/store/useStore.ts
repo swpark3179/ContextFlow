@@ -2953,7 +2953,7 @@ export const useStore = create<State & Actions>((set, get) => ({
     const aiAt = Date.now();
     set({
       ntRecs: local.items,
-      ntEngine: active.agentId,
+      ntEngine: "fabrix",
       ntNote: "AI 추천 중…",
       ntLocal: null,
       ntAiAt: aiAt,

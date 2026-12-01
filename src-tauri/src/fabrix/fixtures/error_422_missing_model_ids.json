@@ -1,0 +1,54 @@
+{
+  "case": "error_422_missing_model_ids",
+  "provenance": "captured",
+  "captured_at": "2026-10-18",
+  "description": "modelIds 누락 → FastAPI 422",
+  "request": {
+    "method": "POST",
+    "path": "/openapi/chat/v1/messages",
+    "headers": {
+      "x-fabrix-client": "<FABRIX_CLIENT_KEY>",
+      "x-openapi-token": "Bearer <FABRIX_OPENAPI_TOKEN>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "contents": [
+        "hi"
+      ],
+      "isStream": false
+    }
+  },
+  "response": {
+    "status": 422,
+    "content_type": "application/json",
+    "body": {
+      "detail": [
+        {
+          "type": "missing",
+          "loc": [
+            "body",
+            "modelIds"
+          ],
+          "msg": "Field required",
+          "input": {
+            "contents": [
+              "hi"
+            ],
+            "isStream": false
+          }
+        }
+      ]
+    }
+  },
+  "expected_openai": {
+    "status": 422,
+    "body": {
+      "error": {
+        "message": "modelIds: Field required",
+        "type": "invalid_request_error",
+        "param": "modelIds",
+        "code": null
+      }
+    }
+  }
+}

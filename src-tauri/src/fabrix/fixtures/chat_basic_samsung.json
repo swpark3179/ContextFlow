@@ -1,0 +1,128 @@
+{
+  "case": "chat_basic_samsung",
+  "provenance": "captured",
+  "captured_at": "2026-10-18",
+  "description": "Samsung 2.3 37B: system + 대화 이력(user/assistant/user) + llmConfig. 원래 chat_nonstream.py 의 요청",
+  "openai_request": {
+    "model": "01992d20-4584-752b-a3aa-4d17612e8df9",
+    "messages": [
+      {
+        "role": "system",
+        "content": "안녕하세요. 사용자 질문에 친절히 대답해주세요."
+      },
+      {
+        "role": "user",
+        "content": "안녕하세요?"
+      },
+      {
+        "role": "assistant",
+        "content": "네 안녕하세요"
+      },
+      {
+        "role": "user",
+        "content": "내 이름은 LCY인데 너 이름은 뭐니?"
+      }
+    ],
+    "max_tokens": 2024,
+    "temperature": 0.4,
+    "top_p": 0.94,
+    "top_k": 14,
+    "repetition_penalty": 1.04,
+    "stream": false
+  },
+  "request": {
+    "method": "POST",
+    "path": "/openapi/chat/v1/messages",
+    "headers": {
+      "x-fabrix-client": "<FABRIX_CLIENT_KEY>",
+      "x-openapi-token": "Bearer <FABRIX_OPENAPI_TOKEN>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "modelIds": [
+        "01992d20-4584-752b-a3aa-4d17612e8df9"
+      ],
+      "contents": [
+        "안녕하세요?",
+        "네 안녕하세요",
+        "내 이름은 LCY인데 너 이름은 뭐니?"
+      ],
+      "isStream": false,
+      "systemPrompt": "안녕하세요. 사용자 질문에 친절히 대답해주세요.",
+      "llmConfig": {
+        "max_new_tokens": 2024,
+        "temperature": 0.4,
+        "top_p": 0.94,
+        "top_k": 14,
+        "repetition_penalty": 1.04
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "userId": "<USER_ID>",
+      "modelType": "Gauss2",
+      "content": "안녕하세요, LCY님! 저는 인공지능 챗봇입니다. 이름이 따로 있지는 않지만, 그냥 '챗봇'이라고 불러주시면 됩니다. 😊 어떻게 도와드릴까요?",
+      "reasoningContent": null,
+      "processingContent": [],
+      "contentReferences": [],
+      "truncated": false,
+      "finishReason": "stop",
+      "filterBlockReason": {
+        "ko": null,
+        "en": null,
+        "policyId": null,
+        "message": null,
+        "resultCode": "FR-201",
+        "filterLogId": null
+      },
+      "status": "SUCCESS",
+      "responseCode": "R20000",
+      "plugins": [
+        "LLM"
+      ],
+      "orchestratorType": null,
+      "parentMessageCreatedAt": "2026-10-18T23:19:14.553028+09:00",
+      "references": [],
+      "actions": [],
+      "recommendQueries": [],
+      "eventStatus": "CHUNK",
+      "eventData": ""
+    }
+  },
+  "expected_openai": {
+    "status": 200,
+    "body": {
+      "id": "chatcmpl-0579bdc9a84058469238ac3af3ee4cdd",
+      "object": "chat.completion",
+      "created": 1792333154,
+      "model": "01992d20-4584-752b-a3aa-4d17612e8df9",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "안녕하세요, LCY님! 저는 인공지능 챗봇입니다. 이름이 따로 있지는 않지만, 그냥 '챗봇'이라고 불러주시면 됩니다. 😊 어떻게 도와드릴까요?",
+            "refusal": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop"
+        }
+      ],
+      "fabrix": {
+        "model_type": "Gauss2",
+        "status": "SUCCESS",
+        "response_code": "R20000",
+        "filter": {
+          "result_code": "FR-201",
+          "category": null,
+          "policy_id": null,
+          "message": null
+        }
+      }
+    }
+  }
+}

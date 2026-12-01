@@ -1,0 +1,48 @@
+{
+  "case": "error_429_rate_limit",
+  "provenance": "synthetic",
+  "captured_at": null,
+  "description": "호출 한도 초과 → WSO2 429 (code 900804) + Retry-After. Chat API 에서는 미관측. 같은 WSO2 게이트웨이를 쓰는 LLM Serving API 에서 2026-10-06 캡처한 응답 형식을 그대로 가정",
+  "request": {
+    "method": "POST",
+    "path": "/openapi/chat/v1/messages",
+    "headers": {
+      "x-fabrix-client": "<FABRIX_CLIENT_KEY>",
+      "x-openapi-token": "Bearer <FABRIX_OPENAPI_TOKEN>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "modelIds": [
+        "01992d20-4584-752b-a3aa-4d17612e8df9"
+      ],
+      "contents": [
+        "hi"
+      ],
+      "isStream": false
+    }
+  },
+  "response": {
+    "status": 429,
+    "content_type": "application/json",
+    "headers": {
+      "Retry-After": "60"
+    },
+    "body": {
+      "code": "900804",
+      "message": "Message throttled out",
+      "description": "You have exceeded your quota .You can access API after 2026-Oct-18 05:36:00+0000 UTC",
+      "nextAccessTime": "2026-Oct-18 05:36:00+0000 UTC"
+    }
+  },
+  "expected_openai": {
+    "status": 429,
+    "body": {
+      "error": {
+        "message": "Message throttled out: You have exceeded your quota .You can access API after 2026-Oct-18 05:36:00+0000 UTC",
+        "type": "requests",
+        "param": null,
+        "code": "rate_limit_exceeded"
+      }
+    }
+  }
+}

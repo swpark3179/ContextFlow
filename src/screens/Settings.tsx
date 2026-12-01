@@ -4,8 +4,8 @@ import { AI, AI_SIGNAL_KINDS, TEXT, VIOLET } from "../lib/design";
 import { OptionCard } from "../modals/Modal";
 import { useStore, type Settings as S } from "../store/useStore";
 import * as api from "../lib/api";
-import AiConnectionsCard from "./settings/AiConnectionsCard";
-import AiRoutesCard from "./settings/AiRoutesCard";
+import FabrixConnectionCard from "./settings/FabrixConnectionCard";
+import AiModelsCard from "./settings/AiModelsCard";
 import IwmsTab from "./settings/IwmsTab";
 import PromptPacksCard from "./settings/PromptPacksCard";
 import WebSearchCard from "./settings/WebSearchCard";
@@ -468,11 +468,11 @@ export default function Settings() {
         <div style={{ fontSize: 13, fontWeight: 600, color: "#6a665e", marginTop: 4 }}>
           AI 연결
           <span style={{ fontSize: 11.5, fontWeight: 400, color: "#6a665e", marginLeft: 8 }}>
-            세 가지 중 원하는 것만 설정하면 됩니다. 하나도 없어도 로컬 유사도로 추천합니다.
+            FabriX Chat API 하나로 연결합니다. 연결하지 않아도 추천은 로컬 유사도로, 위키 검색은 AI 없이 동작합니다.
           </span>
         </div>
-        <AiConnectionsCard />
-        <AiRoutesCard />
+        <FabrixConnectionCard />
+        <AiModelsCard />
         <WikiCard />
         <WebSearchCard />
         <PromptPacksCard />

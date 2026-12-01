@@ -1,3 +1,4 @@
+import { DEFAULT_SLOTS } from "./ai";
 import { describe, expect, it } from "vitest";
 import type { AiSettings, PromptPack } from "./ai";
 import { HOOK_CAP, composeHook, hooksOf, injectionFor, moveFile } from "./promptPacks";
@@ -16,7 +17,7 @@ function pack(file: string, body: string, error: string | null = null): PromptPa
 }
 
 function settings(hooks: Record<string, string[]>): AiSettings {
-  return { agents: {}, prompts: { hooks }, active: { agentId: "", model: "" } };
+  return { version: 2, prompts: { hooks }, slots: DEFAULT_SLOTS };
 }
 
 describe("composeHook", () => {
@@ -73,7 +74,7 @@ describe("injectionFor", () => {
 describe("hooksOf", () => {
   it("defaults to no hooks for missing or null settings", () => {
     expect(hooksOf(null)).toEqual({});
-    expect(hooksOf({ agents: {}, active: { agentId: "", model: "" } })).toEqual({});
+    expect(hooksOf({ version: 2, slots: DEFAULT_SLOTS })).toEqual({});
   });
 });
 

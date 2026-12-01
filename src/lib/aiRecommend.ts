@@ -13,6 +13,7 @@ import {
 } from "./recommendPrompt";
 import { runWithRetry } from "./runOnce";
 import { useAi } from "../store/aiStore";
+import { modelLabel, type AiRoute } from "./ai";
 
 /**
  * AI 기반 유사 업무 추천.
@@ -30,7 +31,7 @@ export type AiRecommendOutcome = { result: RecommendResult } | { reason: string 
 const MAX_ITEMS = 3;
 
 export interface AiRecommendInput {
-  active: { agentId: string; model: string };
+  active: AiRoute;
   query: string;
   candidates: RecCandidate[];
   threshold: number;
@@ -71,8 +72,7 @@ async function shortlist(input: AiRecommendInput): Promise<RecCandidate[]> {
 
 export async function aiRecommend(input: AiRecommendInput): Promise<AiRecommendOutcome> {
   const { active, query, threshold } = input;
-  const agentName =
-    useAi.getState().detected[active.agentId]?.name ?? active.agentId;
+  const modelName = modelLabel(useAi.getState().models, active.model);
 
   try {
     const candidates = await shortlist(input);
@@ -89,7 +89,6 @@ export async function aiRecommend(input: AiRecommendInput): Promise<AiRecommendO
     });
 
     const base = {
-      agentId: active.agentId,
       systemPrompt,
       model: active.model,
       maxTokens: RECOMMEND_MAX_TOKENS,
@@ -130,14 +129,14 @@ export async function aiRecommend(input: AiRecommendInput): Promise<AiRecommendO
     }
 
     const note = parsed.truncated
-      ? `${agentName} · 응답이 잘려 뒤쪽 항목 일부가 빠졌습니다`
-      : `${agentName} · ${active.model || "기본 모델"}`;
+      ? `FabriX ${modelName} · 응답이 잘려 뒤쪽 항목 일부가 빠졌습니다`
+      : `FabriX · ${modelName}`;
 
-    return { result: { engine: active.agentId, note, items: parsed.items } };
+    return { result: { engine: "fabrix", note, items: parsed.items } };
   } catch (e) {
     // 사유는 호출부가 로컬 note 뒤에 붙인다. 토스트로 띄우면 오프라인에서 업무를 추가할
     // 때마다 경고가 뜬다.
-    console.warn(`[contextflow] ${agentName} 추천 실패 — 로컬 유사도로 대체:`, e);
+    console.warn(`[contextflow] FabriX ${modelName} 추천 실패 — 로컬 유사도로 대체:`, e);
     return { reason: api.errMessage(e) };
   }
 }

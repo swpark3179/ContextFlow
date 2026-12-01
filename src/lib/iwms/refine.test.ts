@@ -273,7 +273,7 @@ describe("refine", () => {
     const { refine } = await import("./refine");
     replies.push("펜스를 깜빡했습니다", fence([{ entryId: 1, category: "O1", minutes: 30, note: "a" }, { entryId: 2, category: "N1", minutes: 30, note: "b" }]));
     const r = await refine({
-      run: { agentId: "claude", model: "default" },
+      run: { model: "019a774a-c6ad-7518-b37c-d651c2696c66" },
       day,
       items: [mat(1, "O"), mat(2, "N")],
       settings,

@@ -6,20 +6,16 @@
  */
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import {
-  AiSignal,
   Box,
   BusyLabel,
   CheckMark,
   ELAPSED_AFTER_MS,
   Input,
   Spinner,
-  TextArea,
   fmtSec,
   useElapsed,
 } from "../../lib/ui";
 import { AI, GREEN, TEXT } from "../../lib/design";
-import type { DetectedAgent } from "../../lib/ai";
-import { DIAGNOSTIC_HINT, MODELS_SOURCE_LABEL } from "../../lib/ai";
 
 export const cardStyle: CSSProperties = {
   border: "1px solid #e6e2da",
@@ -279,43 +275,6 @@ export function TextField({
 }
 
 /**
- * `모델 직접 지정` textarea — 형식은 한 줄에 `id` 또는 `id | 표시이름`.
- * 파싱은 `parseModelLines`, 되돌리기는 `modelLines` (`src/lib/ai.ts`).
- */
-export function CustomModelsField({
-  value,
-  onChange,
-  placeholder,
-  note,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  placeholder: string;
-  note: string;
-}) {
-  return (
-    <Field label="모델 직접 지정 (선택)" note={note}>
-      <TextArea
-        rows={3}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        style={{
-          ...inputMono,
-          height: "auto",
-          width: "100%",
-          boxSizing: "border-box",
-          padding: "6px 9px",
-          lineHeight: 1.6,
-          resize: "vertical",
-        }}
-        focusStyle={inputFocus}
-      />
-    </Field>
-  );
-}
-
-/**
  * 저장 버튼 옆의 "저장되지 않은 변경" 표시. 원격 카드는 입력을 초안으로 들고 있다가
  * [저장] 에서 한 번에 보내므로, 고쳐 놓고 다른 카드로 넘어가면 그대로 사라진다 — 그 전에
  * 눈에 띄게 한다.
@@ -357,130 +316,6 @@ export function ReadOnlyRow({ label, value, badge }: { label: string; value: str
           {badge}
         </span>
       )}
-    </div>
-  );
-}
-
-/** 연결 상태 점의 색 — 확인 중 · 연결됨 · 안 됨. 탭과 패널이 같은 색을 쓴다. */
-export function statusColor(agent: DetectedAgent | null, loading: boolean): string {
-  return loading ? "#d9a13b" : agent?.available ? GREEN : "#b5afa2";
-}
-
-/**
- * 연결 탭 하나의 본문. 이름과 상태 점은 탭 머리(`AiConnectionsCard`)가 그리므로 여기는 종류
- * 배지 · 상태 한 줄 · 입력 · 진단만 둔다.
- */
-export function ConnectionPanel({
-  kind,
-  agent,
-  loading,
-  error,
-  children,
-}: {
-  kind: "local" | "remote";
-  agent: DetectedAgent | null;
-  loading: boolean;
-  error?: string;
-  children: ReactNode;
-}) {
-  const ok = !!agent?.available;
-  return (
-    <div style={{ padding: 12, display: "flex", flexDirection: "column", gap: 12 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span
-          style={{
-            fontSize: 11,
-            color: "#6a665e",
-            background: "#ece8e0",
-            borderRadius: 3,
-            padding: "1px 5px",
-          }}
-        >
-          {kind === "local" ? "로컬 CLI" : "원격 API"}
-        </span>
-        <span
-          style={{
-            ...HINT,
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 6,
-            color: loading ? TEXT.body : ok ? "#256b47" : TEXT.sub,
-          }}
-        >
-          {loading && <AiSignal size={6} color="#8a857c" />}
-          {loading ? "확인 중" : ok ? "연결됨" : "연결 안 됨"}
-        </span>
-      </div>
-      {children}
-      {!ok && !loading && agent?.diagnostic && (
-        <div style={{ ...HINT, color: "#a06a3b" }}>{DIAGNOSTIC_HINT[agent.diagnostic]}</div>
-      )}
-      {error && <div style={{ ...HINT, color: "#c04a4a" }}>{error}</div>}
-    </div>
-  );
-}
-
-/** 연결 테스트 결과 한 줄. 성공·실패 모두 사유를 그대로 보여 준다. */
-export function ProbeLine({ probe }: { probe: { ok: boolean; msg: string } | null }) {
-  if (!probe) return null;
-  return (
-    <div
-      style={{
-        ...HINT,
-        color: probe.ok ? "#3c7d5c" : "#c04a4a",
-        whiteSpace: "pre-wrap",
-        wordBreak: "break-word",
-      }}
-    >
-      {probe.msg}
-    </div>
-  );
-}
-
-/**
- * 모델 칩 목록 + 출처 배지. `stagger` 가 바뀌면(연결 테스트를 마쳤다) 칩이 차례로 다시 들어온다 —
- * 처음 그릴 때(0)는 가만히 둔다.
- */
-export function Models({ agent, stagger = 0 }: { agent: DetectedAgent | null; stagger?: number }) {
-  if (!agent || agent.models.length === 0) {
-    return <div style={HINT}>연결하면 사용 가능한 모델이 표시됩니다.</div>;
-  }
-  return (
-    <div>
-      <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 6 }}>
-        <span style={{ fontSize: 12.5, fontWeight: 500 }}>사용 가능한 모델</span>
-        <span
-          style={{
-            fontSize: 11,
-            color: "#6a665e",
-            background: "#f0ede7",
-            borderRadius: 3,
-            padding: "1px 6px",
-          }}
-        >
-          {MODELS_SOURCE_LABEL[agent.modelsSource]}
-        </span>
-      </div>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-        {agent.models.map((m, i) => (
-          <span
-            key={`${stagger}:${m.id}`}
-            title={m.id}
-            className={stagger ? "cf-enter" : undefined}
-            style={{
-              animationDelay: `${Math.min(i, 12) * 35}ms`,
-              fontSize: 11.5,
-              color: "#4e4a43",
-              border: "1px solid #e6e2da",
-              borderRadius: 4,
-              padding: "2px 7px",
-              background: "#fdfcfa",
-            }}
-          >
-            {m.label}
-          </span>
-        ))}
-      </div>
     </div>
   );
 }

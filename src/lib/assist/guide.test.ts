@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunEvent } from "../ai";
 import type { WikiHit, WikiKind, WikiPageMeta } from "../api";
 
-const runs: { agentId: string; prompt: string; systemPrompt: string }[] = [];
+const runs: { model: string; prompt: string; systemPrompt: string }[] = [];
 const calls: { cmd: string; args: Record<string, unknown> }[] = [];
 let replies: string[] = [];
 let wikiPages: unknown[] = [];
@@ -52,8 +52,8 @@ vi.mock("@tauri-apps/api/core", () => ({
       case "wiki_read_pages":
         return (args.paths as string[]).map((path) => ({ path, content: `---\nx: 1\n---\n# ${path}\n1. 빌드`, hash: "h" }));
       case "run_agent": {
-        const a = args.args as { agentId: string; prompt: string; systemPrompt: string };
-        runs.push({ agentId: a.agentId, prompt: a.prompt, systemPrompt: a.systemPrompt });
+        const a = args.args as { model: string; prompt: string; systemPrompt: string };
+        runs.push({ model: a.model, prompt: a.prompt, systemPrompt: a.systemPrompt });
         const ch = args.onEvent as { onmessage: (ev: RunEvent) => void };
         const text = replies.shift() ?? "답";
         queueMicrotask(() => {
@@ -80,7 +80,7 @@ const TASK = {
   overview: "PG 교체 후 QA 서버에 배포한다",
   files: ["설계.md", "attachments/"],
 };
-const ROUTE = { agentId: "fabrix", model: "glm" };
+const ROUTE = { model: "glm" };
 const AI = { packs: [], settings: null };
 const TASKS = [
   { id: "task-a", category: "운영" },
@@ -181,7 +181,7 @@ describe("makeGuide", () => {
     expect(out.kind).toBe("done");
     if (out.kind !== "done") return;
     expect(runs).toHaveLength(1);
-    expect(runs[0]!.agentId).toBe("fabrix");
+    expect(runs[0]!.model).toBe("glm");
     expect(runs[0]!.systemPrompt).toContain("지어내지 않습니다");
     expect(runs[0]!.prompt).toContain('<page name="Jenkins"');
     expect(out.used.map((p) => p.title)).toEqual(["Jenkins", "QA 배포"]);

@@ -19,6 +19,7 @@ import { AI, BLUE, TEXT, VIOLET } from "../lib/design";
 import { sanitizeFolderName } from "../lib/vaultPaths";
 import { scheduleRecommend, useStore } from "../store/useStore";
 import { activeRun, useAi } from "../store/aiStore";
+import { modelLabel } from "../lib/ai";
 import { label as categoryLabel, normalizeCategory, suggestCategory } from "../lib/category";
 import CategoryPicker from "../components/CategoryPicker";
 import { inputFocus } from "./Modal";
@@ -83,7 +84,9 @@ function NewTaskView() {
     sanitizeFolderName(title) || "새 업무"
   }/`;
 
-  const agentName = (id: string) => ai.infos.find((i) => i.id === id)?.name ?? id;
+  // 추천에 쓰는 FabriX 모델의 이름 — 모델 id 는 GUID 라 그대로 보이면 무슨 모델인지 알 수 없다.
+  const active = activeRun(ai);
+  const activeLabel = active ? `FabriX · ${modelLabel(ai.models, active.model)}` : null;
 
   // 추천된 유사 업무들이 같은 카테고리에 모여 있으면 한 번에 고르게 한다.
   const suggested = nt.category.trim() ? null : suggestCategory(ntRecs.map((r) => r.id), s.tasks);
@@ -92,11 +95,11 @@ function NewTaskView() {
   // 폴더 템플릿을 고르면 그 안의 파일이 실제로 복사되므로 미리 알려 준다.
   const tplFolder = s.templates.some((t) => t.id === nt.template && t.kind === "folder");
 
-  // 실제로 점수를 낸 엔진. `ntEngine` 은 `"local"` 이거나 AI 에이전트 id 다.
-  const engineName = ntEngine === "local" ? null : agentName(ntEngine);
+  // 실제로 점수를 낸 엔진. `ntEngine` 은 `"local"` 이거나 `"fabrix"` 다.
+  const engineName = ntEngine === "local" ? null : activeLabel;
   // 아직 한 번도 안 돌렸을 때 안내할 대상은 **설정에서 고른** 연결이다 — `ntEngine` 의
   // 초기값은 `"local"` 이라 그것으로는 AI 를 켜 둔 사용자에게 거짓말을 하게 된다.
-  const activeName = activeRun(ai) ? agentName(ai.settings!.active.agentId) : null;
+  const activeName = activeLabel;
 
   /**
    * 추천의 세 갈래 — 로컬 계산 중 · 로컬 결과를 띄워 두고 AI 가 읽는 중 · AI 가 다시 매김.

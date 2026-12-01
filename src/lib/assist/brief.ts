@@ -1012,7 +1012,6 @@ export async function briefRound(i: BriefRoundInput, opts: RunOnceOptions = {}):
 
   const last = i.last ?? i.round >= BRIEF_ROUNDS;
   const base = {
-    agentId: i.run.agentId,
     model: i.run.model,
     systemPrompt: buildBriefSystemPrompt(),
     maxTokens: BRIEF_MAX_TOKENS,

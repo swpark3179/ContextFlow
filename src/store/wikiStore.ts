@@ -90,7 +90,7 @@ export const useWiki = create<WikiState>((set, get) => {
           set((s) => ({
             queue: s.queue.map((q) =>
               q.state === "queued"
-                ? { ...q, state: "failed", step: "", error: "위키 반영에 쓸 AI 연결이 없습니다" }
+                ? { ...q, state: "failed", step: "", error: "위키 반영에 쓸 AI 연결이 없습니다 — 설정 → AI 에서 FabriX 연결을 저장하세요" }
                 : q,
             ),
           }));

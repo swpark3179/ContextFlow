@@ -6,6 +6,7 @@
  * (`wiki_apply` 는 마지막에 한 번), 실패하거나 취소하면 아예 쓰지 않는다. 어긋나면 반쯤 쓴
  * 위키가 남는데 화면에서는 티가 나지 않는다.
  */
+import { DEFAULT_SLOTS } from "../lib/ai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunEvent } from "../lib/ai";
 
@@ -131,20 +132,8 @@ beforeEach(() => {
     toasts: [],
   });
   useAi.setState({
-    settings: { agents: {}, active: { agentId: "claude", model: "" } },
-    detected: {
-      claude: {
-        id: "claude",
-        name: "Claude Code",
-        available: true,
-        path: "c",
-        version: null,
-        source: "path",
-        models: [],
-        modelsSource: "fallback",
-        diagnostic: null,
-      },
-    },
+    settings: { version: 2, slots: DEFAULT_SLOTS, fabrix: { endpointUrl: "https://f.test/api-chat", clientKey: "c", openapiToken: "t", allowInvalidCerts: false } },
+    envKeys: [],
     packs: [],
   });
   useWiki.setState({ queue: [], running: false, status: null, fresh: 0 });
@@ -259,7 +248,7 @@ describe("위키 반영 큐", () => {
   });
 
   it("반영 연결이 없으면 돌지 않는다", async () => {
-    useAi.setState({ settings: { agents: {}, active: { agentId: "", model: "" } } });
+    useAi.setState({ settings: { version: 2, slots: DEFAULT_SLOTS } });
     useWiki.getState().enqueue("task-1", "배포 정리");
     await drained();
     expect(cmds()).not.toContain("run_agent");
