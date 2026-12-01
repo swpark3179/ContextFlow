@@ -28,6 +28,10 @@ export interface DayEntry {
   body: string;
   /** 마지막으로 건드린 시각 `HH:MM`. 날짜는 위의 `day` 가 들고 있다. */
   at: string;
+  /** 인라인 템플릿으로 남긴 줄이면 그 템플릿 id(`src/lib/inline.ts`). */
+  tplId?: string | null;
+  /** 인라인 템플릿의 칸 값 `{칸 이름: 값}`. */
+  vals?: Record<string, string> | null;
 }
 
 /** 화면에 들고 있는 하루. 도크가 그리는 것은 언제나 오늘 하루뿐이다. */

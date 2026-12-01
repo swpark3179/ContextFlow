@@ -21,6 +21,8 @@ import { problemsOf, rowsOf } from "../lib/iwms/check";
 import { SAME, duplicateOf, type Duplicate } from "../lib/iwms/duplicates";
 import { collectMaterial } from "../lib/iwms/material";
 import { targetsOf, type Target } from "../lib/iwms/marks";
+import { groupInline } from "../lib/inline";
+import { useInline } from "../store/inlineStore";
 import { fallbackNote, mergeDrafts, noteLines, type Draft } from "../lib/iwms/parse";
 import { NOTE_LINE_MAX, NOTE_MAX, noteLineLimit, type CodeTable } from "../lib/iwms/prompts";
 import { refine, refit, remainingOf } from "../lib/iwms/refine";
@@ -154,7 +156,7 @@ function PushView({ day }: { day: string }) {
       setBusyAt(startedAt);
       try {
         const [items, examples] = await Promise.all([
-          collectMaterial(picked, useStore.getState().tasks, s.categories, day, api.readTextFile),
+          collectMaterial(picked, useStore.getState().tasks, s.categories, day, api.readTextFile, useInline.getState().templates),
           iwmsApi.iwmsRecentPushes(EXAMPLES).catch(() => []),
         ]);
         if (!mine()) return;
@@ -205,8 +207,10 @@ function PushView({ day }: { day: string }) {
           api.dayEntries(vault, day),
           iwmsApi.iwmsMarks(vault, day),
           iwmsApi.iwmsPushes(day),
+          useInline.getState().load(),
         ]);
-        const t = targetsOf(entries, marks, pushes);
+        // 같은 날 같은 인라인 템플릿의 기록은 한 행으로 — 대가 구분 · 입력 이력은 대표 줄(가장 먼저 남긴 줄)에 붙는다.
+        const t = targetsOf(groupInline(entries, useInline.getState().templates), marks, pushes);
         const d = await useIwms.getState().day(day);
         if (!alive) return;
         // 이 앱으로 넣었거나, 손으로 이미 넣은 것과 같아 보이는 줄은 기본으로 뺀다 — 같은 일이 두 번 잡힌다.

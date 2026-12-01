@@ -67,3 +67,32 @@ describe("재료", () => {
     expect(out[2].title).toBe("t3");
   });
 });
+
+describe("인라인 템플릿 기록", () => {
+  it("같은 날 같은 템플릿 묶음은 건수 · 건당 분 · 템플릿의 고정 카테고리를 싣는다", async () => {
+    const { groupInline } = await import("../inline");
+    const tpl = {
+      id: "t",
+      name: "DNS 매핑",
+      pattern: "DNS 서버에 {도메인} 을 {IP} 에 맵핑",
+      category: "인프라/DNS",
+      iwmsKey: "A|w2",
+      minutes: 10,
+      archived: false,
+      sort: 1,
+    };
+    const e = (id: number, title: string) => ({ id, day: "2026-10-02", folder: null, title, body: "", at: "", tplId: "t", vals: null });
+    const [group] = groupInline([e(4, "c"), e(2, "a"), e(3, "b")], [tpl]);
+    const designated = [
+      { ciKey: "A", ciName: "공통", wbsid: "w1", path: "", task: "", priceType: "O", hint: "", mapFrom: ["인프라"], samples: [] },
+      { ciKey: "A", ciName: "공통", wbsid: "w2", path: "", task: "", priceType: "O", hint: "", mapFrom: [], samples: [] },
+    ];
+    const [m] = await collectMaterial([{ entry: group!, price: "O", pushed: [] }], [], designated, "2026-10-02", async () => "", [tpl]);
+    expect(m).toMatchObject({ entryId: 2, title: "DNS 매핑 3건", taskCategory: "인프라/DNS", inline: { count: 3, minutesEach: 10 } });
+    expect(m!.body).toBe("- a\n- b\n- c");
+    expect(m!.fixed?.wbsid).toBe("w2"); // 템플릿 고정이 카테고리 매핑(w1)보다 이긴다
+    // 고정 카테고리가 대가 구분과 다르면 카테고리 매핑으로 간다.
+    const [n] = await collectMaterial([{ entry: group!, price: "N", pushed: [] }], [], designated, "2026-10-02", async () => "", [tpl]);
+    expect(n!.fixed).toBeNull();
+  });
+});

@@ -1,6 +1,7 @@
 /** Typed wrappers over the Rust commands in src-tauri/src/lib.rs. */
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { DayEntry } from "./daylog";
+import type { InlineCount, InlineTemplate } from "./inline";
 import type { FileEntry } from "./tree";
 import type {
   AiSettings,
@@ -431,6 +432,28 @@ export const recommendTasks = (
   threshold: number,
   maxItems?: number,
 ) => invoke<RecommendResult>("recommend_tasks", { query, candidates, threshold, maxItems });
+
+// -- 인라인 템플릿 (today.db v3) -------------------------------------------
+
+export const inlineTemplates = (vault: string) => invoke<InlineTemplate[]>("inline_templates", { vault });
+export const saveInlineTemplate = (vault: string, template: InlineTemplate) =>
+  invoke<InlineTemplate>("save_inline_template", { vault, template });
+/** 기록이 있으면 거절한다(보관하라는 사유). */
+export const deleteInlineTemplate = (vault: string, id: string) => invoke<void>("delete_inline_template", { vault, id });
+/** 템플릿으로 한 줄 남긴다 — 오늘의 한일 자유 항목이 된다. */
+export const recordInline = (
+  vault: string,
+  day: string,
+  at: string,
+  tplId: string,
+  title: string,
+  vals: Record<string, string>,
+) => invoke<DayEntry>("record_inline", { vault, day, at, tplId, title, vals });
+export const inlineCounts = (vault: string) => invoke<InlineCount[]>("inline_counts", { vault });
+export const inlineRecords = (vault: string, tplId: string, limit?: number) =>
+  invoke<DayEntry[]>("inline_records", { vault, tplId, limit: limit ?? null });
+/** 템플릿별 기록 대장을 위키(`Wiki/ledgers/`)에 쓴다. 바뀐 파일 수. */
+export const syncInlineLedgers = (vault: string) => invoke<number>("sync_inline_ledgers", { vault });
 
 // -- AI 연결 (FabriX Chat API) ----------------------------------------------
 

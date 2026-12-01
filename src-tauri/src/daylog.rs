@@ -28,7 +28,7 @@ use crate::error::{AppError, Result};
 const DB_FILE: &str = "today.db";
 
 /// 스키마 버전. 컬럼을 늘릴 때는 이 값을 올리고 `migrate` 에 계단을 하나 더 붙인다.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// `folder` 에 붙은 부분 유니크 인덱스가 이 스키마의 핵심이다. "같은 날 같은 업무는 한
 /// 줄" 규칙을 DB 제약으로 지키면서, 팝업에서 손으로 넣는 자유 항목(`folder IS NULL`)은
@@ -85,6 +85,32 @@ CREATE INDEX IF NOT EXISTS iwms_pushes_day ON iwms_pushes(day);
 CREATE INDEX IF NOT EXISTS iwms_pushes_commit ON iwms_pushes(commit_id);
 ";
 
+/// v3 — 인라인 템플릿.
+///
+/// "DNS 서버에 {도메인} 을 {IP} 에 맵핑" 처럼 값만 바뀌는 짧은 일을 업무 · 문서 없이 한 줄로 기록하고 건수를
+/// 쌓는다. 템플릿은 Vault 별로(`vault_root`) 두고, **기록은 오늘의 한일 줄 그대로**다 — 자유 항목(`folder` 없음)에
+/// 템플릿 id 와 칸 값(`vals_json`)이 붙은 것. 그래서 도크 · 날짜 팝업 · i-WMS 표시 · 되돌리기를 그대로 탄다.
+/// 칸(placeholder)은 패턴 문자열에서 프런트가 읽는다(`src/lib/inline.ts`) — DB 는 패턴을 그대로 들고만 있다.
+const DDL_V3: &str = "
+CREATE TABLE IF NOT EXISTS inline_templates (
+  id         TEXT    PRIMARY KEY,
+  vault_root TEXT    NOT NULL,
+  name       TEXT    NOT NULL,
+  pattern    TEXT    NOT NULL,
+  category   TEXT,
+  iwms_key   TEXT,
+  minutes    INTEGER NOT NULL DEFAULT 10,
+  archived   INTEGER NOT NULL DEFAULT 0,
+  sort       INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT    NOT NULL,
+  updated_at TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS inline_templates_vault ON inline_templates(vault_root);
+ALTER TABLE entries ADD COLUMN tpl_id TEXT;
+ALTER TABLE entries ADD COLUMN vals_json TEXT;
+CREATE INDEX IF NOT EXISTS entries_tpl ON entries(vault_root, tpl_id) WHERE tpl_id IS NOT NULL;
+";
+
 /// 기록 한 줄. `folder` 가 `None` 이면 업무와 연결되지 않은 자유 항목이라 눌러 갈 곳이 없다.
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -95,6 +121,38 @@ pub struct DayEntry {
     pub title: String,
     pub body: String,
     pub at: String,
+    /// 인라인 템플릿으로 남긴 줄이면 그 템플릿 id.
+    pub tpl_id: Option<String>,
+    /// 인라인 템플릿의 칸 값 `{칸 이름: 값}`.
+    pub vals: Option<serde_json::Value>,
+}
+
+/// 인라인 템플릿 하나.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InlineTemplate {
+    /// 비어 있으면 저장할 때 만든다.
+    pub id: String,
+    pub name: String,
+    /// `DNS 서버에 {도메인} 을 {IP:ip} 에 맵핑`.
+    pub pattern: String,
+    /// ContextFlow 카테고리(`인프라/DNS`) — i-WMS 매핑 · 통계 묶음에 쓴다.
+    pub category: Option<String>,
+    /// 고정할 i-WMS 카테고리(`ciKey|wbsid`). 없으면 카테고리 매핑을 따른다.
+    pub iwms_key: Option<String>,
+    /// 건당 기본 분 — i-WMS 로 묶어 보낼 때 건수를 곱한다.
+    pub minutes: i64,
+    pub archived: bool,
+    pub sort: i64,
+}
+
+/// 템플릿 · 날짜별 건수.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct InlineCount {
+    pub tpl_id: String,
+    pub day: String,
+    pub count: i64,
 }
 
 /// 팝업 왼쪽의 날짜 목록용. 본문까지 끌고 오지 않는다.
@@ -176,6 +234,9 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
     if version < 2 {
         conn.execute_batch(DDL_V2)?;
     }
+    if version < 3 {
+        conn.execute_batch(DDL_V3)?;
+    }
     // pragma 는 바인딩을 받지 않는다. 값이 코드 안의 상수라 문자열 조립이 안전하다.
     conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     Ok(())
@@ -185,9 +246,10 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
 // 쿼리
 // ---------------------------------------------------------------------------
 
-const SELECT_COLS: &str = "id, day, folder, title, body, at";
+const SELECT_COLS: &str = "id, day, folder, title, body, at, tpl_id, vals_json";
 
 fn row_to_entry(row: &Row<'_>) -> rusqlite::Result<DayEntry> {
+    let vals: Option<String> = row.get(7)?;
     Ok(DayEntry {
         id: row.get(0)?,
         day: row.get(1)?,
@@ -195,6 +257,8 @@ fn row_to_entry(row: &Row<'_>) -> rusqlite::Result<DayEntry> {
         title: row.get(3)?,
         body: row.get(4)?,
         at: row.get(5)?,
+        tpl_id: row.get(6)?,
+        vals: vals.and_then(|v| serde_json::from_str(&v).ok()),
     })
 }
 
@@ -398,6 +462,239 @@ pub fn import_day_log(
 }
 
 // ---------------------------------------------------------------------------
+// 인라인 템플릿
+// ---------------------------------------------------------------------------
+
+const TPL_COLS: &str = "id, name, pattern, category, iwms_key, minutes, archived, sort";
+
+fn row_to_template(row: &Row<'_>) -> rusqlite::Result<InlineTemplate> {
+    Ok(InlineTemplate {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        pattern: row.get(2)?,
+        category: row.get(3)?,
+        iwms_key: row.get(4)?,
+        minutes: row.get(5)?,
+        archived: row.get::<_, i64>(6)? != 0,
+        sort: row.get(7)?,
+    })
+}
+
+fn list_templates(conn: &Connection, vault: &str) -> Result<Vec<InlineTemplate>> {
+    let sql = format!(
+        "SELECT {TPL_COLS} FROM inline_templates WHERE vault_root = ?1 ORDER BY archived, sort, created_at"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map((vault,), row_to_template)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn new_template_id() -> String {
+    let ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("tpl-{ns:x}")
+}
+
+fn clean_opt(v: Option<String>) -> Option<String> {
+    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// 저장(새로 만들기 · 고치기). 이름과 패턴은 비울 수 없다. 새 템플릿은 목록 맨 뒤에 붙는다.
+fn upsert_template(conn: &Connection, vault: &str, t: InlineTemplate) -> Result<InlineTemplate> {
+    let name = t.name.trim().to_string();
+    let pattern = t.pattern.trim().to_string();
+    if name.is_empty() || pattern.is_empty() {
+        return Err(AppError::new("invalid", "인라인 템플릿의 이름과 문장을 채워 주세요"));
+    }
+    let id = if t.id.trim().is_empty() { new_template_id() } else { t.id.trim().to_string() };
+    let now = crate::vault::now_stamp();
+    let minutes = t.minutes.clamp(0, 1440);
+    let sql = format!(
+        "INSERT INTO inline_templates (id, vault_root, name, pattern, category, iwms_key, minutes, archived, sort, created_at, updated_at)
+         VALUES (:id, :vault, :name, :pattern, :category, :iwms, :minutes, :archived,
+                 (SELECT IFNULL(MAX(sort), 0) + 1 FROM inline_templates WHERE vault_root = :vault), :now, :now)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name, pattern = excluded.pattern, category = excluded.category,
+           iwms_key = excluded.iwms_key, minutes = excluded.minutes, archived = excluded.archived,
+           updated_at = excluded.updated_at
+         RETURNING {TPL_COLS}"
+    );
+    Ok(conn.query_row(
+        &sql,
+        named_params! {
+            ":id": id,
+            ":vault": vault,
+            ":name": name,
+            ":pattern": pattern,
+            ":category": clean_opt(t.category),
+            ":iwms": clean_opt(t.iwms_key),
+            ":minutes": minutes,
+            ":archived": t.archived as i64,
+            ":now": now,
+        },
+        row_to_template,
+    )?)
+}
+
+/// 템플릿으로 한 줄 남긴다 — 자유 항목이라 같은 날 몇 번이든 따로 쌓인다(접히지 않는다).
+#[allow(clippy::too_many_arguments)]
+fn insert_inline(
+    conn: &Connection,
+    vault: &str,
+    day: &str,
+    at: &str,
+    tpl_id: &str,
+    title: &str,
+    vals: &serde_json::Value,
+) -> Result<DayEntry> {
+    let exists: Option<String> = conn
+        .query_row(
+            "SELECT id FROM inline_templates WHERE id = ?1 AND vault_root = ?2",
+            (tpl_id, vault),
+            |r| r.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Err(AppError::new("not_found", "없는 인라인 템플릿입니다"));
+    }
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(AppError::new("invalid", "기록할 내용이 비어 있습니다"));
+    }
+    let now = crate::vault::now_stamp();
+    let sql = format!(
+        "INSERT INTO entries (day, vault_root, folder, title, body, at, seq, created_at, updated_at, tpl_id, vals_json)
+         VALUES (:day, :vault, NULL, :title, '', :at,
+                 (SELECT IFNULL(MAX(seq), 0) + 1 FROM entries WHERE vault_root = :vault AND day = :day),
+                 :now, :now, :tpl, :vals)
+         RETURNING {SELECT_COLS}"
+    );
+    Ok(conn.query_row(
+        &sql,
+        named_params! {
+            ":day": day,
+            ":vault": vault,
+            ":title": title,
+            ":at": at,
+            ":now": now,
+            ":tpl": tpl_id,
+            ":vals": vals.to_string(),
+        },
+        row_to_entry,
+    )?)
+}
+
+fn count_inline(conn: &Connection, vault: &str) -> Result<Vec<InlineCount>> {
+    let mut stmt = conn.prepare(
+        "SELECT tpl_id, day, COUNT(*) FROM entries
+         WHERE vault_root = ?1 AND tpl_id IS NOT NULL
+         GROUP BY tpl_id, day ORDER BY day DESC",
+    )?;
+    let rows = stmt.query_map((vault,), |r| {
+        Ok(InlineCount { tpl_id: r.get(0)?, day: r.get(1)?, count: r.get(2)? })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Vault 의 인라인 템플릿(보관한 것은 뒤에).
+#[tauri::command]
+pub fn inline_templates(state: tauri::State<'_, DayLog>, vault: String) -> Result<Vec<InlineTemplate>> {
+    state.with(|conn| list_templates(conn, &vault))
+}
+
+#[tauri::command]
+pub fn save_inline_template(
+    state: tauri::State<'_, DayLog>,
+    vault: String,
+    template: InlineTemplate,
+) -> Result<InlineTemplate> {
+    state.with(|conn| upsert_template(conn, &vault, template))
+}
+
+/// 지운다 — 기록이 남아 있으면 지우지 않는다(건수 · 위키 대장이 그 템플릿을 가리킨다). 그때는 보관한다.
+#[tauri::command]
+pub fn delete_inline_template(state: tauri::State<'_, DayLog>, vault: String, id: String) -> Result<()> {
+    state.with(|conn| {
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM entries WHERE vault_root = ?1 AND tpl_id = ?2",
+            (&vault, &id),
+            |r| r.get(0),
+        )?;
+        if n > 0 {
+            return Err(AppError::new("in_use", format!("기록이 {n}건 있어 지울 수 없습니다 — 보관하면 목록에서 숨겨집니다")));
+        }
+        conn.execute("DELETE FROM inline_templates WHERE vault_root = ?1 AND id = ?2", (&vault, &id))?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn record_inline(
+    state: tauri::State<'_, DayLog>,
+    vault: String,
+    day: String,
+    at: String,
+    tpl_id: String,
+    title: String,
+    vals: serde_json::Value,
+) -> Result<DayEntry> {
+    state.with(|conn| insert_inline(conn, &vault, &day, &at, &tpl_id, &title, &vals))
+}
+
+/// 템플릿 · 날짜별 건수 — 통계 카드 · 도크 칩의 "오늘 ×N" · 누적이 이것으로 센다.
+#[tauri::command]
+pub fn inline_counts(state: tauri::State<'_, DayLog>, vault: String) -> Result<Vec<InlineCount>> {
+    state.with(|conn| count_inline(conn, &vault))
+}
+
+/// 한 템플릿의 기록(최신 먼저). `limit` 이 없으면 전부.
+#[tauri::command]
+pub fn inline_records(
+    state: tauri::State<'_, DayLog>,
+    vault: String,
+    tpl_id: String,
+    limit: Option<i64>,
+) -> Result<Vec<DayEntry>> {
+    state.with(|conn| {
+        let sql = format!(
+            "SELECT {SELECT_COLS} FROM entries WHERE vault_root = ?1 AND tpl_id = ?2
+             ORDER BY day DESC, seq DESC LIMIT ?3"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map((&vault, &tpl_id, limit.unwrap_or(-1)), row_to_entry)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    })
+}
+
+/// 인라인 템플릿의 기록을 위키 대장(`Wiki/ledgers/<이름> 기록.md`)으로 옮겨 쓴다 — 위키 검색으로
+/// "test1.com 언제 맵핑했지?" 가 바로 찾아지게. 보관한 템플릿도 기록이 있으면 대장은 남긴다.
+/// `vault` 는 오늘의 한일 키이자 Vault 경로다. 바뀐 대장 수를 돌려준다.
+#[tauri::command]
+pub fn sync_inline_ledgers(state: tauri::State<'_, DayLog>, vault: String) -> Result<usize> {
+    let pages = state.with(|conn| {
+        let templates = list_templates(conn, &vault)?;
+        let mut out = Vec::new();
+        for t in templates {
+            let mut stmt = conn.prepare(
+                "SELECT day, at, title FROM entries WHERE vault_root = ?1 AND tpl_id = ?2 ORDER BY day DESC, seq DESC",
+            )?;
+            let rows = stmt
+                .query_map((&vault, &t.id), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if t.archived && rows.is_empty() {
+                continue;
+            }
+            out.push(crate::wiki::LedgerPage { name: t.name, pattern: t.pattern, category: t.category, rows });
+        }
+        Ok(out)
+    })?;
+    crate::wiki::write_ledgers(std::path::Path::new(&vault), &pages)
+}
+
+// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -482,11 +779,17 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(DDL_V1).unwrap();
         conn.execute_batch("PRAGMA user_version = 1").unwrap();
-        note(&conn, Some("/vault/Tasks/a"), "v1 시절의 기록", "09:00");
+        // v1 표에는 인라인 열이 없다 — 지금의 `insert_entry` 가 아니라 그 시절 모양 그대로 넣는다.
+        conn.execute(
+            "INSERT INTO entries (day, vault_root, folder, title, body, at, seq, created_at, updated_at)
+             VALUES (?1, ?2, '/vault/Tasks/a', 'v1 시절의 기록', '', '09:00', 1, 'x', 'x')",
+            (DAY, V),
+        )
+        .unwrap();
 
         migrate(&conn).unwrap();
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(titles(&conn, DAY), ["v1 시절의 기록"]);
         for table in ["iwms_marks", "iwms_pushes"] {
             let n: i64 = conn
@@ -655,5 +958,81 @@ mod tests {
             note(&conn, Some(folder), title, "09:00");
         }
         assert_eq!(titles(&conn, DAY), ["c", "b", "a"]);
+    }
+
+    // -- 인라인 템플릿 -------------------------------------------------------
+
+    fn tpl(conn: &Connection, name: &str) -> InlineTemplate {
+        upsert_template(
+            conn,
+            V,
+            InlineTemplate { name: name.into(), pattern: "DNS 서버에 {도메인} 을 {IP} 에 맵핑".into(), minutes: 10, ..Default::default() },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn inline_templates_are_created_listed_and_updated() {
+        let conn = db();
+        let a = tpl(&conn, "DNS 매핑");
+        let b = tpl(&conn, "방화벽 오픈");
+        assert!(a.id.starts_with("tpl-") && a.id != b.id);
+        assert_eq!((a.sort, b.sort), (1, 2));
+        let a2 = upsert_template(&conn, V, InlineTemplate { name: " DNS 등록 ".into(), archived: true, ..a.clone() }).unwrap();
+        assert_eq!(a2.name, "DNS 등록");
+        assert_eq!(a2.sort, 1, "고쳐도 자리는 그대로");
+        let names: Vec<_> = list_templates(&conn, V).unwrap().into_iter().map(|t| t.name).collect();
+        assert_eq!(names, ["방화벽 오픈", "DNS 등록"], "보관한 것은 뒤로");
+        assert!(upsert_template(&conn, V, InlineTemplate { name: "".into(), pattern: "x".into(), ..Default::default() }).is_err());
+        assert!(list_templates(&conn, "/other").unwrap().is_empty());
+    }
+
+    #[test]
+    fn inline_records_never_fold_and_are_counted_per_day() {
+        let conn = db();
+        let t = tpl(&conn, "DNS 매핑");
+        let vals = serde_json::json!({"도메인": "test1.com", "IP": "1.2.3.4"});
+        let e = insert_inline(&conn, V, DAY, "09:00", &t.id, "DNS 서버에 test1.com 을 1.2.3.4 에 맵핑", &vals).unwrap();
+        assert_eq!(e.tpl_id.as_deref(), Some(t.id.as_str()));
+        assert_eq!(e.vals, Some(vals.clone()));
+        assert!(e.folder.is_none());
+        insert_inline(&conn, V, DAY, "09:10", &t.id, "DNS 서버에 test2.com 을 1.2.3.5 에 맵핑", &vals).unwrap();
+        insert_inline(&conn, V, "2026-09-12", "10:00", &t.id, "DNS 서버에 test3.com 을 1.2.3.6 에 맵핑", &vals).unwrap();
+        // 같은 날 업무 줄 · 자유 줄과 섞여 최신 먼저.
+        note(&conn, Some("/t/a"), "업무", "09:20");
+        assert_eq!(titles(&conn, DAY)[0], "업무");
+        let counts = count_inline(&conn, V).unwrap();
+        assert_eq!(
+            counts,
+            vec![
+                InlineCount { tpl_id: t.id.clone(), day: "2026-09-12".into(), count: 1 },
+                InlineCount { tpl_id: t.id.clone(), day: DAY.into(), count: 2 },
+            ]
+        );
+        // 없는 템플릿 · 빈 내용은 받지 않는다.
+        assert!(insert_inline(&conn, V, DAY, "09:00", "tpl-none", "x", &vals).is_err());
+        assert!(insert_inline(&conn, V, DAY, "09:00", &t.id, "  ", &vals).is_err());
+    }
+
+    /// v2 시절의 DB 가 그대로 v3 로 올라간다 — 기록은 남고 인라인 열 · 표만 생긴다.
+    #[test]
+    fn a_v2_log_gains_inline_columns_in_place() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(DDL_V1).unwrap();
+        conn.execute_batch(DDL_V2).unwrap();
+        conn.execute_batch("PRAGMA user_version = 2").unwrap();
+        conn.execute(
+            "INSERT INTO entries (day, vault_root, folder, title, body, at, seq, created_at, updated_at)
+             VALUES ('2026-09-11', '/vault', NULL, '예전 줄', '', '09:00', 1, 'x', 'x')",
+            [],
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        assert_eq!(titles(&conn, DAY), ["예전 줄"]);
+        let t = tpl(&conn, "DNS 매핑");
+        insert_inline(&conn, V, DAY, "10:00", &t.id, "새 줄", &serde_json::json!({})).unwrap();
+        assert_eq!(titles(&conn, DAY), ["새 줄", "예전 줄"]);
     }
 }

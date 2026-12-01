@@ -2,8 +2,9 @@ import type { TaskMeta } from "../api";
 import { composeDiscardBody } from "../daylog";
 import { splitFrontmatter } from "../markdown";
 import { mappedCategory } from "./categories";
+import type { InlineTemplate, GroupedEntry } from "../inline";
 import type { Target } from "./marks";
-import type { Designated, Price } from "./types";
+import { categoryKey, type Designated, type Price } from "./types";
 
 /**
  * 정제의 재료 — 오늘의 한일 한 줄이 AI 에게 넘어가는 모양.
@@ -26,6 +27,8 @@ export interface Material {
   runLog: string[];
   /** 설정의 매핑으로 정해진 카테고리. 있으면 AI 는 이것을 고른다. */
   fixed: Designated | null;
+  /** 인라인 템플릿 기록이면 건수와 건당 분 — 분을 정하는 기준이 된다(`buildIwmsPrompt`). */
+  inline?: { name: string; count: number; minutesEach: number };
 }
 
 /** 개요 상한. 길면 카테고리를 고르는 신호가 묻힌다. */
@@ -76,9 +79,31 @@ export async function collectMaterial(
   designated: Designated[],
   day: string,
   read: (path: string) => Promise<string>,
+  inline: InlineTemplate[] = [],
 ): Promise<Material[]> {
   return Promise.all(
     targets.map(async ({ entry, price }) => {
+      // 인라인 템플릿 기록(같은 날 여러 건이면 이미 한 줄로 묶였다 — `groupInline`). 업무 폴더가 없으니
+      // 템플릿이 카테고리 · 고정 i-WMS 카테고리 · 건당 분을 준다.
+      const tpl = entry.tplId ? inline.find((t) => t.id === entry.tplId) : undefined;
+      if (tpl) {
+        const count = (entry as GroupedEntry).members?.length ?? 1;
+        const pinned = tpl.iwmsKey
+          ? (designated.find((d) => categoryKey(d) === tpl.iwmsKey && d.priceType === price) ?? null)
+          : null;
+        return {
+          entryId: entry.id,
+          title: entry.title,
+          body: entry.body.trim(),
+          price,
+          taskCategory: tpl.category,
+          tags: [],
+          overview: "",
+          runLog: [],
+          fixed: pinned ?? mappedCategory(tpl.category, designated, price),
+          inline: { name: tpl.name, count, minutesEach: tpl.minutes },
+        };
+      }
       const task = entry.folder ? tasks.find((t) => samePath(t.folder, entry.folder!)) : undefined;
       let overview = "";
       let runLog: string[] = [];

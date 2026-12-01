@@ -36,6 +36,7 @@ import { useAi } from "./store/aiStore";
 import { useIwms } from "./store/iwmsStore";
 import { useAssist } from "./store/assistStore";
 import { useWiki } from "./store/wikiStore";
+import { useInline } from "./store/inlineStore";
 import { startIndexSync } from "./store/indexSync";
 
 /**
@@ -82,7 +83,10 @@ export default function App() {
     void useStore
       .getState()
       .boot()
-      .then(() => useWiki.getState().refresh());
+      .then(() => {
+        void useWiki.getState().refresh();
+        void useInline.getState().load();
+      });
     // AI 연결 탐지는 Vault 부팅과 독립이다 — 캐시 우선이라 네트워크를 타지 않고,
     // 실패해도 앱은 로컬 유사도로 정상 동작한다.
     void useAi.getState().refreshAll();
