@@ -18,7 +18,7 @@ import {
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
 } from "react";
-import { AI, TEXT, type AiSignalKind } from "./design";
+import { AI, DANGER, TEXT, type AiSignalKind } from "./design";
 
 type BoxProps = HTMLAttributes<HTMLDivElement> & {
   style?: CSSProperties;
@@ -924,5 +924,68 @@ export function Popover({
         {children}
       </div>
     </>
+  );
+}
+
+/**
+ * 알림 띠 — 오류 · 경고 · 안내를 한 모양으로. 예전에는 대화상자마다 따로 그렸다(`IwmsPushModal` · `DayLogModal` …).
+ * 오류는 `role="alert"` 로 화면 읽기 프로그램이 바로 읽는다. 글자색만으로는 묻히므로 옅은 바탕 · 테두리를 함께 쓴다.
+ */
+export function Notice({
+  tone = "info",
+  children,
+  style,
+  onClose,
+}: {
+  tone?: "error" | "warn" | "info";
+  children: ReactNode;
+  style?: CSSProperties;
+  onClose?: () => void;
+}) {
+  const c =
+    tone === "error"
+      ? { fg: DANGER.fg, bg: DANGER.bg, bd: DANGER.bd }
+      : tone === "warn"
+        ? { fg: TEXT.warn, bg: "#fbf3e6", bd: "#eeddc0" }
+        : { fg: TEXT.body, bg: "#f7f5f1", bd: "#ece8e0" };
+  return (
+    <div
+      role={tone === "error" ? "alert" : "status"}
+      className="cf-enter"
+      style={{
+        display: "flex",
+        gap: 8,
+        alignItems: "flex-start",
+        padding: "7px 10px",
+        borderRadius: 6,
+        background: c.bg,
+        border: `1px solid ${c.bd}`,
+        color: c.fg,
+        fontSize: 12,
+        lineHeight: 1.6,
+        whiteSpace: "pre-wrap",
+        wordBreak: "break-word",
+        ...style,
+      }}
+    >
+      <span style={{ flex: 1, minWidth: 0 }}>{children}</span>
+      {onClose && (
+        <span
+          role="button"
+          tabIndex={0}
+          aria-label="닫기"
+          onClick={onClose}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              onClose();
+            }
+          }}
+          style={{ cursor: "pointer", padding: "0 3px", opacity: 0.7 }}
+        >
+          ✕
+        </span>
+      )}
+    </div>
   );
 }

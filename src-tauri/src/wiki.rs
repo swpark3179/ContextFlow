@@ -819,7 +819,8 @@ pub fn read_pages(root: &Path, paths: &[String]) -> Result<Vec<WikiPage>> {
 // 검색
 // ---------------------------------------------------------------------------
 
-/// 로컬 검색(`wiki_search.rs`) — 문법 없이(자연어 질문 · 반영 중 관련 페이지 찾기).
+/// 로컬 검색(`wiki_search.rs`) — 문법 없이. 화면 · AI 는 `wiki_search` 커맨드로 부르고, 이것은 테스트가 쓴다.
+#[cfg(test)]
 pub fn search(root: &Path, query: &str, limit: usize) -> Vec<WikiHit> {
     crate::wiki_search::search(root, query, limit, false)
 }

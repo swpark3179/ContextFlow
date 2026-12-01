@@ -638,6 +638,11 @@ interface State {
   dayLogOpen: string | null;
 
   files: FileEntry[];
+  /**
+   * `files` 가 어느 업무 폴더의 목록인가. 열린 업무와 다르면 아직 읽는 중이다 — 탐색기가 "아직 파일이 없습니다" 를
+   * 성급히 띄우지 않고 읽는 중으로 보인다.
+   */
+  filesFor: string | null;
   ui: TaskUi;
   uiCache: Record<string, TaskUi>;
   snapAt: string;
@@ -1365,6 +1370,7 @@ export const useStore = create<State & Actions>((set, get) => ({
   dayLogOpen: null,
 
   files: [],
+  filesFor: null,
   ui: emptyUi(),
   uiCache: {},
   snapAt: hhmm(),
@@ -2120,10 +2126,13 @@ export const useStore = create<State & Actions>((set, get) => ({
 
   refreshFiles: async (opts) => {
     const folder = get().activeFolder;
-    if (!folder) return set({ files: [] });
+    if (!folder) return set({ files: [], filesFor: null });
     try {
-      set({ files: await api.listTaskFiles(folder) });
+      const files = await api.listTaskFiles(folder);
+      // 읽는 사이 다른 업무로 옮겼으면 버린다 — 앞 업무의 목록이 지금 업무의 것처럼 보이면 안 된다.
+      if (get().activeFolder === folder) set({ files, filesFor: folder });
     } catch (e) {
+      if (get().activeFolder === folder) set({ filesFor: folder });
       if (opts?.quiet) warnReload("파일 목록", e);
       else get().fail(e, "파일 목록을 읽지 못했습니다");
     }

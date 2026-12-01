@@ -1,3 +1,4 @@
+import { usePalette } from "./CommandPalette";
 import { useEffect, useRef, useState } from "react";
 import { Box, EASE_OUT, useExitSnapshot } from "../lib/ui";
 import { emptyNewTask, isArchived, openCategoryHub, useStore } from "../store/useStore";
@@ -51,6 +52,12 @@ export function menuItems(s: Store): Record<string, MenuItem[]> {
         label: "새 폴더",
         off: noTask,
         run: () => s.set({ mk: { kind: "folder", parent: "", name: "" } }),
+      },
+      {
+        label: "찾기 · 이동…",
+        hint: "Ctrl+K",
+        // 명령 팔레트 — 업무 · 위키 · 인라인 기록 · 동작을 한 칸에서.
+        run: () => usePalette.getState().setOpen(true),
       },
       { label: "저장", hint: "Ctrl+S", off: noTask, run: () => void s.saveAll() },
       {

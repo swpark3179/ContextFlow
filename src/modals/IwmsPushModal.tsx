@@ -13,6 +13,7 @@ import {
   TextArea,
   fmtSec,
   useTween,
+  Notice as UiNotice,
 } from "../lib/ui";
 import { AI, BLUE, TEXT } from "../lib/design";
 import * as api from "../lib/api";
@@ -518,6 +519,30 @@ function PushView({ day }: { day: string }) {
                   이 날짜에는 대가 구분을 고른 줄이 없습니다. 오늘의 한일에서 줄마다 [포함] · [미포함] 을 고르세요.
                 </Notice>
               )}
+              {targets.length > 0 && (
+                <div
+                  aria-hidden
+                  style={{
+                    display: "flex",
+                    gap: 10,
+                    padding: "6px 14px",
+                    borderBottom: "1px solid #ece8e0",
+                    background: "#faf9f6",
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    letterSpacing: ".3px",
+                    color: TEXT.hint,
+                    position: "sticky",
+                    top: 0,
+                    zIndex: 1,
+                  }}
+                >
+                  <span style={{ flex: "0 0 230px" }}>업무</span>
+                  <span style={{ flex: "0 0 260px" }}>i-WMS 카테고리</span>
+                  <span style={{ flex: "0 0 74px" }}>분</span>
+                  <span style={{ flex: "1 1 auto" }}>상세 내용</span>
+                </div>
+              )}
               {targets.map((t) => {
                 const d = draftOf(t.entry.id);
                 const on = included.has(t.entry.id);
@@ -1020,28 +1045,15 @@ function ResultPane({ r, undone }: { r: CommitOut; undone: UndoOut | null }) {
   );
 }
 
+/** 알림 — 공용 `Notice`(lib/ui) 에 이 대화상자의 여백을 붙인다. `muted` 는 바탕 없는 안내 한 줄. */
 function Notice({ tone, children }: { tone: "error" | "warn" | "muted"; children: ReactNode }) {
-  const c =
-    tone === "error"
-      ? { bg: "#fdf3f2", bd: "#f2d6d2", fg: "#9b4b42" }
-      : tone === "warn"
-        ? { bg: "#fdf8ee", bd: "#f1e2c2", fg: "#8a6420" }
-        : { bg: "transparent", bd: "transparent", fg: TEXT.sub };
+  if (tone === "muted") {
+    return <div style={{ margin: "9px 14px 0 14px", fontSize: 12, color: TEXT.sub, lineHeight: 1.6 }}>{children}</div>;
+  }
   return (
-    <div
-      style={{
-        margin: "9px 14px 0 14px",
-        padding: "7px 9px",
-        borderRadius: 5,
-        background: c.bg,
-        border: `1px solid ${c.bd}`,
-        fontSize: 12,
-        color: c.fg,
-        lineHeight: 1.6,
-      }}
-    >
+    <UiNotice tone={tone} style={{ margin: "9px 14px 0 14px" }}>
       {children}
-    </div>
+    </UiNotice>
   );
 }
 

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Box, EASE_OUT, reducedMotion, useExitSnapshot } from "../lib/ui";
 import { TEXT } from "../lib/design";
 
@@ -11,7 +11,7 @@ export interface ModalHandoff {
 /**
  * Shared overlay + panel chrome for every dialog in the design.
  *
- * 열릴 때는 바탕이 먼저 어두워지고 판이 아래에서 올라온다(`cfPanelIn`, 220ms). 닫힐 때는 그 반대를
+ * 열릴 때는 바탕이 먼저 어두워지고 판이 아래에서 올라온다(`cfPanelIn`, `--m-base`). 닫힐 때는 그 반대를
  * 짧게 돈다(`useExitSnapshot`) — 대화상자는 스토어 값이 비는 순간 사라지므로 잔상이 대신 나간다.
  * 다른 대화상자로 이어지는 닫힘이면 `exit={false}` 로 잔상을 남기지 않는다.
  *
@@ -28,6 +28,7 @@ export function Modal({
   exit = true,
   handoff = null,
   panelRef,
+  label,
 }: {
   width: number;
   zIndex?: number;
@@ -38,6 +39,8 @@ export function Modal({
   handoff?: ModalHandoff | null;
   /** 판 요소 — 대화상자 안에서 난 키인지 가려야 하는 쪽(`useEscGuard`)이 받는다. */
   panelRef?: RefObject<HTMLDivElement | null>;
+  /** 화면 읽기 프로그램이 읽을 대화상자 이름. */
+  label?: string;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const own = useRef<HTMLDivElement | null>(null);
@@ -57,6 +60,37 @@ export function Modal({
     return () => cancelAnimationFrame(raf);
   }, [from]);
   const size: CSSProperties = from && !grown ? { width: from.width, height: from.height } : {};
+  // 열릴 때 판 안으로 초점을 옮기고(이미 안에 있으면 그대로), 닫히면 연 자리로 돌려준다.
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    const el = panel.current;
+    if (el && !el.contains(document.activeElement)) {
+      const first = el.querySelector<HTMLElement>("[autofocus], input, textarea, select, [tabindex='0'], button");
+      (first ?? el).focus({ preventScroll: true });
+    }
+    return () => {
+      if (before && document.contains(before)) before.focus({ preventScroll: true });
+    };
+  }, []);
+  /** Tab 이 판 밖으로 나가지 않게 한 바퀴 돌린다. */
+  const trap = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "Tab") return;
+    const el = panel.current;
+    if (!el) return;
+    const items = [...el.querySelectorAll<HTMLElement>("input, textarea, select, button, [tabindex]:not([tabindex='-1'])")].filter(
+      (x) => !x.hasAttribute("disabled") && x.offsetParent !== null,
+    );
+    if (!items.length) return;
+    const first = items[0]!;
+    const last = items[items.length - 1]!;
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
   return (
     <div
       ref={ref}
@@ -77,8 +111,14 @@ export function Modal({
     >
       <div
         ref={panel}
+        role="dialog"
+        aria-modal="true"
+        aria-label={label}
+        tabIndex={-1}
+        onKeyDown={trap}
         className={from ? "cf-mv" : undefined}
         style={{
+          outline: "none",
           width,
           maxWidth: "92vw",
           background: "#fff",
@@ -88,7 +128,7 @@ export function Modal({
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
-          animation: from ? "none" : "cfPanelIn 220ms cubic-bezier(.2,.8,.2,1)",
+          animation: from ? "none" : "cfPanelIn var(--m-base) cubic-bezier(.2,.8,.2,1)",
           ...panelStyle,
           ...(from && { transition: `width 280ms ${EASE_OUT}, height 280ms ${EASE_OUT}` }),
           ...size,
@@ -139,6 +179,16 @@ export function ModalFooter({ children }: { children: ReactNode }) {
   );
 }
 
+/** Enter · Space 로 누르기 — 단추 역할을 하는 `Box` 가 키보드로도 눌리게. */
+export function pressKeys(fn: () => void) {
+  return (e: KeyboardEvent<HTMLElement>) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      fn();
+    }
+  };
+}
+
 /** 보조 단추. `disabled` 면 눌리지 않고 호버도 없다 — 글자만 흐리게 두면 눌러도 되는 줄 안다. */
 export function GhostButton({
   onClick,
@@ -154,9 +204,12 @@ export function GhostButton({
   return (
     <Box
       role="button"
+      tabIndex={disabled ? -1 : 0}
+      className="cf-focus"
       aria-disabled={disabled || undefined}
       title={title}
       onClick={() => !disabled && onClick()}
+      onKeyDown={pressKeys(() => !disabled && onClick())}
       style={{
         height: 28,
         padding: "0 13px",
@@ -201,8 +254,12 @@ export function PrimaryButton({
   const off = disabled && !busy;
   return (
     <Box
-      role={busy ? "status" : undefined}
+      role={busy ? "status" : "button"}
+      tabIndex={off ? -1 : 0}
+      className="cf-focus"
+      aria-disabled={off || undefined}
       onClick={() => !disabled && !busy && onClick()}
+      onKeyDown={pressKeys(() => !disabled && !busy && onClick())}
       style={{
         height: 28,
         minWidth,
@@ -239,7 +296,12 @@ export function OptionCard({
 }) {
   return (
     <Box
+      role="radio"
+      aria-checked={on}
+      tabIndex={0}
+      className="cf-focus"
       onClick={onClick}
+      onKeyDown={pressKeys(onClick)}
       style={{
         display: "flex",
         alignItems: "flex-start",

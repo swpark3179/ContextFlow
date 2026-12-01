@@ -21,6 +21,9 @@ interface InlineState {
   error: string | null;
   /** 방금 기록한 템플릿 id 와 횟수 — 칩의 숫자가 한 번 튄다. */
   pulse: { id: string; n: number } | null;
+  /** 명령 팔레트가 부른 빠른 기록 — 도크가 열려 그 템플릿의 칸 입력을 띄운다. 받은 쪽이 지운다. */
+  quick: { id: string; n: number } | null;
+  requestRecord: (id: string) => void;
   /** 템플릿 화면의 탭 — 도크의 "만들기" 가 인라인 탭으로 바로 보낸다. */
   tab: "task" | "inline";
   setTab: (tab: "task" | "inline") => void;
@@ -70,6 +73,8 @@ export const useInline = create<InlineState>((set, get) => ({
   pulse: null,
   tab: "task",
   setTab: (tab) => set({ tab }),
+  quick: null,
+  requestRecord: (id) => set((s) => ({ quick: { id, n: (s.quick?.n ?? 0) + 1 } })),
 
   load: async (force = false) => {
     const vault = useStore.getState().settings.vault;
