@@ -21,8 +21,8 @@ import { problemsOf, rowsOf } from "../lib/iwms/check";
 import { SAME, duplicateOf, type Duplicate } from "../lib/iwms/duplicates";
 import { collectMaterial } from "../lib/iwms/material";
 import { targetsOf, type Target } from "../lib/iwms/marks";
-import { mergeDrafts, type Draft } from "../lib/iwms/parse";
-import { NOTE_MAX, type CodeTable } from "../lib/iwms/prompts";
+import { fallbackNote, mergeDrafts, noteLines, type Draft } from "../lib/iwms/parse";
+import { NOTE_LINE_MAX, NOTE_MAX, noteLineLimit, type CodeTable } from "../lib/iwms/prompts";
 import { refine, refit, remainingOf } from "../lib/iwms/refine";
 import {
   PRICE_LABEL,
@@ -270,7 +270,7 @@ function PushView({ day }: { day: string }) {
         price: t.price,
         category: null,
         minutes: 0,
-        note: t.entry.body.trim() || t.entry.title,
+        note: fallbackNote(t.entry, settings?.noteStyle),
         confidence: null,
         alternatives: [],
         fixed: false,
@@ -533,6 +533,8 @@ function PushView({ day }: { day: string }) {
                     flash={flash[t.entry.id] ?? 0}
                     options={table?.groups.find((g) => g.price === t.price)?.list ?? []}
                     disabled={busy}
+                    lineLimit={noteLineLimit(settings?.noteStyle)}
+                    step={settings?.minuteStep ?? 10}
                     onCategory={(c) => update(d.entryId, { category: c, edited: { category: true } })}
                     onMinutes={(m) => update(d.entryId, { minutes: m, edited: { minutes: true } })}
                     onNote={(n) => update(d.entryId, { note: n, edited: { note: true } })}
@@ -1215,6 +1217,8 @@ function DraftRow({
   flash,
   options,
   disabled,
+  lineLimit,
+  step,
   onCategory,
   onMinutes,
   onNote,
@@ -1229,6 +1233,10 @@ function DraftRow({
   flash: number;
   options: IwmsCategory[];
   disabled: boolean;
+  /** 설정의 상세내용 길이(줄 수) — 넘으면 카운터가 경고색이 된다(막지는 않는다). */
+  lineLimit: number;
+  /** 분 단위(설정). */
+  step: number;
   onCategory: (c: IwmsCategory | null) => void;
   onMinutes: (m: number) => void;
   onNote: (n: string) => void;
@@ -1238,6 +1246,9 @@ function DraftRow({
   const alt = new Set(d.alternatives.map(categoryKey));
   const sorted = [...options.filter((c) => alt.has(categoryKey(c))), ...options.filter((c) => !alt.has(categoryKey(c)))];
   const over = d.note.length > NOTE_MAX;
+  const lines = noteLines(d.note);
+  const longLine = lines.some((l) => l.length > NOTE_LINE_MAX);
+  const tooLong = lines.length > lineLimit || longLine;
   /** AI 가 정제한 줄인가 — 매핑으로 고정된 줄 · 빈 초안은 아니다. */
   const byAi = d.confidence !== null && !d.fixed;
   const aiCat = byAi && !!d.category && !d.edited.category;
@@ -1339,7 +1350,7 @@ function DraftRow({
           type="number"
           min={0}
           max={1440}
-          step={10}
+          step={step}
           value={minutes}
           disabled={disabled}
           onChange={(e) => onMinutes(Math.max(0, Math.min(1440, Math.round(Number(e.target.value) || 0))))}
@@ -1359,7 +1370,7 @@ function DraftRow({
             ...cellInput,
             ...(aiNote && aiField),
             width: "100%",
-            minHeight: 58,
+            minHeight: lineLimit === 1 ? 32 : 52,
             padding: "5px 7px",
             lineHeight: 1.6,
             resize: "vertical",
@@ -1367,8 +1378,21 @@ function DraftRow({
           }}
           focusStyle={inputFocus}
         />
-        <span style={{ fontSize: 11, color: over ? "#9b4b42" : TEXT.sub, alignSelf: "flex-end" }}>
-          {d.note.length}/{NOTE_MAX}
+        <span
+          title={
+            tooLong
+              ? `상세 내용은 ${lineLimit === 1 ? "한 줄" : `최대 ${lineLimit}줄`} · 줄마다 ${NOTE_LINE_MAX}자 이하로 씁니다(설정 → i-WMS)`
+              : undefined
+          }
+          style={{
+            fontSize: 11,
+            color: over ? "#9b4b42" : tooLong ? TEXT.warn : TEXT.sub,
+            alignSelf: "flex-end",
+            fontFamily: "'Roboto Mono',monospace",
+            transition: "color var(--m-quick) linear",
+          }}
+        >
+          {lines.length}/{lineLimit}줄 · {d.note.length}자{longLine ? " · 긴 줄" : ""}
         </span>
       </div>
     </div>

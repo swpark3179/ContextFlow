@@ -6,7 +6,7 @@ import { patchDesignated } from "../../lib/iwms/categories";
 import type { Material } from "../../lib/iwms/material";
 import type { Draft } from "../../lib/iwms/parse";
 import { refine } from "../../lib/iwms/refine";
-import { PRICE_LABEL, categoryKey, type Designated, type Price } from "../../lib/iwms/types";
+import { PRICE_LABEL, categoryKey, type Designated, type NoteStyle, type Price } from "../../lib/iwms/types";
 import { injectionFor } from "../../lib/promptPacks";
 import { routeInfo, routeRun, useAi } from "../../store/aiStore";
 import { useIwms } from "../../store/iwmsStore";
@@ -14,6 +14,10 @@ import { useStore } from "../../store/useStore";
 import { Btn, Chip, Toggle, cardStyle, headStyle, hintStyle, inputFocus, inputMono, rowStyle } from "./shared";
 
 const STEPS = [5, 10, 15, 30];
+const NOTE_STYLES: [NoteStyle, string][] = [
+  ["two", "최대 2줄"],
+  ["one", "1줄 요약"],
+];
 
 const textArea = {
   ...inputMono,
@@ -86,6 +90,25 @@ export default function IwmsTemplatesCard() {
           </div>
         </div>
         <Toggle on={settings.fillToStandard} onClick={() => void save({ fillToStandard: !settings.fillToStandard })} />
+      </div>
+      <div style={rowStyle}>
+        <div style={{ flex: 1 }}>
+          <div style={{ fontSize: 12.5, fontWeight: 500 }}>상세 내용 길이</div>
+          <div style={{ ...hintStyle, marginTop: 2 }}>
+            AI 가 쓰는 업무 상세 내용의 줄 수입니다. 최대 2줄은 요약 한 줄 + 핵심 세부 한 줄, 1줄은 요약 한 줄만
+            씁니다. 길게 온 답은 이 줄 수로 잘라 검토 화면에 표시합니다.
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 4 }}>
+          {NOTE_STYLES.map(([v, text]) => (
+            <Chip
+              key={v}
+              on={(settings.noteStyle ?? "two") === v}
+              label={text}
+              onClick={() => void save({ noteStyle: v })}
+            />
+          ))}
+        </div>
       </div>
       <div style={rowStyle}>
         <div style={{ flex: 1, fontSize: 12.5, fontWeight: 500 }}>분 단위</div>

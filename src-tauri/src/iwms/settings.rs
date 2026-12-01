@@ -11,10 +11,23 @@ use crate::error::Result;
 pub const DEFAULT_BASE: &str = "http://i-wms.sds.samsung.net";
 
 /// 정제의 공통 작성 규칙 기본값. 사용자가 설정의 템플릿 카드에서 고친다.
-pub const DEFAULT_STYLE: &str = "- 1~3줄로 쓰고 명사형으로 끝낸다(예: …수행, …확인, …조치, …배포).
+///
+/// 항목마다 최대 2줄(또는 1줄 요약)이다 — 예전 기본값(1~3줄, `OLD_DEFAULT_STYLE`)은 i-WMS 화면에서 너무
+/// 길었다(2026-12 사용자 피드백). 줄 수의 상한 자체는 `note_style` 이 정하고 프롬프트의 출력 규칙이 강제한다.
+pub const DEFAULT_STYLE: &str = "- 1~2줄로 짧게 쓰고 명사형으로 끝낸다(예: …수행, …확인, …조치, …배포).
+- 무엇을, 어느 시스템 · 화면 · 서버에 했는지를 담고 결과는 핵심만 쓴다.
+- 개인정보 · 계정 · 비밀번호 · 내부 IP 는 쓰지 않는다.
+- 업무 기록의 말투(…했다, …함)를 그대로 옮기지 말고 보고 문체로 고친다.";
+
+/// v1.7.0 까지의 기본 작성 규칙. 저장된 규칙이 이것과 같으면(사용자가 고친 적 없음) 새 기본값으로 바꾼다 —
+/// `save()` 가 규칙 전체를 파일에 쓰므로, 기본값만 고쳐서는 기존 사용자에게 닿지 않는다.
+const OLD_DEFAULT_STYLE: &str = "- 1~3줄로 쓰고 명사형으로 끝낸다(예: …수행, …확인, …조치, …배포).
 - 무엇을 했는지, 어느 시스템 · 화면 · 서버에 했는지, 결과가 어떤지를 담는다.
 - 개인정보 · 계정 · 비밀번호 · 내부 IP 는 쓰지 않는다.
 - 업무 기록의 말투(…했다, …함)를 그대로 옮기지 말고 보고 문체로 고친다.";
+
+/// 상세내용 길이 — `two` 최대 2줄(요약 한 줄 + 세부 한 줄) · `one` 한 줄 요약.
+pub const NOTE_STYLES: [&str; 2] = ["two", "one"];
 
 /// 분 단위로 고를 수 있는 값.
 const STEPS: [i64; 5] = [1, 5, 10, 15, 30];
@@ -47,6 +60,8 @@ pub struct IwmsSettings {
     pub fill_to_standard: bool,
     pub minute_step: i64,
     pub style_guide: String,
+    /// 상세내용 길이(`NOTE_STYLES`). 기본 `two`.
+    pub note_style: String,
     pub categories: Vec<Designated>,
 }
 
@@ -57,6 +72,7 @@ impl Default for IwmsSettings {
             fill_to_standard: true,
             minute_step: 10,
             style_guide: DEFAULT_STYLE.to_string(),
+            note_style: "two".to_string(),
             categories: Vec::new(),
         }
     }
@@ -93,7 +109,13 @@ pub fn save(root: &Path, settings: &IwmsSettings) -> Result<IwmsSettings> {
     Ok(s)
 }
 
-/// 쓰기 전 정리: 주소 끝 `/`, 분 단위, 같은 카테고리 두 번, 빈 매핑 · 샘플.
+/// 줄바꿈(CRLF) · 줄 끝 공백만 다른 같은 글인가.
+fn same_text(a: &str, b: &str) -> bool {
+    let norm = |t: &str| t.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+    norm(a.trim()) == norm(b.trim())
+}
+
+/// 쓰기 전 정리: 주소 끝 `/`, 분 단위, 옛 기본 작성 규칙, 상세내용 길이, 같은 카테고리 두 번, 빈 매핑 · 샘플.
 pub fn normalize(mut s: IwmsSettings) -> IwmsSettings {
     s.base_url = s.base_url.trim().trim_end_matches('/').to_string();
     if s.base_url.is_empty() {
@@ -102,8 +124,11 @@ pub fn normalize(mut s: IwmsSettings) -> IwmsSettings {
     if !STEPS.contains(&s.minute_step) {
         s.minute_step = 10;
     }
-    if s.style_guide.trim().is_empty() {
+    if s.style_guide.trim().is_empty() || same_text(&s.style_guide, OLD_DEFAULT_STYLE) {
         s.style_guide = DEFAULT_STYLE.to_string();
+    }
+    if !NOTE_STYLES.contains(&s.note_style.as_str()) {
+        s.note_style = "two".to_string();
     }
     let mut seen: Vec<(String, String)> = Vec::new();
     s.categories.retain_mut(|c| {
@@ -178,5 +203,20 @@ mod tests {
         assert_eq!(s.base_url, "http://y");
         assert!(s.fill_to_standard);
         assert_eq!(s.minute_step, 10);
+        assert_eq!(s.note_style, "two");
+    }
+
+    #[test]
+    fn the_old_default_style_moves_to_the_new_one_but_a_custom_style_stays() {
+        let old = normalize(IwmsSettings { style_guide: OLD_DEFAULT_STYLE.replace('\n', "\r\n"), ..Default::default() });
+        assert_eq!(old.style_guide, DEFAULT_STYLE);
+        let mine = normalize(IwmsSettings { style_guide: "- 한 줄로 쓴다".into(), ..Default::default() });
+        assert_eq!(mine.style_guide, "- 한 줄로 쓴다");
+    }
+
+    #[test]
+    fn an_unknown_note_style_falls_back_to_two_lines() {
+        assert_eq!(normalize(IwmsSettings { note_style: "three".into(), ..Default::default() }).note_style, "two");
+        assert_eq!(normalize(IwmsSettings { note_style: "one".into(), ..Default::default() }).note_style, "one");
     }
 }

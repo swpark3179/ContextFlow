@@ -65,7 +65,7 @@ export async function refine(input: RefineInput, opts: RunOnceOptions = {}): Pro
   const table = codeTable(day, pricesOf(items), settings.categories);
   const remaining = remainingOf(day);
   const blank = (error: string): RefineResult => ({
-    drafts: refit(items.map((m) => blankDraft(m, table)), remaining, settings),
+    drafts: refit(items.map((m) => blankDraft(m, table, undefined, settings.noteStyle)), remaining, settings),
     table,
     error,
     truncated: false,
@@ -87,6 +87,7 @@ export async function refine(input: RefineInput, opts: RunOnceOptions = {}): Pro
     table,
     designated: settings.categories,
     styleGuide: settings.styleGuide,
+    noteStyle: settings.noteStyle,
     remaining,
     fill: settings.fillToStandard,
     step: settings.minuteStep,
@@ -97,13 +98,13 @@ export async function refine(input: RefineInput, opts: RunOnceOptions = {}): Pro
   let res = await runWithRetry({ ...base, prompt }, opts);
   if (!res.ok && !res.text.trim()) return blank(res.error ?? "AI 응답이 비어 있습니다");
 
-  let parsed = parseRefine(res.text, items, table);
+  let parsed = parseRefine(res.text, items, table, settings.noteStyle);
   if (!parsed.parsed && res.text.trim() && !opts.signal?.aborted) {
     const repair = await runWithRetry(
       { ...base, prompt: buildIwmsRepairPrompt(res.text, items.map((m) => m.entryId)) },
       opts,
     );
-    const again = parseRefine(repair.text, items, table);
+    const again = parseRefine(repair.text, items, table, settings.noteStyle);
     if (again.parsed) {
       parsed = again;
       res = repair;
