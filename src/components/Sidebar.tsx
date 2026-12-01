@@ -41,13 +41,6 @@ const FILTERS: [string, string][] = [
   ["on-hold", "보류"],
 ];
 
-const NAV: [Screen, string][] = [
-  ["workspace", "워크스페이스"],
-  ["templates", "템플릿"],
-  ["archive", "보관함"],
-  ["settings", "설정"],
-];
-
 /** 펼침 화살표 — 글자(▶ ▼)를 갈아 끼우던 것을 돌린다. `open` 이면 아래를 본다. */
 function Chevron({ open, closed = -90, dim }: { open: boolean; closed?: number; dim?: boolean }) {
   return (
@@ -85,14 +78,15 @@ function bump(el: Element | null | undefined) {
 }
 
 /**
- * 보관으로 빠지는 행 · 되돌리기로 돌아오는 행이 보관함 도크와의 사이를 날아간다. 예전에는 행이 그
+ * 보관으로 빠지는 행 · 되돌리기로 돌아오는 행이 위키 칸(메인 전환)과의 사이를 날아간다 — 보관한 업무는
+ * 위키로 반영되기 때문이다. 예전에는 행이 그
  * 자리에서 사라져 어디로 갔는지가 보이지 않았다. 행을 복제해 `body` 에 띄우고 한 번 날린 뒤 지운다.
  * 목록의 보이는 칸 밖에 있던 행(스크롤로 가려졌다)은 날리지 않는다 — 엉뚱한 곳에서 튀어나온다.
  */
 let flown: object | null = null;
 function flyRow(el: HTMLElement, dir: "out" | "in", token: object) {
   if (flown === token || reducedMotion() || typeof el.animate !== "function") return;
-  const dock = document.querySelector<HTMLElement>('[data-dock="archive"]');
+  const dock = document.querySelector<HTMLElement>('[data-dock="wiki"]');
   const list = el.closest<HTMLElement>("[data-task-list]");
   // 접어 둔 사이드바(보이지 않는 판)에서는 날리지 않는다.
   if (!dock || !list || el.closest("[inert]")) return;
@@ -144,14 +138,33 @@ function flyRow(el: HTMLElement, dir: "out" | "in", token: object) {
 }
 
 /**
- * LLM 위키로 가는 도크 버튼. 2×2 NAV 에 다섯째 칸을 끼우면 격자가 깨지므로 "보관함" 도크와
- * 같은 모양으로 그 아래에 둔다 — 위키는 보관된 업무에서 자라므로 자리도 그 옆이다.
+ * 아래 도크의 메인 전환 — **워크스페이스 ↔ 위키**. 둘이 이 앱의 두 축이라 같은 크기의 두 칸으로 나란히
+ * 두고, 선택 표시(흰 pill)가 칸 사이를 미끄러진다. 템플릿 · 보관함 · 설정은 그 아래 작은 보조 링크다.
  *
- * 반영은 화면 밖(`Wiki/` 폴더)에서 일어난다. 위키 화면에 있지 않아도 지금 돌고 있다는
- * 것이 보이도록, 도는 동안은 두 줄로 늘려 진행선(n/m)과 지금 업무 · 단계를 적는다. 끝나면
- * 어느 화면에 있든 토스트로 알린다(`wikiStore` — [보기] 로 위키에 간다).
+ * 보관함 도크 줄은 없앴다 — 보관한 업무는 결국 위키로 반영되므로, 보관으로 빠지는 행도 위키 칸으로
+ * 날아간다(`flyRow` 의 `data-dock="wiki"`).
+ *
+ * 반영은 화면 밖(`Wiki/` 폴더)에서 일어난다. 위키 화면에 있지 않아도 지금 돌고 있다는 것이 보이도록,
+ * 도는 동안은 스위치 아래에 진행선(n/m)과 지금 업무 · 단계를 펼친다. 끝나면 어느 화면에 있든 토스트로
+ * 알린다(`wikiStore` — [보기] 로 위키에 간다).
  */
-function WikiDock() {
+const SUB_NAV: [Screen, string][] = [
+  ["templates", "템플릿"],
+  ["archive", "보관함"],
+  ["settings", "설정"],
+];
+
+/** Enter · Space 로 누르기 — `role="button"` / `role="tab"` 을 단 `Box` 가 키보드로도 눌리게. */
+function pressKeys(fn: () => void) {
+  return (e: React.KeyboardEvent) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      fn();
+    }
+  };
+}
+
+function MainSwitch({ archivedCount }: { archivedCount: number }) {
   const screen = useStore((s) => s.screen);
   const setScreen = useStore((s) => s.setScreen);
   const pages = useWiki((w) => w.status?.pages.length ?? 0);
@@ -162,123 +175,218 @@ function WikiDock() {
   );
   const current = useWiki((w) => w.queue.find((q) => q.state === "running"));
   const fresh = useWiki((w) => w.fresh);
-  const on = screen === "wiki";
-  // 두 모양(평소 한 줄 · 도는 동안 두 줄)을 오갈 때 한 번 흐려졌다 나타난다 — 도크가 툭 늘어나지 않게.
-  if (running && total > 0) {
-    return (
-      <Box
-        className="cf-enter-down"
-        role="button"
-        onClick={() => setScreen("wiki")}
-        title="위키 반영 중 — 눌러서 위키 화면으로"
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: 5,
-          padding: "6px 7px",
-          borderRadius: 5,
-          cursor: "pointer",
-          background: AI.soft,
-          borderWidth: 1,
-          borderStyle: "solid",
-          borderColor: on ? AI.bd : AI.softBd,
-        }}
-        hover={{ borderColor: AI.bd }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, fontWeight: 600, color: AI.fg }}>
-          <span style={{ width: 12, display: "flex", justifyContent: "center" }}>
-            <AiSignal size={6} />
-          </span>
-          위키 반영
-          <span
-            style={{
-              marginLeft: "auto",
-              flex: "0 0 auto",
-              fontFamily: "'Roboto Mono',monospace",
-              fontSize: 11.5,
-              fontWeight: 500,
-            }}
-          >
-            {Math.min(done + 1, total)}/{total}
-          </span>
-        </div>
-        <div style={{ borderRadius: 1, overflow: "hidden" }}>
-          <AiRail pct={done / total} />
-        </div>
-        {current && (
-          <div
-            title={`${current.title}${current.step ? ` · ${current.step}` : ""}`}
-            style={{ fontSize: 11.5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
-          >
-            <AiStep>
-              {current.title}
-              {current.step ? ` · ${current.step}` : ""}
-            </AiStep>
-          </div>
-        )}
-      </Box>
-    );
-  }
-  return (
-    <Box
-      className="cf-fade"
-      role="button"
-      onClick={() => setScreen("wiki")}
-      title="완료한 업무를 AI 가 정리한 위키"
-      style={{
+  const main = screen === "workspace" || screen === "wiki" ? screen : null;
+  const busy = running && total > 0;
+
+  const seg = (k: "workspace" | "wiki") => {
+    const on = main === k;
+    return {
+      role: "tab",
+      "aria-selected": on,
+      tabIndex: 0,
+      onClick: () => setScreen(k),
+      onKeyDown: pressKeys(() => setScreen(k)),
+      className: "cf-focus",
+      style: {
+        position: "relative",
+        zIndex: 1,
+        height: 28,
         display: "flex",
         alignItems: "center",
-        gap: 7,
-        height: 25,
-        padding: "0 8px",
-        borderRadius: 4,
+        justifyContent: "center",
+        gap: 6,
+        padding: "0 6px",
+        borderRadius: 5,
         cursor: "pointer",
-        background: on ? "#fff" : "#ebe7df",
-        border: on ? "1px solid #d9d4ca" : "1px solid transparent",
-      }}
-      hover={{ background: on ? "#fff" : "#e2ded4" }}
-    >
+        fontSize: 12.5,
+        fontWeight: on ? 600 : 500,
+        color: on ? TEXT.ink : TEXT.sub,
+        transition: `color var(--m-quick) ${EASE_OUT}`,
+        minWidth: 0,
+      },
+      hover: on ? undefined : { color: "#3a3630" },
+    } as const;
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
       <div
+        role="tablist"
+        aria-label="메인 화면"
         style={{
-          width: 9,
-          height: 9,
-          borderRadius: 2,
-          background: "#cfc6ec",
-          flex: "0 0 9px",
-        }}
-      />
-      <span style={{ fontSize: 11.5, color: TEXT.sub, flex: fresh ? "0 1 auto" : 1, minWidth: 0 }}>위키</span>
-      {fresh > 0 && (
-        <span
-          className="cf-up"
-          title="위키 화면 밖에 있는 동안 반영을 마친 업무 수 — 위키를 열면 지워집니다"
-          style={{
-            flex: "0 0 auto",
-            fontSize: 11,
-            fontWeight: 600,
-            color: AI.fg,
-            background: AI.bg,
-            borderRadius: 3,
-            padding: "0 5px",
-            lineHeight: "16px",
-            whiteSpace: "nowrap",
-          }}
-        >
-          +{fresh} 반영
-        </span>
-      )}
-      {fresh > 0 && <span style={{ flex: 1 }} />}
-      <span
-        style={{
-          fontFamily: "'Roboto Mono',monospace",
-          fontSize: 11.5,
-          color: TEXT.sub,
-          flex: "0 0 auto",
+          position: "relative",
+          display: "grid",
+          gridTemplateColumns: "1fr 1fr",
+          gap: 2,
+          padding: 2,
+          borderRadius: 7,
+          background: "#ebe7df",
         }}
       >
-        {pages}페이지
-      </span>
-    </Box>
+        <div
+          aria-hidden
+          className="cf-mv"
+          style={{
+            position: "absolute",
+            top: 2,
+            bottom: 2,
+            left: 2,
+            width: "calc(50% - 3px)",
+            borderRadius: 5,
+            background: "#fff",
+            boxShadow: "0 1px 2px rgba(35,33,30,.10), 0 0 0 1px #ddd8ce",
+            transform: main === "wiki" ? "translateX(calc(100% + 2px))" : "none",
+            opacity: main ? 1 : 0,
+            transition: `transform var(--m-base) ${EASE_OUT}, opacity var(--m-quick) ${EASE_OUT}`,
+          }}
+        />
+        <Box {...seg("workspace")} title="워크스페이스 — 진행 중인 업무">
+          <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>워크스페이스</span>
+        </Box>
+        <Box {...seg("wiki")} data-dock="wiki" title="위키 — 완료한 업무를 AI 가 정리한 지식">
+          <span
+            aria-hidden
+            className={busy ? "cf-pulse" : undefined}
+            style={{ width: 8, height: 8, borderRadius: 2, background: busy ? AI.dot : "#cfc6ec", flex: "0 0 8px" }}
+          />
+          <span style={{ whiteSpace: "nowrap" }}>위키</span>
+          <span
+            data-dock-count
+            title={`위키 ${pages}페이지`}
+            style={{
+              display: "inline-block",
+              fontFamily: "'Roboto Mono',monospace",
+              fontSize: 11,
+              fontWeight: 400,
+              color: TEXT.sub,
+            }}
+          >
+            {pages}
+          </span>
+          {fresh > 0 && (
+            <span
+              className="cf-up"
+              title="위키 화면 밖에 있는 동안 반영을 마친 업무 수 — 위키를 열면 지워집니다"
+              style={{
+                fontSize: 10.5,
+                fontWeight: 600,
+                color: AI.fg,
+                background: AI.bg,
+                borderRadius: 3,
+                padding: "0 4px",
+                lineHeight: "15px",
+                whiteSpace: "nowrap",
+              }}
+            >
+              +{fresh}
+            </span>
+          )}
+        </Box>
+      </div>
+
+      <Collapse open={busy}>
+        <Box
+          role="button"
+          tabIndex={0}
+          onClick={() => setScreen("wiki")}
+          onKeyDown={pressKeys(() => setScreen("wiki"))}
+          title="위키 반영 중 — 눌러서 위키 화면으로"
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 5,
+            padding: "6px 7px",
+            borderRadius: 5,
+            cursor: "pointer",
+            background: AI.soft,
+            borderWidth: 1,
+            borderStyle: "solid",
+            borderColor: main === "wiki" ? AI.bd : AI.softBd,
+          }}
+          hover={{ borderColor: AI.bd }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, fontWeight: 600, color: AI.fg }}>
+            <span style={{ width: 12, display: "flex", justifyContent: "center" }}>
+              <AiSignal size={6} />
+            </span>
+            위키 반영
+            <span
+              style={{
+                marginLeft: "auto",
+                flex: "0 0 auto",
+                fontFamily: "'Roboto Mono',monospace",
+                fontSize: 11.5,
+                fontWeight: 500,
+              }}
+            >
+              {Math.min(done + 1, Math.max(total, 1))}/{total}
+            </span>
+          </div>
+          <div style={{ borderRadius: 1, overflow: "hidden" }}>
+            <AiRail pct={total ? done / total : 0} />
+          </div>
+          {current && (
+            <div
+              title={`${current.title}${current.step ? ` · ${current.step}` : ""}`}
+              style={{ fontSize: 11.5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+            >
+              <AiStep>
+                {current.title}
+                {current.step ? ` · ${current.step}` : ""}
+              </AiStep>
+            </div>
+          )}
+        </Box>
+      </Collapse>
+
+      <nav
+        aria-label="보조 화면"
+        style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 2, height: 22 }}
+      >
+        {SUB_NAV.map(([k, text], i) => {
+          const on = screen === k;
+          return (
+            <Fragment key={k}>
+              {i > 0 && (
+                <span aria-hidden style={{ color: "#cfcabf", fontSize: 11 }}>
+                  ·
+                </span>
+              )}
+              <Box
+                role="button"
+                tabIndex={0}
+                className="cf-focus"
+                aria-current={on ? "page" : undefined}
+                onClick={() => setScreen(k)}
+                onKeyDown={pressKeys(() => setScreen(k))}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 4,
+                  padding: "2px 7px",
+                  borderRadius: 4,
+                  cursor: "pointer",
+                  fontSize: 11.5,
+                  color: on ? TEXT.ink : TEXT.sub,
+                  fontWeight: on ? 600 : 400,
+                  background: on ? "#fff" : "transparent",
+                  boxShadow: on ? "0 0 0 1px #ddd8ce" : "none",
+                  transition: `background var(--m-quick) ${EASE_OUT}, color var(--m-quick) ${EASE_OUT}`,
+                }}
+                hover={on ? undefined : { background: "#ece8e0", color: "#3a3630" }}
+              >
+                {text}
+                {k === "archive" && archivedCount > 0 && (
+                  <span style={{ fontFamily: "'Roboto Mono',monospace", fontSize: 10.5, color: TEXT.hint }}>
+                    {archivedCount}
+                  </span>
+                )}
+              </Box>
+            </Fragment>
+          );
+        })}
+      </nav>
+    </div>
   );
 }
 
@@ -784,7 +892,7 @@ function TaskRow({
   const live = normalizeStatus(t.status) === "in-progress";
   const marked = live && t.highlight;
   const ref = useRef<HTMLDivElement | null>(null);
-  // 보관 · 되돌리기로 목록을 떠나고 들어오는 순간 보관함 도크와의 사이를 난다(`fly`).
+  // 보관 · 되돌리기로 목록을 떠나고 들어오는 순간 위키 칸과의 사이를 난다(`fly`).
   useLayoutEffect(() => {
     const el = ref.current;
     const folder = t.folder;
@@ -1125,7 +1233,7 @@ export default function Sidebar() {
   /**
    * 업무 목록은 워크스페이스 전용이다. 템플릿 · 보관함 · 설정 화면에서는 목록의
    * 선택 표시가 "지금 이 업무를 보고 있다"는 거짓말이 되므로, 목록을 흐리게 죽이고
-   * 선택도 지운다. 아래 도크(새 업무 · 보관함 · 화면 전환)는 그대로 살려 둔다 —
+   * 선택도 지운다. 아래 도크(새 업무 · 메인 전환 · 보조 링크)는 그대로 살려 둔다 —
    * 워크스페이스로 돌아오는 길이 여기에 있다.
    */
   const listActive = s.screen === "workspace";
@@ -2044,7 +2152,7 @@ export default function Sidebar() {
             >
               조건에 맞는 업무가 없습니다.
               <br />
-              보관함까지 찾으려면 아래 보관함을 열어보세요.
+              보관한 업무는 아래 ‘보관함’에서 찾을 수 있습니다.
             </div>
           )}
 
@@ -2183,76 +2291,7 @@ export default function Sidebar() {
           >
             <span style={{ fontSize: 14, lineHeight: 1 }}>+</span> 새 업무 추가
           </Box>
-          <Box
-            data-dock="archive"
-            onClick={() => s.setScreen("archive")}
-            role="button"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 7,
-              height: 25,
-              padding: "0 8px",
-              borderRadius: 4,
-              cursor: "pointer",
-              background: s.screen === "archive" ? "#fff" : "#ebe7df",
-              border: s.screen === "archive" ? "1px solid #d9d4ca" : "1px solid transparent",
-            }}
-            hover={{ background: s.screen === "archive" ? "#fff" : "#e2ded4" }}
-          >
-            <div
-              style={{
-                width: 9,
-                height: 7,
-                borderRadius: "1px 2px 2px 2px",
-                background: "#cfcabf",
-                flex: "0 0 9px",
-              }}
-            />
-            <span style={{ fontSize: 11.5, color: "#6a665e", flex: 1, minWidth: 0 }}>보관함</span>
-            <span
-              data-dock-count
-              style={{
-                display: "inline-block",
-                fontFamily: "'Roboto Mono',monospace",
-                fontSize: 11,
-                color: "#6a665e",
-                flex: "0 0 auto",
-              }}
-            >
-              {archived.length}개
-            </span>
-          </Box>
-          <WikiDock />
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4 }}>
-            {NAV.map(([k, label]) => {
-              const on = s.screen === k;
-              return (
-                <Box
-                  key={k}
-                  onClick={() => s.setScreen(k)}
-                  role="button"
-                  aria-current={on ? "page" : undefined}
-                  style={{
-                    height: 24,
-                    borderRadius: 4,
-                    fontSize: 11.5,
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    cursor: "pointer",
-                    border: `1px solid ${on ? "#d9d4ca" : "#e6e2da"}`,
-                    background: on ? "#fff" : "transparent",
-                    color: on ? "#23211e" : "#6a665e",
-                    fontWeight: on ? 600 : 400,
-                  }}
-                  hover={on ? undefined : { background: "#ece8e0", color: "#3a3630" }}
-                >
-                  {label}
-                </Box>
-              );
-            })}
-          </div>
+          <MainSwitch archivedCount={archived.length} />
         </div>
       </div>
 

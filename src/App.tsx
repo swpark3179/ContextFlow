@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import TitleBar from "./components/TitleBar";
 import MenuBar from "./components/MenuBar";
@@ -30,7 +30,7 @@ import AbsorbModal from "./modals/AbsorbModal";
 import SplitModal from "./modals/SplitModal";
 import CategoryModal from "./modals/CategoryModal";
 import { AiSignal, AiStep, Box, applyMotion, setAiSignalKind } from "./lib/ui";
-import { emptyNewTask, lastReloadAt, useStore } from "./store/useStore";
+import { emptyNewTask, lastReloadAt, useStore, type Screen } from "./store/useStore";
 import { RELOAD_DELAY_MS, shouldReload } from "./lib/focus";
 import { useAi } from "./store/aiStore";
 import { useIwms } from "./store/iwmsStore";
@@ -56,8 +56,26 @@ function swallowReleaseClick() {
   window.addEventListener("pointerup", up, true);
 }
 
+/**
+ * 화면 전환 모션 — 워크스페이스 ↔ 위키는 사이드바 메인 전환 스위치의 방향대로(위키가 오른쪽) 밀고 들어오고,
+ * 나머지 화면은 페이드. 앱을 처음 그릴 때(`from === to`)는 움직이지 않는다.
+ */
+function screenMotion(from: Screen, to: Screen): string | undefined {
+  if (from === to) return undefined;
+  if (from === "workspace" && to === "wiki") return "cf-screen-r";
+  if (from === "wiki" && to === "workspace") return "cf-screen-l";
+  return "cf-screen-f";
+}
+
 export default function App() {
   const s = useStore();
+  // 직전 화면 — 전환 방향을 정한다. 렌더 중에 갱신하지만 같은 화면으로 다시 그리면 그대로라 멱등이다.
+  const prevScreen = useRef<Screen>(s.screen);
+  const lastScreen = useRef<Screen>(s.screen);
+  if (lastScreen.current !== s.screen) {
+    prevScreen.current = lastScreen.current;
+    lastScreen.current = s.screen;
+  }
 
   useEffect(() => {
     // 위키 상태는 Vault 를 연 뒤에 읽는다 — 사이드바 도크의 페이지 수가 거기서 나온다.
@@ -345,13 +363,17 @@ export default function App() {
             </div>
           )}
           {s.ready && !s.bootError && (
-            <>
+            <div
+              key={s.screen}
+              className={screenMotion(prevScreen.current, s.screen)}
+              style={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column" }}
+            >
               {s.screen === "workspace" && <Workspace />}
               {s.screen === "templates" && <Templates />}
               {s.screen === "archive" && <Archive />}
               {s.screen === "settings" && <Settings />}
               {s.screen === "wiki" && <Wiki />}
-            </>
+            </div>
           )}
         </div>
       </div>

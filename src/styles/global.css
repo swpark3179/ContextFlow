@@ -369,6 +369,38 @@ svg {
     box-shadow: 0 0 0 0 rgba(58, 111, 216, 0);
   }
 }
+/*
+ * 화면 전환 — 워크스페이스 ↔ 위키는 메인 전환 스위치의 방향으로 밀려 들어온다(`App.tsx` `screenMotion`).
+ */
+@keyframes cfScreenFromRight {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes cfScreenFromLeft {
+  from {
+    opacity: 0;
+    transform: translateX(-18px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.cf-screen-r {
+  animation: cfScreenFromRight var(--m-screen) var(--e-out) backwards;
+}
+.cf-screen-l {
+  animation: cfScreenFromLeft var(--m-screen) var(--e-out) backwards;
+}
+.cf-screen-f {
+  animation: cfFadeIn var(--m-base) linear backwards;
+}
 .cf-enter {
   animation: cfEnter var(--m-base) var(--e-out) backwards;
 }
@@ -485,6 +517,8 @@ svg {
 @media (prefers-reduced-motion: reduce) {
   .cf-enter,
   .cf-enter-down,
+  .cf-screen-r,
+  .cf-screen-l,
   .cf-menu {
     animation: cfFadeIn 120ms linear backwards;
   }
@@ -513,6 +547,8 @@ svg {
 }
 :root[data-motion="reduce"] .cf-enter,
 :root[data-motion="reduce"] .cf-enter-down,
+:root[data-motion="reduce"] .cf-screen-r,
+:root[data-motion="reduce"] .cf-screen-l,
 :root[data-motion="reduce"] .cf-menu {
   animation: cfFadeIn 120ms linear backwards;
 }
