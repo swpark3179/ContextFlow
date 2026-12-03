@@ -106,6 +106,8 @@ export default function InlineTemplates() {
   useEffect(() => {
     void inl.load();
     void inl.refreshCounts();
+    // 카드의 "i-WMS 카테고리 고정" 표시용 — 아직 읽지 않았으면 읽는다.
+    if (!useIwms.getState().settings) void useIwms.getState().load();
     // 처음 열 때 한 번 — 다른 날 팝업에서 지운 기록까지 건수에 맞춘다.
   }, []);
 
@@ -284,7 +286,9 @@ function TemplateCard({
   onEdit: () => void;
 }) {
   const inl = useInline();
-  const designated = useIwms((s) => s.settings?.categories ?? []);
+  // `?? []` 는 셀렉터 밖에서 — 셀렉터가 부를 때마다 새 배열을 돌려주면 zustand 5(useSyncExternalStore)가
+  // 값이 바뀐 줄 알고 끝없이 다시 그려 화면이 하얗게 멈춘다(i-WMS 설정을 아직 읽지 않았을 때).
+  const designated = useIwms((s) => s.settings?.categories) ?? [];
   const iwms = t.iwmsKey ? designated.find((d) => categoryKey(d) === t.iwmsKey) : undefined;
   return (
     <div className="cf-enter" style={{ ...card, animationDelay: `${Math.min(index, 8) * 35}ms` }}>
