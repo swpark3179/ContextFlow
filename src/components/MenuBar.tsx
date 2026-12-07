@@ -82,7 +82,7 @@ export function menuItems(s: Store): Record<string, MenuItem[]> {
     보기: [
       { label: "업무 리스트 접기/펼치기", run: () => s.set({ sidebarMin: !s.sidebarMin }) },
       { label: "탐색기 접기/펼치기", run: () => s.set({ explorerMin: !s.explorerMin }) },
-      { label: "메모장 접기/펼치기", run: () => s.set({ noteMin: !s.noteMin }) },
+      { label: "메모장 올리기/내리기", off: noTask, run: () => s.toggleNote() },
     ],
     업무: [
       { label: "진행 중으로", off: noTask, run: () => void s.setStatus("in-progress") },

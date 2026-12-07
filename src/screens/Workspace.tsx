@@ -513,7 +513,7 @@ export default function Workspace() {
           }}
         >
           <EditorPane />
-          {!s.noteMin && (
+          {!!s.ui.noteOpen && (
             <Box
               onMouseDown={startDrag("rowL")}
               style={{ flex: "0 0 5px", cursor: "row-resize", marginTop: -3, zIndex: 5 }}

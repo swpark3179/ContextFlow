@@ -88,6 +88,12 @@ export interface TaskUi {
   activeTab: string;
   sel: string;
   notepad: string;
+  /**
+   * 간단 메모장을 올려 두었는가. **업무마다** 기억한다(스냅샷에 실린다) — 기본은 숨김이고, 사용자가 그 업무에서
+   * 일부러 올린 경우에만 올라온 채로 돌아온다. 예전에는 앱 전체에 하나(`noteMin`)였고 켤 때마다 펼쳐져 있어,
+   * 쓰지 않는 업무에서도 편집기 아래 3분의 1을 늘 차지했다. 옛 스냅샷에는 키가 없어 숨김으로 읽힌다.
+   */
+  noteOpen?: boolean;
   colPct: number;
   rowPct: number;
   treeOpen: Record<string, boolean>;
@@ -523,6 +529,7 @@ function emptyUi(): TaskUi {
     activeTab: "",
     sel: "",
     notepad: "",
+    noteOpen: false,
     colPct: 64,
     rowPct: 62,
     treeOpen: {},
@@ -621,7 +628,6 @@ interface State {
   sidebarW: number;
   sidebarMin: boolean;
   explorerMin: boolean;
-  noteMin: boolean;
   todayMin: boolean;
   statusMenuOpen: boolean;
   /**
@@ -837,6 +843,8 @@ interface Actions {
 
   setScreen: (s: Screen) => void;
   setUi: (patch: Partial<TaskUi>) => void;
+  /** 간단 메모장을 올리거나 내린다 — 그 업무의 스냅샷에 남는다(`TaskUi.noteOpen`). */
+  toggleNote: () => void;
   set: <K extends keyof State>(patch: Pick<State, K> | Partial<State>) => void;
 
   /** 열린 업무의 파일 트리를 다시 읽는다. `quiet` 면 실패를 토스트 대신 콘솔에만 남긴다. */
@@ -1377,7 +1385,6 @@ export const useStore = create<State & Actions>((set, get) => ({
   sidebarW: 250,
   sidebarMin: false,
   explorerMin: false,
-  noteMin: false,
   todayMin: false,
   statusMenuOpen: false,
   pendingFolder: "",
@@ -2140,6 +2147,12 @@ export const useStore = create<State & Actions>((set, get) => ({
     const ui = { ...get().ui, ...patch };
     const folder = get().activeFolder;
     set({ ui, uiCache: { ...get().uiCache, [folder]: ui } });
+  },
+
+  toggleNote: () => {
+    if (!get().activeFolder) return;
+    get().setUi({ noteOpen: !get().ui.noteOpen });
+    void get().persistSnapshot();
   },
 
   // -------------------------------------------------------------------------
