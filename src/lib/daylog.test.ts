@@ -6,6 +6,7 @@ import {
   parseLegacyLog,
   relocateEntries,
   removeEntry,
+  replaceEntry,
   restoreEntry,
   rollDay,
   upsertEntry,
@@ -93,6 +94,17 @@ describe("upsertEntry", () => {
       day: DAY,
       entries: [row],
     });
+  });
+});
+
+describe("replaceEntry", () => {
+  it("고친 줄을 제자리에 — 순서는 그대로, 다른 날짜 · 없는 줄이면 그대로", () => {
+    const a = entry({ title: "가" });
+    const b = entry({ title: "나" });
+    const base: DayLog = { day: DAY, entries: [a, b] };
+    expect(titles(replaceEntry(base, { ...b, title: "나2" }))).toEqual(["가", "나2"]);
+    expect(replaceEntry(base, { ...b, day: YESTERDAY })).toBe(base);
+    expect(replaceEntry(base, entry({ title: "없음" }))).toBe(base);
   });
 });
 

@@ -1,12 +1,13 @@
 /**
- * 업무 보드 카드의 내용 — 업무 카드 · 메모 · 서브업무 · 그 밖의 노드 · 선 이름 칸. 껍데기(자리 · 선택 · 크기
- * 손잡이)와 조작은 `BoardCanvas.tsx` 가 든다.
+ * 업무 보드 카드의 내용 — 업무 카드 · 메모 · 서브업무 · 인라인 템플릿 카드 · 그 밖의 노드 · 선 이름 칸. 껍데기(자리 ·
+ * 선택 · 크기 손잡이)와 조작은 `BoardCanvas.tsx` 가 든다.
  */
-import { useEffect, useRef, type MouseEvent as RME } from "react";
+import { useEffect, useMemo, useRef, type MouseEvent as RME } from "react";
 import type { TaskMeta } from "../lib/api";
-import type { CanvasNode } from "../lib/board";
+import type { CanvasNode, InlineData } from "../lib/board";
 import { label as catLabel } from "../lib/category";
 import { normalizeStatus, statusOf } from "../lib/design";
+import { parsePattern } from "../lib/inline";
 
 type Pt = { x: number; y: number };
 
@@ -296,6 +297,118 @@ export function SubCard({
             ↳ {parent}
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 인라인 카드의 기록 상태 — 아직 남기지 않았다(`draft`) · 확인 중 · 오늘의 한일에 있다 · 남겼는데 그 줄이 지워졌다(`gone`,
+ * 다음 상세 입력이 새로 남긴다).
+ */
+export type InlineState = "draft" | "loading" | "ok" | "gone";
+
+export const INLINE_CHIP: Record<InlineState, { text: string; fg: string; bg: string }> = {
+  draft: { text: "기록 전", fg: "#6a665e", bg: "#f0ede7" },
+  loading: { text: "확인 중…", fg: "#8a857c", bg: "#f4f1ec" },
+  ok: { text: "기록됨", fg: "#2f7d55", bg: "#e6f4ec" },
+  gone: { text: "기록 없음", fg: "#8f5d17", bg: "#fbf3e6" },
+};
+
+/** `2026-12-07` → `12/07`. */
+export const shortDay = (day: string | null) => (day ? day.slice(5).replace("-", "/") : "");
+
+/**
+ * 인라인 템플릿 카드 — ⚡ 템플릿 이름 · 기록 상태, 칸 값을 채운 문장(빈 칸은 흐린 `{칸}`), 상세 내용 한 줄. 템플릿이
+ * 없어졌으면 "없는 템플릿" 으로 흐리게.
+ */
+export function InlineCard({
+  tpl,
+  data,
+  state,
+}: {
+  tpl: { name: string; pattern: string } | undefined;
+  data: InlineData;
+  state: InlineState;
+}) {
+  const parts = useMemo(() => (tpl ? parsePattern(tpl.pattern).parts : []), [tpl]);
+  const chip = INLINE_CHIP[state];
+  return (
+    <div style={{ display: "flex", height: "100%", opacity: tpl ? 1 : 0.55 }}>
+      <div style={{ flex: "0 0 4px", background: "#7d9ee0" }} />
+      <div style={{ flex: 1, minWidth: 0, padding: "7px 10px", display: "flex", flexDirection: "column", gap: 4 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0 }}>
+          <span aria-hidden style={{ flex: "0 0 auto", fontSize: 11, color: "#2f5cbb" }}>
+            ⚡
+          </span>
+          <span
+            title={tpl?.name}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              fontSize: 12,
+              fontWeight: 600,
+              color: "#2f5cbb",
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+          >
+            {tpl?.name ?? "없는 템플릿"}
+          </span>
+          <span
+            style={{
+              flex: "0 0 auto",
+              fontSize: 10.5,
+              fontWeight: 600,
+              borderRadius: 3,
+              padding: "1px 5px",
+              color: chip.fg,
+              background: chip.bg,
+            }}
+          >
+            {chip.text}
+            {state === "ok" && data.day ? ` ${shortDay(data.day)}` : ""}
+          </span>
+        </div>
+        <div
+          style={{
+            fontSize: 12.5,
+            lineHeight: 1.5,
+            color: "#3a3630",
+            display: "-webkit-box",
+            WebkitLineClamp: 2,
+            WebkitBoxOrient: "vertical",
+            overflow: "hidden",
+            wordBreak: "break-word",
+          }}
+        >
+          {tpl
+            ? parts.map((part, i) => {
+                if (part.kind === "text") return <span key={i}>{part.text}</span>;
+                const v = (data.vals[part.field.name] ?? "").trim();
+                return v ? (
+                  <b key={i} style={{ fontWeight: 600, color: "#23211e" }}>
+                    {v}
+                  </b>
+                ) : (
+                  <span key={i} style={{ color: "#b5afa2" }}>{`{${part.field.name}}`}</span>
+                );
+              })
+            : "템플릿이 지워져 상세 입력을 할 수 없습니다"}
+        </div>
+        <div
+          style={{
+            marginTop: "auto",
+            fontSize: 11,
+            color: data.note.trim() ? "#6a665e" : "#a8a29a",
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+          }}
+        >
+          {data.note.trim() ? data.note.trim().split(/\r?\n/)[0] : state === "draft" ? "우클릭 → 상세 입력" : ""}
+        </div>
       </div>
     </div>
   );

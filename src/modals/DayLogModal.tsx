@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { Box, CheckMark, Collapse, Input, Notice, TextArea, reducedMotion } from "../lib/ui";
 import { TOAST } from "../lib/design";
 import * as api from "../lib/api";
-import { upsertEntry, type DayEntry } from "../lib/daylog";
+import { replaceEntry, upsertEntry, type DayEntry } from "../lib/daylog";
 import { shortStamp, today } from "../lib/format";
 import * as iwmsApi from "../lib/iwms/api";
 import { markMap, pushesByEntry, withMark } from "../lib/iwms/marks";
@@ -220,7 +220,7 @@ function DayLogView({ day }: { day: string }) {
     const st = useStore.getState();
     if (row.day !== today() || st.dayLog.day !== row.day) return;
     if (how === "add") st.set({ dayLog: upsertEntry(st.dayLog, row.day, row) });
-    else st.set({ dayLog: { ...st.dayLog, entries: st.dayLog.entries.map((x) => (x.id === row.id ? row : x)) } });
+    else st.set({ dayLog: replaceEntry(st.dayLog, row) });
   };
 
   /** 실패는 다시 던진다 — 스위치가 원래 칸으로 돌아가며 흔들린다. */

@@ -1,18 +1,22 @@
 /**
  * 업무 보드의 캔버스 — 그리기와 손 조작(`screens/Board.tsx` 가 문서 · 저장 · 되돌리기 · 우클릭 메뉴를 든다).
  *
- * 조작은 Obsidian 캔버스 · 브레인스토밍(`BrainstormPane.tsx`)과 같은 손버릇을 따른다.
- * * 빈 곳 끌기 · **오른쪽(가운데) 버튼 끌기는 어디서든** = 팬, 휠 = 팬(Shift 면 가로), Ctrl+휠 = 포인터 자리를 붙박고
- *   줌, Shift+끌기 = 범위 선택
- * * 오른쪽 클릭(끌지 않으면) = 그 자리의 메뉴 — 업무 · 서브업무 · 메모 · 선 · 영역 · 빈 곳(`onMenu`). 키보드의 메뉴 키 ·
- *   Shift+F10 도 고른 것의 메뉴를 연다
- * * 카드 클릭 · Shift+클릭 = 선택, 끌기 = 옮기기(영역은 안에 든 것과, 업무 카드는 서브업무 카드와 함께)
+ * 왼쪽 버튼은 **선택**, 화면 이동은 오른쪽 · 가운데 버튼과 휠이 맡는다.
+ * * 왼쪽 클릭 = 고르기, Ctrl(⌘) · Shift+클릭 = 지금 고른 것은 두고 그것만 넣기 · 빼기. 빈 곳(영역 몸통 포함) 끌기 =
+ *   범위 선택 박스(Ctrl · Shift 를 누르고 있으면 더하기), 끌지 않고 누르면 선택 해제
+ * * 고른 것 끌기 · 화살표(Shift = 크게) = 고른 것만 함께 옮기기(영역은 안에 든 것과, 업무 카드는 서브업무 카드와 함께)
+ * * **오른쪽(가운데) 버튼 끌기는 어디서든** = 팬, 휠 = 팬(Shift 면 가로), Ctrl+휠 = 포인터 자리를 붙박고 줌
+ * * 오른쪽 클릭(끌지 않으면) = 그 자리의 메뉴 — 업무 · 서브업무 · 메모 · 인라인 카드 · 자유선 · 선 · 영역 · 빈 곳, 여럿을
+ *   골랐으면 그 여럿(`onMenu`). 키보드의 메뉴 키 · Shift+F10 도 고른 것의 메뉴를 연다
+ * * 겹침 순서 — Ctrl+] 앞으로 · Ctrl+[ 뒤로 · Ctrl+Shift+] 맨 앞으로 · Ctrl+Shift+[ 맨 뒤로(`restack`)
  * * 고른 노드의 네 변 · 네 모서리 = 크기(변은 한 방향, 모서리는 둘 다)
  * * 카드에 올리면 테두리 바깥의 네 점 — 끌어서 다른 카드 가까이 놓으면 선(자석처럼 가까운 변에 붙는다).
  *   고른 선의 양 끝 손잡이를 끌면 그 끝을 다른 카드에 다시 잇는다
+ * * 선 도구(L) = 자유선 — 켜 둔 동안 한 번 끌 때마다 획 하나(노드 하나), 점만 찍으면 없다. 자유선은 옮기기 · 색 · 굵기 ·
+ *   순서 · 지우기만(크기 손잡이 · 잇기 점 · 고치기가 없다)
  * * 서브업무 카드(업무 폴더의 md 파일)는 선을 갖지 않는다 — 부모 업무와는 점선 끈으로만 보인다
  * * 빈 곳 더블클릭 = 메모, 메모 · 영역 이름 더블클릭 = 고치기, 업무 카드 더블클릭 = 그 업무 열기, 서브업무 카드
- *   더블클릭 = 그 업무와 그 파일 열기
+ *   더블클릭 = 그 업무와 그 파일 열기, 인라인 카드 더블클릭 = 상세 입력
  * * Delete = 지우기(업무 카드는 지우지 않는다 — 완료하면 빠진다. 서브업무 카드는 보드에서 숨길 뿐 파일은 그대로),
  *   Ctrl+Z · Ctrl+Shift+Z, Ctrl+A, Esc
  */
@@ -30,28 +34,38 @@ import {
 } from "react";
 import type { TaskMeta } from "../lib/api";
 import {
+  INK_COLOR,
   NOTE_H,
   NOTE_W,
   TASK_PREFIX,
   arrowHead,
   autoSides,
+  bounds,
   canLink,
   categoryAt,
   colorOf,
-  contained,
   edgePath,
+  inkNode,
+  inkPath,
+  inkPoints,
+  inkWidthOf,
+  isInk,
+  isInlineNode,
   isSubNode,
   isTaskNode,
+  marqueeHits,
+  movingSet,
   nearestSide,
   newId,
   parseSubId,
   rectOf,
   resizeRect,
+  restack,
   sidePoint,
+  simplifyStroke,
   snapTarget,
   subTitle,
-  subsOf,
-  taskIdOf,
+  translate,
   zoomAt,
   type Camera,
   type CanvasDoc,
@@ -60,17 +74,23 @@ import {
   type Dir,
   type Rect,
   type Side,
+  type StackOp,
 } from "../lib/board";
 import { InlineInput, NoteBody, NoteEditor, OtherBody, SubCard, TaskCard } from "./BoardCards";
 
-export type Tool = "select" | "note" | "area" | "line";
+/** `pen` = 선 도구 — 자유선(획마다 노드 하나). 카드끼리 잇는 선은 선택 도구에서 카드 변의 점을 끈다. */
+export type Tool = "select" | "note" | "area" | "pen";
 
 type Pt = { x: number; y: number };
 
-/** 오른쪽 클릭한 것 — `Board` 가 그에 맞는 메뉴를 연다. 빈 곳이면 그 점을 품은 카테고리 영역(`cat`)도 함께. */
+/**
+ * 오른쪽 클릭한 것 — `Board` 가 그에 맞는 메뉴를 연다. 빈 곳이면 그 점을 품은 카테고리 영역(`cat`)도 함께. 여럿을
+ * 고른 채 그중 하나를 오른쪽 클릭하면 그 여럿(`multi`).
+ */
 export type MenuTarget =
-  | { kind: "task" | "sub" | "note" | "group" | "other"; id: string }
+  | { kind: "task" | "sub" | "note" | "inline" | "ink" | "group" | "other"; id: string }
   | { kind: "edge"; id: string }
+  | { kind: "multi"; ids: string[] }
   | { kind: "space"; cat: string | null };
 
 /** `Board` 의 메뉴가 캔버스 안의 일을 시킬 때 — 메모 · 영역 만들기와 이름 고치기는 캔버스가 든 상태다. */
@@ -88,7 +108,8 @@ type Drag =
   | { kind: "marquee"; a: Pt; b: Pt }
   | { kind: "area"; a: Pt; b: Pt }
   | { kind: "edge"; from: string; side?: Side; at: Pt; snap: Snap | null }
-  | { kind: "reattach"; edge: string; end: "from" | "to"; at: Pt; snap: Snap | null };
+  | { kind: "reattach"; edge: string; end: "from" | "to"; at: Pt; snap: Snap | null }
+  | { kind: "ink"; pts: Pt[] };
 
 type Edit = { id: string; kind: "text" | "label" } | { id: string; kind: "edge" };
 
@@ -107,6 +128,14 @@ const CURSOR: Record<Dir, string> = {
 };
 /** 자석 반경(화면 px) — 줌에 맞춰 캔버스 단위로 바꿔 쓴다. */
 const SNAP_PX = 24;
+/** 화살표로 옮기는 거리(캔버스 단위) — Shift 면 크게. 연달아 누르는 동안은 되돌리기 한 번으로 묶는다. */
+const NUDGE = 10;
+const NUDGE_BIG = 50;
+const NUDGE_MS = 600;
+const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+/** 자유선 — 이보다 가까운 점은 버리고(화면 px), 이만큼 안쪽으로 휜 점은 걷는다. */
+const INK_STEP_PX = 1.5;
+const INK_EPS_PX = 0.8;
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const IS_MAC = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform ?? "");
 /** 글을 고치는 칸 — 그 안의 오른쪽 클릭은 브라우저의 잘라내기 · 붙여넣기 메뉴가 그대로 뜬다. */
@@ -123,8 +152,10 @@ export interface BoardCanvasProps {
   tasks: Map<string, TaskMeta>;
   tool: Tool;
   setTool: (t: Tool) => void;
-  /** 새로 만드는 메모 · 영역 · 선의 색(없으면 기본). */
+  /** 새로 만드는 메모 · 영역 · 선 · 자유선의 색(없으면 기본). */
   color: string | undefined;
+  /** 새로 긋는 자유선의 굵기. */
+  inkWidth: number;
   sel: string[];
   setSel: (ids: string[]) => void;
   selEdge: string | null;
@@ -142,6 +173,12 @@ export interface BoardCanvasProps {
   onOpenTask: (t: TaskMeta) => void;
   /** 서브업무 카드 더블클릭 — 그 업무와 그 파일을 연다. */
   onOpenSub: (nodeId: string) => void;
+  /** 인라인 템플릿 카드의 내용 — 템플릿 · 기록 상태는 `Board` 가 안다. */
+  renderInline: (n: CanvasNode) => ReactNode;
+  /** 인라인 카드 더블클릭 — 상세 입력. */
+  onInlineDetail: (nodeId: string) => void;
+  /** 인라인 카드에 올렸다 · 떠났다(툴팁). 누르기 · 휠에서도 `null`. */
+  onHover: (nodeId: string | null) => void;
   /** 오른쪽 클릭(끌지 않음) · 메뉴 키 — `client` 는 메뉴를 띄울 화면 좌표, `at` 은 그 캔버스 좌표. */
   onMenu: (target: MenuTarget, client: Pt, at: Pt) => void;
   onStatus: (t: TaskMeta, at: DOMRect) => void;
@@ -217,6 +254,7 @@ export default function BoardCanvas(p: BoardCanvasProps) {
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      hoverOut.current();
       const c = camRef.current;
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientHeight : 1;
       const dx = e.deltaX * unit;
@@ -235,6 +273,10 @@ export default function BoardCanvas(p: BoardCanvasProps) {
     return () => el.removeEventListener("wheel", onWheel);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [boxRef]);
+
+  /** 툴팁을 거둔다 — 휠 리스너는 처음 한 번 붙으므로 ref 로 지금의 콜백을 부른다. */
+  const hoverOut = useRef(() => {});
+  hoverOut.current = () => p.onHover(null);
 
   /** 지금 끌고 있는 버튼 — 끌기는 한 번에 하나. 다른 버튼을 눌렀다 떼도 끝나지 않는다. */
   const gesture = useRef<number | null>(null);
@@ -315,6 +357,8 @@ export default function BoardCanvas(p: BoardCanvasProps) {
     if (n) {
       if (isTaskNode(n) && p.tasks.has(n.id)) return { kind: "task", id: n.id };
       if (isSubNode(n)) return { kind: "sub", id: n.id };
+      if (isInk(n)) return { kind: "ink", id: n.id };
+      if (isInlineNode(n)) return { kind: "inline", id: n.id };
       if (n.type === "group") return { kind: "group", id: n.id };
       if (n.type === "text") return { kind: "note", id: n.id };
       return { kind: "other", id: n.id };
@@ -323,18 +367,28 @@ export default function BoardCanvas(p: BoardCanvasProps) {
   };
 
   const openMenu = (target: MenuTarget, client: Pt) => {
-    // 오른쪽 클릭한 것을 고른다 — 메뉴가 무엇에 대한 것인지 보이게.
-    if (target.kind === "edge") {
-      p.setSelEdge(target.id);
-    } else if (target.kind !== "space" && !selSet.has(target.id)) {
-      p.setSel([target.id]);
+    // 오른쪽 클릭한 것을 고른다 — 메뉴가 무엇에 대한 것인지 보이게. 고른 여럿 중 하나면 그 여럿의 메뉴.
+    let t = target;
+    if (t.kind === "edge") {
+      p.setSelEdge(t.id);
+    } else if (t.kind !== "space" && t.kind !== "multi") {
+      if (selSet.has(t.id) && sel.length > 1) t = { kind: "multi", ids: sel };
+      else if (!selSet.has(t.id)) p.setSel([t.id]);
     }
-    p.onMenu(target, client, toCanvas(client.x, client.y));
+    p.onMenu(t, client, toCanvas(client.x, client.y));
   };
 
-  /** 메뉴 키 · Shift+F10 — 고른 노드(하나) · 선의 메뉴를 그 가운데에, 없으면 화면 가운데의 빈 곳 메뉴. */
+  /** 메뉴 키 · Shift+F10 — 고른 노드(하나 · 여럿) · 선의 메뉴를 그 가운데에, 없으면 화면 가운데의 빈 곳 메뉴. */
   const openKeyboardMenu = () => {
     const d = docRef.current;
+    if (sel.length > 1) {
+      const set = new Set(sel);
+      const r = bounds(d.nodes.filter((n) => set.has(n.id)));
+      if (r) {
+        openMenu({ kind: "multi", ids: sel }, toClient({ x: r.x + r.w / 2, y: r.y + Math.min(r.h / 2, 40) }));
+        return;
+      }
+    }
     const one = sel.length === 1 ? byIdRef.current.get(sel[0]) : undefined;
     if (one) {
       const c = toClient({ x: one.x + one.width / 2, y: one.y + Math.min(one.height / 2, 40) });
@@ -359,7 +413,18 @@ export default function BoardCanvas(p: BoardCanvasProps) {
    * 않는다). 다른 버튼으로 끄는 중에 누른 것은 무시한다.
    */
   const onDownCapture = (e: RME) => {
+    p.onHover(null);
     const isRight = e.button === 2 || (e.button === 0 && e.ctrlKey && IS_MAC);
+    // 선 도구 — 카드 · 영역 · 선 위에서도 획을 시작한다(자식은 이 누름을 보지 않는다).
+    if (!isRight && e.button === 0 && tool === "pen" && !isField(e.target)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (gesture.current !== null) return;
+      boxRef.current?.focus({ preventScroll: true });
+      setEdit(null);
+      startInk(e);
+      return;
+    }
     if (!isRight && e.button !== 1) {
       if (gesture.current !== null) {
         e.preventDefault();
@@ -438,28 +503,53 @@ export default function BoardCanvas(p: BoardCanvasProps) {
       );
       return;
     }
-    if (e.shiftKey) {
-      const base = sel;
-      track(
-        e,
-        (ev) => {
-          const b = toCanvas(ev.clientX, ev.clientY);
-          setDrag({ kind: "marquee", a: at, b });
-          const r = { x: Math.min(at.x, b.x), y: Math.min(at.y, b.y), w: Math.abs(b.x - at.x), h: Math.abs(b.y - at.y) };
-          const hit = docRef.current.nodes.filter((n) => hits(rectOf(n), r)).map((n) => n.id);
-          p.setSel([...new Set([...base, ...hit])]);
-        },
-        () => setDrag(null),
-      );
-      return;
-    }
-    panWith(e, (moved) => {
-      if (!moved) {
-        p.setSel([]);
-        p.setSelEdge(null);
-        if (tool !== "select") p.setTool("select");
-      }
-    });
+    // 왼쪽 끌기 = 범위 선택. Ctrl(⌘) · Shift 를 누르고 있으면 지금 고른 것에 더한다. 끌지 않고 떼면 선택 해제.
+    const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+    const base = additive ? sel : [];
+    track(
+      e,
+      (ev) => {
+        const b = toCanvas(ev.clientX, ev.clientY);
+        setDrag({ kind: "marquee", a: at, b });
+        const hit = marqueeHits(docRef.current.nodes, normRect(at, b));
+        p.setSel([...new Set([...base, ...hit])]);
+      },
+      (moved) => {
+        setDrag(null);
+        if (!moved && !additive) {
+          p.setSel([]);
+          p.setSelEdge(null);
+        }
+      },
+    );
+  };
+
+  /** 자유선 한 획 — 끌었을 때만 노드 하나(점만 찍으면 없다). 도구는 선으로 남는다. */
+  const startInk = (e: RME) => {
+    const pts: Pt[] = [toCanvas(e.clientX, e.clientY)];
+    const add = (ev: { clientX: number; clientY: number }) => {
+      const q = toCanvas(ev.clientX, ev.clientY);
+      const last = pts[pts.length - 1];
+      if (Math.hypot(q.x - last.x, q.y - last.y) < INK_STEP_PX / camRef.current.zoom) return false;
+      pts.push(q);
+      return true;
+    };
+    track(
+      e,
+      (ev) => {
+        if (add(ev)) setDrag({ kind: "ink", pts: pts.slice() });
+      },
+      (moved, ev) => {
+        setDrag(null);
+        if (!moved) return;
+        add(ev);
+        const line = simplifyStroke(pts, INK_EPS_PX / camRef.current.zoom);
+        if (line.length < 2) return;
+        const n = inkNode(line, p.inkWidth, p.color);
+        p.begin();
+        commit({ ...docRef.current, nodes: [...docRef.current.nodes, n] });
+      },
+    );
   };
 
   const addNote = (at: Pt) => {
@@ -520,28 +610,18 @@ export default function BoardCanvas(p: BoardCanvasProps) {
     if (edit?.id === n.id) return;
     setEdit(null);
     p.setSelEdge(null);
-    if (tool === "line") {
-      startEdge(e, n.id);
-      return;
-    }
     if (tool !== "select") p.setTool("select");
-    if (e.shiftKey) {
+    // Ctrl(⌘) · Shift+클릭 = 지금 고른 것은 그대로 두고 이것만 넣기 · 빼기(끌지 않는다).
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
       p.setSel(selSet.has(n.id) ? sel.filter((x) => x !== n.id) : [...sel, n.id]);
       return;
     }
-    const ids = selSet.has(n.id) ? sel : [n.id];
-    if (!selSet.has(n.id)) p.setSel(ids);
+    const already = selSet.has(n.id);
+    const ids = already ? sel : [n.id];
+    if (!already) p.setSel(ids);
     // 영역을 옮기면 안에 든 것도, 업무 카드를 옮기면 그 서브업무 카드도 함께.
     const d0 = docRef.current;
-    const moving = new Set(ids);
-    for (const id of ids) {
-      const g = d0.nodes.find((x) => x.id === id);
-      if (g?.type === "group") for (const c of contained(d0, g)) moving.add(c.id);
-    }
-    for (const id of [...moving]) {
-      const tid = taskIdOf({ id });
-      if (tid) for (const s of subsOf(d0.nodes, tid)) moving.add(s.id);
-    }
+    const moving = movingSet(d0, ids);
     const start = new Map(d0.nodes.filter((x) => moving.has(x.id)).map((x) => [x.id, { x: x.x, y: x.y }]));
     track(
       e,
@@ -561,7 +641,10 @@ export default function BoardCanvas(p: BoardCanvasProps) {
           }),
         });
       },
-      () => {},
+      (moved) => {
+        // 고른 여럿 중 하나를 끌지 않고 눌렀다 — 그것 하나만 남긴다.
+        if (!moved && already && sel.length > 1) p.setSel([n.id]);
+      },
     );
   };
 
@@ -691,6 +774,10 @@ export default function BoardCanvas(p: BoardCanvasProps) {
       p.onOpenSub(n.id);
       return;
     }
+    if (isInlineNode(n)) {
+      p.onInlineDetail(n.id);
+      return;
+    }
     if (n.type === "text") setEdit({ id: n.id, kind: "text" });
     else if (n.type === "group") setEdit({ id: n.id, kind: "label" });
   };
@@ -716,12 +803,34 @@ export default function BoardCanvas(p: BoardCanvasProps) {
       p.setSel(doc.nodes.map((n) => n.id));
       return;
     }
+    // 겹침 순서 — 자판 배열과 무관하게 키 자리(`code`)로.
+    if (mod && (e.code === "BracketRight" || e.code === "BracketLeft")) {
+      e.preventDefault();
+      if (!sel.length) return;
+      const op: StackOp = e.code === "BracketRight" ? (e.shiftKey ? "front" : "forward") : e.shiftKey ? "back" : "backward";
+      const next = restack(docRef.current, sel, op);
+      if (next === docRef.current) return;
+      p.begin();
+      commit(next);
+      return;
+    }
+    if (!mod && !e.altKey && ARROWS[e.key] && sel.length) {
+      e.preventDefault();
+      const [ux, uy] = ARROWS[e.key];
+      const step = e.shiftKey ? NUDGE_BIG : NUDGE;
+      const now = performance.now();
+      if (now - nudgeAt.current > NUDGE_MS) p.begin();
+      nudgeAt.current = now;
+      commit(translate(docRef.current, movingSet(docRef.current, sel), ux * step, uy * step));
+      return;
+    }
     if (!mod && !e.altKey) {
       const k = e.key.toLowerCase();
-      const hot: Record<string, Tool> = { v: "select", n: "note", a: "area", l: "line" };
+      const hot: Record<string, Tool> = { v: "select", n: "note", a: "area", l: "pen" };
       if (hot[k]) {
         e.preventDefault();
-        p.setTool(hot[k]);
+        // 켜 둔 도구를 다시 누르면 끈다(선택으로).
+        p.setTool(tool === hot[k] ? "select" : hot[k]);
         return;
       }
     }
@@ -739,6 +848,9 @@ export default function BoardCanvas(p: BoardCanvasProps) {
       removeSelected();
     }
   };
+
+  /** 마지막으로 화살표로 옮긴 때 — 연달아 누르면 되돌리기 지점을 다시 찍지 않는다. */
+  const nudgeAt = useRef(0);
 
   const removeSelected = () => {
     const d0 = docRef.current;
@@ -859,7 +971,7 @@ export default function BoardCanvas(p: BoardCanvasProps) {
         minHeight: 0,
         overflow: "hidden",
         outline: "none",
-        cursor: panning ? "grabbing" : tool === "note" ? "copy" : tool === "area" || tool === "line" ? "crosshair" : "default",
+        cursor: panning ? "grabbing" : tool === "note" ? "copy" : tool === "area" || tool === "pen" ? "crosshair" : "default",
         background: "#fbfaf7",
         backgroundImage: "radial-gradient(#e2ded6 1px,transparent 1px)",
         // 점 격자도 카메라를 따라간다 — 서 있으면 팬이 "카드가 움직인다" 로 읽힌다.
@@ -995,28 +1107,39 @@ export default function BoardCanvas(p: BoardCanvasProps) {
         )}
 
         {cards.map((n) => {
+          const selected = selSet.has(n.id);
+          if (isInk(n)) return <InkShape key={n.id} n={n} selected={selected} inv={inv} onDown={(e) => onNodeDown(e, n)} />;
           const t = p.tasks.get(n.id);
           const sub = parseSubId(n.id);
           const parent = sub ? p.tasks.get(`${TASK_PREFIX}${sub.taskId}`) : undefined;
-          const selected = selSet.has(n.id);
+          const inline = isInlineNode(n);
           return (
             <NodeShell
               key={n.id}
               n={n}
               sub={!!sub}
+              inline={inline}
               selected={selected}
               snap={snapNow?.id === n.id}
               fresh={p.fresh.has(n.id)}
               dim={t ? p.dimmed(t) : parent ? p.dimmed(parent) : false}
               onDown={(e) => onNodeDown(e, n)}
               onDouble={(e) => onNodeDouble(e, n)}
-              onEnter={() => setHover(n.id)}
-              onLeave={() => setHover(null)}
+              onEnter={() => {
+                setHover(n.id);
+                if (inline && !drag && !panning) p.onHover(n.id);
+              }}
+              onLeave={() => {
+                setHover(null);
+                if (inline) p.onHover(null);
+              }}
               onResize={(e, dir) => onResizeDown(e, n, dir)}
               inv={inv}
             >
               {t ? (
                 <TaskCard t={t} onStatus={p.onStatus} onCategory={p.onCategory} />
+              ) : inline ? (
+                p.renderInline(n)
               ) : sub ? (
                 <SubCard title={subTitle(sub.rel)} parent={parent?.title} info={p.subInfo.get(n.id)} />
               ) : n.type === "text" ? (
@@ -1045,7 +1168,7 @@ export default function BoardCanvas(p: BoardCanvasProps) {
         {hover &&
           !drag &&
           !panning &&
-          (tool === "select" || tool === "line") &&
+          tool === "select" &&
           (() => {
             const n = byId.get(hover);
             if (!n || edit?.id === n.id || !canLink(n)) return null;
@@ -1116,6 +1239,19 @@ export default function BoardCanvas(p: BoardCanvasProps) {
               }),
             )}
 
+        {drag?.kind === "ink" && (
+          <svg width={1} height={1} style={{ position: "absolute", left: 0, top: 0, overflow: "visible", pointerEvents: "none", zIndex: 6 }}>
+            <path
+              d={inkPath(drag.pts)}
+              stroke={colorOf(p.color)?.bd ?? INK_COLOR}
+              strokeWidth={p.inkWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              fill="none"
+            />
+          </svg>
+        )}
+
         {dragRect && (
           <div
             style={{
@@ -1138,10 +1274,6 @@ export default function BoardCanvas(p: BoardCanvasProps) {
 
 function normRect(a: Pt, b: Pt): Rect {
   return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) };
-}
-
-function hits(a: Rect, b: Rect): boolean {
-  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 }
 
 function withLabel(e: CanvasEdge, v: string): CanvasEdge {
@@ -1206,6 +1338,7 @@ function Handles({ onDown, inv, w, h }: { onDown: (e: RME, dir: Dir) => void; in
 function NodeShell({
   n,
   sub,
+  inline,
   selected,
   snap,
   fresh,
@@ -1220,6 +1353,8 @@ function NodeShell({
 }: {
   n: CanvasNode;
   sub: boolean;
+  /** 인라인 템플릿 카드 — 텍스트 노드지만 메모처럼 칠하지 않는다. */
+  inline: boolean;
   selected: boolean;
   /** 끄는 선의 끝이 여기에 붙는다. */
   snap: boolean;
@@ -1234,8 +1369,8 @@ function NodeShell({
   children: ReactNode;
 }) {
   const c = colorOf(n.color);
-  const note = n.type === "text";
-  const bd = selected || snap ? "#3a6fd8" : (c?.bd ?? (note ? "#e8dfb8" : sub ? "#d3dcef" : "#ddd8cf"));
+  const note = n.type === "text" && !inline;
+  const bd = selected || snap ? "#3a6fd8" : (c?.bd ?? (note ? "#e8dfb8" : sub ? "#d3dcef" : inline ? "#c9d7f2" : "#ddd8cf"));
   return (
     <div
       data-node={n.id}
@@ -1252,7 +1387,7 @@ function NodeShell({
         height: n.height,
         boxSizing: "border-box",
         borderRadius: 7,
-        background: note ? (c?.bg ?? "#fffdf5") : sub ? "#fbfcff" : "#fff",
+        background: note ? (c?.bg ?? "#fffdf5") : sub ? "#fbfcff" : inline ? (c?.bg ?? "#fbfdff") : "#fff",
         border: `${selected ? 2 : 1}px ${sub && !selected ? "dashed" : "solid"} ${bd}`,
         boxShadow: snap
           ? "0 0 0 4px rgba(58,111,216,.28)"
@@ -1264,11 +1399,54 @@ function NodeShell({
         opacity: dim ? 0.28 : 1,
         transition: "opacity 160ms linear, box-shadow 600ms ease-out",
         cursor: "grab",
-        zIndex: selected ? 2 : 1,
+        // 겹침 순서는 그리는 순서(노드 배열)가 정한다 — 고른 카드도 끌어올리지 않는다. z-index 를 두지 않아 고른 카드의
+        // 크기 손잡이는 쌓임 맥락에 갇히지 않고 위에 뜬다.
       }}
     >
       <div style={{ position: "absolute", inset: 0, overflow: "hidden", borderRadius: 6 }}>{children}</div>
       {selected && <Handles onDown={onResize} inv={inv} w={n.width} h={n.height} />}
+    </div>
+  );
+}
+
+/**
+ * 자유선 — 획 위만 눌린다(상자의 빈 곳은 아래가 그대로 눌린다). 고르면 점선 테두리, 크기 손잡이는 없다.
+ */
+function InkShape({ n, selected, inv, onDown }: { n: CanvasNode; selected: boolean; inv: number; onDown: (e: RME) => void }) {
+  const d = inkPath(inkPoints(n));
+  const w = inkWidthOf(n);
+  const col = colorOf(n.color)?.bd ?? INK_COLOR;
+  return (
+    <div
+      style={{ position: "absolute", left: n.x, top: n.y, width: n.width, height: n.height, pointerEvents: "none" }}
+    >
+      {selected && (
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            boxSizing: "border-box",
+            border: `${Math.max(1, 1.5 * inv)}px dashed #3a6fd8`,
+            borderRadius: 4,
+            background: "rgba(58,111,216,.04)",
+          }}
+        />
+      )}
+      <svg width={n.width} height={n.height} style={{ position: "absolute", left: 0, top: 0, overflow: "visible", pointerEvents: "none" }}>
+        <path d={d} stroke={col} strokeWidth={w} strokeLinecap="round" strokeLinejoin="round" fill="none" />
+        <path
+          data-node={n.id}
+          d={d}
+          stroke="transparent"
+          strokeWidth={Math.max(w + 10, 14 * inv)}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          fill="none"
+          onMouseDown={onDown}
+          onDoubleClick={(e) => e.stopPropagation()}
+          style={{ pointerEvents: "stroke", cursor: "grab" }}
+        />
+      </svg>
     </div>
   );
 }

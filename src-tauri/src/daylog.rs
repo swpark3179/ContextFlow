@@ -594,7 +594,6 @@ fn upsert_template(conn: &Connection, vault: &str, t: InlineTemplate) -> Result<
 }
 
 /// 템플릿으로 한 줄 남긴다 — 자유 항목이라 같은 날 몇 번이든 따로 쌓인다(접히지 않는다).
-#[allow(clippy::too_many_arguments)]
 fn insert_inline(
     conn: &Connection,
     vault: &str,
@@ -603,6 +602,21 @@ fn insert_inline(
     tpl_id: &str,
     title: &str,
     vals: &serde_json::Value,
+) -> Result<DayEntry> {
+    insert_inline_with(conn, vault, day, at, tpl_id, title, vals, "")
+}
+
+/// `insert_inline` 에 본문(상세 내용)까지 — 업무 보드의 인라인 템플릿 카드가 [상세 입력] 으로 남길 때.
+#[allow(clippy::too_many_arguments)]
+fn insert_inline_with(
+    conn: &Connection,
+    vault: &str,
+    day: &str,
+    at: &str,
+    tpl_id: &str,
+    title: &str,
+    vals: &serde_json::Value,
+    body: &str,
 ) -> Result<DayEntry> {
     let exists: Option<String> = conn
         .query_row(
@@ -621,7 +635,7 @@ fn insert_inline(
     let now = crate::vault::now_stamp();
     let sql = format!(
         "INSERT INTO entries (day, vault_root, folder, title, body, at, seq, created_at, updated_at, tpl_id, vals_json)
-         VALUES (:day, :vault, NULL, :title, '', :at,
+         VALUES (:day, :vault, NULL, :title, :body, :at,
                  (SELECT IFNULL(MAX(seq), 0) + 1 FROM entries WHERE vault_root = :vault AND day = :day),
                  :now, :now, :tpl, :vals)
          RETURNING {SELECT_COLS}"
@@ -632,6 +646,7 @@ fn insert_inline(
             ":day": day,
             ":vault": vault,
             ":title": title,
+            ":body": body,
             ":at": at,
             ":now": now,
             ":tpl": tpl_id,
@@ -639,6 +654,25 @@ fn insert_inline(
         },
         row_to_entry,
     )?)
+}
+
+/// 템플릿으로 남긴 줄의 내용 · 칸 값 · 본문을 고친다 — 업무 보드의 인라인 카드를 [상세 수정] 할 때. **`seq` 는
+/// 건드리지 않는다**(`edit_day_entry` 와 같은 까닭). 날짜 · 템플릿 · 시각도 그대로다. 없는 줄(지워졌다) · 템플릿
+/// 줄이 아닌 것은 `not_found`.
+fn edit_inline(conn: &Connection, id: i64, title: &str, vals: &serde_json::Value, body: &str) -> Result<DayEntry> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(AppError::new("invalid", "기록할 내용이 비어 있습니다"));
+    }
+    let sql = format!(
+        "UPDATE entries SET title = ?1, vals_json = ?2, body = ?3, updated_at = ?4
+         WHERE id = ?5 AND tpl_id IS NOT NULL
+         RETURNING {SELECT_COLS}"
+    );
+    let now = crate::vault::now_stamp();
+    conn.query_row(&sql, (title, vals.to_string(), body, &now, id), row_to_entry)
+        .optional()?
+        .ok_or_else(|| AppError::new("not_found", "이미 지워진 기록입니다"))
 }
 
 fn count_inline(conn: &Connection, vault: &str) -> Result<Vec<InlineCount>> {
@@ -695,8 +729,20 @@ pub fn record_inline(
     tpl_id: String,
     title: String,
     vals: serde_json::Value,
+    body: Option<String>,
 ) -> Result<DayEntry> {
-    state.with(|conn| insert_inline(conn, &vault, &day, &at, &tpl_id, &title, &vals))
+    state.with(|conn| insert_inline_with(conn, &vault, &day, &at, &tpl_id, &title, &vals, body.as_deref().unwrap_or("")))
+}
+
+#[tauri::command]
+pub fn edit_inline_entry(
+    state: tauri::State<'_, DayLog>,
+    id: i64,
+    title: String,
+    vals: serde_json::Value,
+    body: String,
+) -> Result<DayEntry> {
+    state.with(|conn| edit_inline(conn, id, &title, &vals, &body))
 }
 
 /// 템플릿 · 날짜별 건수 — 통계 카드 · 도크 칩의 "오늘 ×N" · 누적이 이것으로 센다.
@@ -1067,6 +1113,31 @@ mod tests {
         // 없는 템플릿 · 빈 내용은 받지 않는다.
         assert!(insert_inline(&conn, V, DAY, "09:00", "tpl-none", "x", &vals).is_err());
         assert!(insert_inline(&conn, V, DAY, "09:00", &t.id, "  ", &vals).is_err());
+    }
+
+    #[test]
+    fn inline_records_carry_a_body_and_edit_in_place() {
+        let conn = db();
+        let t = tpl(&conn, "DNS 매핑");
+        let vals = serde_json::json!({"도메인": "a.com"});
+        let first = insert_inline_with(&conn, V, DAY, "09:00", &t.id, "a.com 맵핑", &vals, "요청: 김").unwrap();
+        assert_eq!(first.body, "요청: 김");
+        note(&conn, None, "회의", "09:30");
+        assert_eq!(titles(&conn, DAY), ["회의", "a.com 맵핑"]);
+        // 고쳐도 순서 · 날짜 · 시각 · 템플릿은 그대로.
+        let vals2 = serde_json::json!({"도메인": "b.com"});
+        let e = edit_inline(&conn, first.id, " b.com 맵핑 ", &vals2, "요청: 이").unwrap();
+        assert_eq!((e.title.as_str(), e.body.as_str(), e.at.as_str(), e.day.as_str()), ("b.com 맵핑", "요청: 이", "09:00", DAY));
+        assert_eq!(e.vals, Some(vals2));
+        assert_eq!(e.tpl_id.as_deref(), Some(t.id.as_str()));
+        assert_eq!(titles(&conn, DAY), ["회의", "b.com 맵핑"]);
+        // 템플릿 줄이 아닌 것 · 지워진 줄 · 빈 내용은 고치지 않는다.
+        let free = note(&conn, None, "자유", "10:00");
+        assert!(edit_inline(&conn, free.id, "x", &vals, "").is_err());
+        conn.execute("DELETE FROM entries WHERE id = ?1", (first.id,)).unwrap();
+        let gone = edit_inline(&conn, first.id, "x", &vals, "").unwrap_err();
+        assert_eq!(gone.kind, "not_found");
+        assert!(edit_inline(&conn, free.id, "  ", &vals, "").is_err());
     }
 
     /// v2 시절의 DB 가 그대로 v3 로 올라간다 — 기록은 남고 인라인 열 · 표만 생긴다.

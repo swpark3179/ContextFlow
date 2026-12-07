@@ -65,6 +65,15 @@ export function upsertEntry(log: DayLog, day: string, row: DayEntry): DayLog {
   return { day, entries: [row, ...rest] };
 }
 
+/**
+ * 고친 줄을 제자리에 바꿔 끼운다 — 순서는 그대로(제목 · 내용만 고친 줄이 맨 위로 튀어 오르지 않게). 화면 목록이
+ * 그 날짜가 아니거나 그 줄이 없으면 그대로 둔다.
+ */
+export function replaceEntry(log: DayLog, row: DayEntry): DayLog {
+  if (log.day !== row.day || !log.entries.some((e) => e.id === row.id)) return log;
+  return { ...log, entries: log.entries.map((e) => (e.id === row.id ? row : e)) };
+}
+
 export function removeEntry(log: DayLog, id: number): DayLog {
   return { ...log, entries: log.entries.filter((e) => e.id !== id) };
 }

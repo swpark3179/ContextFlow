@@ -488,6 +488,7 @@ export const saveInlineTemplate = (vault: string, template: InlineTemplate) =>
 /** 기록이 있으면 거절한다(보관하라는 사유). */
 export const deleteInlineTemplate = (vault: string, id: string) => invoke<void>("delete_inline_template", { vault, id });
 /** 템플릿으로 한 줄 남긴다 — 오늘의 한일 자유 항목이 된다. */
+/** `body` 는 상세 내용(오늘의 한일 줄의 본문) — 업무 보드의 인라인 카드가 쓴다. 없으면 빈 본문. */
 export const recordInline = (
   vault: string,
   day: string,
@@ -495,7 +496,14 @@ export const recordInline = (
   tplId: string,
   title: string,
   vals: Record<string, string>,
-) => invoke<DayEntry>("record_inline", { vault, day, at, tplId, title, vals });
+  body?: string,
+) => invoke<DayEntry>("record_inline", { vault, day, at, tplId, title, vals, body: body ?? null });
+/**
+ * 템플릿으로 남긴 줄의 내용 · 칸 값 · 본문을 고친다. 날짜 · 시각 · 그날 목록의 순서는 그대로다. 지워진 줄이면
+ * `not_found` 로 실패한다.
+ */
+export const editInlineEntry = (id: number, title: string, vals: Record<string, string>, body: string) =>
+  invoke<DayEntry>("edit_inline_entry", { id, title, vals, body });
 export const inlineCounts = (vault: string) => invoke<InlineCount[]>("inline_counts", { vault });
 export const inlineRecords = (vault: string, tplId: string, limit?: number) =>
   invoke<DayEntry[]>("inline_records", { vault, tplId, limit: limit ?? null });

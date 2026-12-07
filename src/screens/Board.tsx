@@ -7,8 +7,15 @@
  * 목록에서처럼 보드에서도 빠진다(파일에서도 걷는다) — 그 업무에 선으로 이어 둔 메모는 완료할 때 업무 폴더의
  * `업무 보드 메모.md` 로 옮겨 적힌다(`useStore` `snapshotBoardMemos`).
  *
- * 오른쪽 클릭은 그 자리의 메뉴(`BoardMenu`) — 업무 · 서브업무 · 메모 · 선 · 영역 · 빈 곳마다 다르다. 카테고리
- * 영역 안에서 [새 업무] 를 고르면 만든 카드가 그 자리에 놓인다(`boardPlace`). 보드에서 만든 업무는 보드에 남는다.
+ * 오른쪽 클릭은 그 자리의 메뉴(`BoardMenu`) — 업무 · 서브업무 · 메모 · 선 · 영역 · 인라인 카드 · 자유선 · 빈 곳 ·
+ * 여럿을 고른 채마다 다르다. 카테고리 영역 안에서 [새 업무] 를 고르면 만든 카드가 그 자리에 놓인다(`boardPlace`).
+ * 보드에서 만든 업무는 보드에 남는다. 노드마다 겹침 순서(맨 앞 · 앞 · 뒤 · 맨 뒤)가 있다.
+ *
+ * 왼쪽 버튼은 선택 — 누르면 고르고, 빈 곳을 끌면 범위 선택, Ctrl+클릭은 넣기 · 빼기, 고른 것은 끌기 · 화살표로
+ * 함께 움직인다. [선] 은 자유선 도구(켜 둔 동안 한 번 끌 때마다 획 하나).
+ *
+ * 인라인 템플릿 카드는 빈 곳 · 카테고리 영역의 우클릭으로 놓는다. [상세 입력] 을 저장하면 오늘의 한일 인라인 기록이
+ * 되고(카드가 그 줄 id 를 든다), 다시 고치면 같은 줄을 고친다. 메모는 우클릭 → [오늘의 한일에 한 줄로].
  *
  * 문서는 Vault 루트의 `업무 보드.canvas` 다. 손대기 전에는 쓰지 않는다 — 처음 열면 카테고리 열로 늘어놓은
  * 보드를 보여 줄 뿐이고, 무엇이든 옮기거나 그리면 그때 파일이 생긴다. 바뀌면 600ms 뒤, 화면을 떠날 때와 업무를
@@ -20,19 +27,29 @@ import * as api from "../lib/api";
 import type { TaskMeta } from "../lib/api";
 import {
   BOARD_FILE,
+  INK_WIDTHS,
   PRESETS,
   TASK_PREFIX,
+  arrangeGrid,
   bounds,
   catKeyOf,
   dockSub,
+  dropCard,
   fitView,
   initialBoard,
+  inkWidthOf,
+  inlineNode,
+  inlineOf,
+  isInk,
   isLive,
   isSubNode,
   isTaskNode,
+  memoLine,
   parseCanvas,
   parseSubId,
   relayout,
+  restack,
+  restrokeInk,
   serializeCanvas,
   subFile,
   subNodeId,
@@ -42,24 +59,33 @@ import {
   taskIdOf,
   taskNodeId,
   topCategory,
+  withInline,
   zoomAt,
   type Camera,
   type CanvasDoc,
   type CanvasNode,
   type End,
+  type InlineData,
+  type StackOp,
 } from "../lib/board";
 import { label as catLabel } from "../lib/category";
+import type { DayEntry } from "../lib/daylog";
 import { normalizeStatus, statusOf, TOAST } from "../lib/design";
-import { joinPath } from "../lib/format";
+import { joinPath, today } from "../lib/format";
 import { Box, Input, Popover } from "../lib/ui";
 import BoardCanvas, { type BoardCanvasHandle, type MenuTarget, type Tool } from "../components/BoardCanvas";
+import { InlineCard, type InlineState } from "../components/BoardCards";
+import { InlineDetailModal, InlineTip } from "../components/BoardInline";
 import BoardMenu, { type BoardMenuActions, type BoardMenuAt } from "../components/BoardMenu";
 import CategoryPicker from "../components/CategoryPicker";
+import { useInline } from "../store/inlineStore";
 import { emptyNewTask, isArchived, registerBoardFlush, reportObsidianOpen, useStore } from "../store/useStore";
 
 const SAVE_MS = 600;
 const UNDO_CAP = 40;
 const FRESH_MS = 1400;
+/** 인라인 카드에 이만큼 머물면 툴팁. */
+const TIP_MS = 400;
 
 /** 세션 동안 기억하는 카메라 — Vault 마다. 처음 열 때는 전체 보기. */
 const camMemo = new Map<string, Camera>();
@@ -68,11 +94,13 @@ type StatusFilter = "all" | "in-progress" | "on-hold";
 type Pop = { kind: "status" | "category"; t: TaskMeta; x: number; y: number };
 
 const TOOLS: { key: Tool; label: string; hint: string }[] = [
-  { key: "select", label: "선택", hint: "V — 고르기 · 옮기기 · 크기" },
+  { key: "select", label: "선택", hint: "V — 누르기 = 고르기 · 빈 곳 끌기 = 범위 선택 · Ctrl+클릭 = 넣기/빼기" },
   { key: "note", label: "메모", hint: "N — 눌러서 메모 · 주석" },
   { key: "area", label: "영역", hint: "A — 끌어서 사각 영역(안에 든 것과 함께 움직인다)" },
-  { key: "line", label: "선", hint: "L — 카드에서 카드로 끌어 잇기" },
+  { key: "pen", label: "선", hint: "L — 끌어서 자유선(한 번 끌기 = 한 획) · 다시 누르면 끄기" },
 ];
+
+const INK_NAMES: Record<number, string> = { 2: "가늘게", 4: "보통", 8: "굵게" };
 
 function matches(t: TaskMeta, q: string): boolean {
   if (!q) return true;
@@ -113,6 +141,8 @@ export default function Board() {
 
   const [tool, setTool] = useState<Tool>("select");
   const [color, setColor] = useState<string | undefined>(undefined);
+  /** 자유선의 굵기 — 새로 긋는 획의 굵기이자, 고른 자유선에 곧바로 칠하는 값. */
+  const [inkWidth, setInkWidthState] = useState(4);
   const [sel, setSelState] = useState<string[]>([]);
   const [selEdge, setSelEdge] = useState<string | null>(null);
   const [cam, setCamState] = useState<Camera>(() => camMemo.get(vault) ?? { zoom: 1, panX: 40, panY: 40 });
@@ -135,6 +165,11 @@ export default function Board() {
   const [menu, setMenu] = useState<(BoardMenuAt & { cam: Camera }) | null>(null);
   /** 서브업무 카드 정보를 다시 읽으라는 신호 — 창에 돌아올 때. */
   const [infoTick, setInfoTick] = useState(0);
+  /** 상세 입력 대화상자를 연 인라인 카드. */
+  const [detail, setDetail] = useState<string | null>(null);
+  /** 머문 인라인 카드의 툴팁. */
+  const [tip, setTip] = useState<{ id: string; rect: DOMRect } | null>(null);
+  const tipTimer = useRef(0);
 
   const freshTimer = useRef(0);
   /** 방금 놓인 카드를 한 번 빛낸다. */
@@ -329,10 +364,92 @@ export default function Board() {
     };
   }, [subKey, vault, infoTick]);
 
-  // 화면이 움직이면(휠 · 줌 단추 · 전체 보기) 메뉴는 가리키던 자리를 잃는다.
+  // -- 인라인 템플릿 카드 — 템플릿 · 기록 상태 ------------------------------------------
+  const templates = useInline((x) => x.templates);
+  useEffect(() => {
+    void useInline.getState().load();
+  }, [vault]);
+  const tplById = useMemo(() => new Map(templates.map((t) => [t.id, t])), [templates]);
+  const inlineCards = useMemo(() => {
+    const out: [string, InlineData][] = [];
+    for (const n of doc?.nodes ?? []) {
+      const d = inlineOf(n);
+      if (d) out.push([n.id, d]);
+    }
+    return out;
+  }, [doc?.nodes]);
+  const dayLog = s.dayLog;
+  /** 오늘이 아닌 날짜에 남긴 카드의 그날 기록 — 날짜마다 한 번 읽는다(못 읽으면 `null`: 있다고 믿는다). */
+  const pastDays = useMemo(
+    () =>
+      [...new Set(inlineCards.map(([, d]) => (d.entry !== null ? d.day : null)).filter((d): d is string => !!d && d !== dayLog.day))]
+        .sort()
+        .join(","),
+    [inlineCards, dayLog.day],
+  );
+  const [pastRows, setPastRows] = useState<Map<string, DayEntry[] | null>>(() => new Map());
+  useEffect(() => {
+    if (!pastDays) return;
+    let alive = true;
+    void Promise.all(
+      pastDays.split(",").map(async (day): Promise<[string, DayEntry[] | null]> => {
+        try {
+          return [day, await api.dayEntries(vault, day)];
+        } catch {
+          return [day, null];
+        }
+      }),
+    ).then((list) => {
+      if (alive) setPastRows((m) => new Map([...m, ...list]));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [pastDays, vault, infoTick]);
+  /**
+   * 카드 → 기록 상태와 그 시각. 오늘 기록은 `dayLog` 를 곧바로 본다 — 도크의 ✕ · 토스트의 되돌리기로 지워지면 바로
+   * "기록 없음" 이 된다.
+   */
+  const inlineInfo = useMemo(() => {
+    const m = new Map<string, { state: InlineState; at: string | null }>();
+    for (const [id, d] of inlineCards) {
+      if (d.entry === null || !d.day) {
+        m.set(id, { state: "draft", at: null });
+        continue;
+      }
+      const rows = d.day === dayLog.day ? (s.ready ? dayLog.entries : undefined) : pastRows.get(d.day);
+      if (rows === undefined) m.set(id, { state: "loading", at: null });
+      else if (rows === null) m.set(id, { state: "ok", at: null });
+      else {
+        const row = rows.find((r) => r.id === d.entry);
+        m.set(id, row ? { state: "ok", at: row.at } : { state: "gone", at: null });
+      }
+    }
+    return m;
+  }, [inlineCards, dayLog, pastRows, s.ready]);
+  const inlineStates = useMemo(() => new Map([...inlineInfo].map(([k, v]) => [k, v.state])), [inlineInfo]);
+
+  const onHover = (id: string | null) => {
+    window.clearTimeout(tipTimer.current);
+    if (!id) {
+      setTip(null);
+      return;
+    }
+    tipTimer.current = window.setTimeout(() => {
+      const el = boxRef.current?.querySelector(`[data-node="${CSS.escape(id)}"]`);
+      if (el) setTip({ id, rect: el.getBoundingClientRect() });
+    }, TIP_MS);
+  };
+  useEffect(() => () => window.clearTimeout(tipTimer.current), []);
+
+  // 화면이 움직이면(휠 · 줌 단추 · 전체 보기) 메뉴 · 툴팁은 가리키던 자리를 잃는다.
   useEffect(() => {
     if (menu && menu.cam !== cam) setMenu(null);
   }, [cam, menu]);
+  useEffect(() => {
+    window.clearTimeout(tipTimer.current);
+    setTip(null);
+  }, [cam]);
 
   // 처음 그릴 때 한 번 전체 보기.
   useLayoutEffect(() => {
@@ -381,13 +498,12 @@ export default function Board() {
     if (v.length) setSelEdge(null);
   };
 
-  /** 색 — 고른 것에 칠하고, 이후 새로 만드는 것의 색으로도. */
-  const paint = (c: string | undefined) => {
-    setColor(c);
+  /** 색을 칠한다 — 노드 `ids` 와 선 `edge`. */
+  const tintNodes = (ids: string[], edge: string | null, c: string | undefined) => {
     const d = docRef.current;
-    if (!d || (!selLive.length && !edgeLive)) return;
+    if (!d || broken || (!ids.length && !edge)) return;
     begin();
-    const set = new Set(selLive);
+    const set = new Set(ids);
     const tint = <T extends { color?: string }>(x: T): T => {
       const next = { ...x };
       if (c) next.color = c;
@@ -397,8 +513,23 @@ export default function Board() {
     update({
       ...d,
       nodes: d.nodes.map((n) => (set.has(n.id) ? tint(n) : n)),
-      edges: d.edges.map((e) => (e.id === edgeLive ? tint(e) : e)),
+      edges: d.edges.map((e) => (e.id === edge ? tint(e) : e)),
     });
+  };
+  /** 색 — 고른 것에 칠하고, 이후 새로 만드는 것의 색으로도. */
+  const paint = (c: string | undefined) => {
+    setColor(c);
+    tintNodes(selLive, edgeLive, c);
+  };
+
+  /** 자유선 굵기 — 이후 긋는 획의 굵기이고, `ids` 중 자유선에 곧바로. */
+  const setInkWidth = (ids: string[], w: number) => {
+    setInkWidthState(w);
+    const d = docRef.current;
+    const set = new Set(ids);
+    if (!d || broken || !d.nodes.some((n) => set.has(n.id) && isInk(n) && inkWidthOf(n) !== w)) return;
+    begin();
+    update({ ...d, nodes: d.nodes.map((n) => (set.has(n.id) && isInk(n) ? restrokeInk(n, w) : n)) });
   };
 
   /** 선 끝 모양 — 없음 → 화살표 → 양쪽 → 없음. */
@@ -584,8 +715,127 @@ export default function Board() {
     });
   };
 
+  /** 겹침 순서 — 바뀐 것이 없으면(이미 맨 앞 등) 되돌리기 지점도 찍지 않는다. */
+  const restackNodes = (sel: string[], op: StackOp) => {
+    const d = docRef.current;
+    if (!d || broken) return;
+    const next = restack(d, sel, op);
+    if (next === d) return;
+    begin();
+    update(next);
+  };
+
+  /** [격자로 정돈] — 고른 것만. 고르지 않은 것은 그대로. */
+  const arrange = (sel: string[]) => {
+    const d = docRef.current;
+    if (!d || broken) return;
+    const next = arrangeGrid(d, sel);
+    if (next === d) {
+      s.toast("정돈할 것이 없습니다", "따로 놓을 것이 둘 이상이어야 합니다 — 영역에 든 것은 영역을 따라갑니다", TOAST.muted);
+      return;
+    }
+    begin();
+    update(next);
+    s.toast("고른 것을 격자로 정돈했습니다", "고르지 않은 것은 그대로 — Ctrl+Z 로 되돌립니다", TOAST.info, {
+      action: { label: "되돌리기", run: undo },
+    });
+  };
+
+  /** 여럿 지우기 — 업무 카드는 빼고(완료하면 빠진다), 서브업무 카드는 보드에서만 숨긴다. */
+  const removeMany = (sel: string[]) => {
+    const doomed = sel.filter((id) => !isTaskNode({ id }));
+    if (doomed.length < sel.length)
+      s.toast("업무 카드는 지우지 않습니다", "업무를 완료하면 보드와 목록에서 함께 빠집니다", TOAST.muted);
+    if (!dropNodes(doomed)) return;
+    const subs = doomed.filter((id) => isSubNode({ id })).length;
+    if (subs) subsHidden(subs);
+  };
+
+  /** 인라인 템플릿 카드를 놓는다 — 카테고리 영역 안이면 그 열에 들어가 함께 움직인다. 칸은 비고 기록 전. */
+  const addInline = (at: { x: number; y: number }, tplId: string) => {
+    const d = docRef.current;
+    const tpl = tplById.get(tplId);
+    if (!d || !tpl || broken) return;
+    const card = inlineNode(tpl, at);
+    begin();
+    update(dropCard(d, card, at));
+    setSel([card.id]);
+    flash([card.id]);
+  };
+
+  const openDetail = (id: string) => {
+    const n = docRef.current?.nodes.find((x) => x.id === id);
+    const d = n && inlineOf(n);
+    if (!d || broken) return;
+    if (!tplById.has(d.tpl)) {
+      s.toast("템플릿이 지워져 상세 입력을 할 수 없습니다", "카드는 보드에서 지울 수 있습니다 — 남긴 기록은 그대로입니다", TOAST.muted);
+      return;
+    }
+    window.clearTimeout(tipTimer.current);
+    setTip(null);
+    setMenu(null);
+    setDetail(id);
+  };
+
+  /**
+   * 카드의 값을 문서 · 되돌리기 · 다시 하기의 모든 판에 고쳐 넣는다(되돌리기 지점은 찍지 않는다). 카드는 오늘의 한일
+   * 기록을 비추는 것이라, Ctrl+Z 가 카드와 기록의 연결을 끊으면 다음 저장이 같은 일을 두 번 남긴다.
+   */
+  const patchEverywhere = (id: string, f: (n: CanvasNode) => CanvasNode) => {
+    const fix = (d: CanvasDoc): CanvasDoc =>
+      d.nodes.some((n) => n.id === id) ? { ...d, nodes: d.nodes.map((n) => (n.id === id ? f(n) : n)) } : d;
+    undoStack.current = undoStack.current.map(fix);
+    redoStack.current = redoStack.current.map(fix);
+    const cur = docRef.current;
+    if (cur) update(fix(cur));
+  };
+
+  /** 상세 입력 저장 — 기록이 있으면 그 줄을 고치고, 없거나 지워졌으면 오늘 날짜로 새로 남긴다. */
+  const saveInline = async (id: string, vals: Record<string, string>, note: string): Promise<boolean> => {
+    const node = docRef.current?.nodes.find((n) => n.id === id);
+    const data = node && inlineOf(node);
+    const tpl = data && useInline.getState().templates.find((t) => t.id === data.tpl);
+    if (!data || !tpl || broken) return false;
+    const inl = useInline.getState();
+    let row: DayEntry | null = null;
+    if (data.entry !== null && inlineInfo.get(id)?.state !== "gone") {
+      const r = await inl.edit(data.entry, tpl.id, vals, note);
+      if (r === null) return false;
+      if (r === "gone") s.toast("남긴 기록이 지워져 있었습니다", "오늘 날짜로 새로 남깁니다", TOAST.warn);
+      else row = r;
+    }
+    if (!row) row = await inl.record(tpl.id, vals, { body: note });
+    if (!row) return false;
+    const done = row;
+    patchEverywhere(id, (n) => withInline(n, { tpl: tpl.id, vals, note, entry: done.id, day: done.day }, tpl));
+    return true;
+  };
+
+  /** 메모 → 오늘의 한일 한 줄(첫 줄 = 제목, 나머지 = 내용). 같은 제목이 이미 오늘 있으면 먼저 묻는다. */
+  const memoToToday = async (id: string, force = false) => {
+    const n = docRef.current?.nodes.find((x) => x.id === id);
+    const line = memoLine(n?.text);
+    if (!line.title) return;
+    const st = useStore.getState();
+    const dup =
+      st.dayLog.day === today() && st.dayLog.entries.some((e) => !e.folder && !e.tplId && e.title.trim() === line.title);
+    if (dup && !force) {
+      st.toast("이미 오늘의 한일에 있습니다", line.title, TOAST.muted, {
+        action: { label: "그래도 남기기", run: () => void memoToToday(id, true) },
+      });
+      return;
+    }
+    const row = await st.recordTodayLine(line.title, line.body);
+    if (!row) return;
+    st.toast("오늘의 한일에 남겼습니다", line.body ? `${line.title} — 나머지 줄은 내용으로` : line.title, TOAST.ok, {
+      action: { label: "되돌리기", run: () => useStore.getState().dropEntry(row.id) },
+    });
+  };
+
   const onMenu = (target: MenuTarget, client: { x: number; y: number }, at: { x: number; y: number }) => {
     setPop(null);
+    window.clearTimeout(tipTimer.current);
+    setTip(null);
     setMenu({ target, x: client.x, y: client.y, at, cam });
   };
 
@@ -610,6 +860,19 @@ export default function Board() {
     addNote: (at) => handle.current?.addNoteAt(at),
     addArea: (at) => handle.current?.addAreaAt(at),
     fitAll,
+    restack: restackNodes,
+    arrange,
+    addInline,
+    openInlineTemplates: () => {
+      useInline.getState().setTab("inline");
+      s.setScreen("templates");
+    },
+    inlineDetail: openDetail,
+    memoToToday: (id) => void memoToToday(id),
+    setInkWidth,
+    paintNodes: (sel, c) => tintNodes(sel, null, c),
+    removeMany,
+    clearSel: () => setSel([]),
   };
 
   const popAt = (kind: Pop["kind"], t: TaskMeta, at: DOMRect) => {
@@ -627,6 +890,14 @@ export default function Board() {
   const menuNow = menu && targetAlive(menu.target, doc, tasksById) ? menu : null;
 
   const one = selLive.length === 1 ? doc.nodes.find((n) => n.id === selLive[0]) : undefined;
+  const selInks = doc.nodes.filter((n) => isInk(n) && selLive.includes(n.id));
+  const showInk = tool === "pen" || selInks.length > 0;
+  const inkNow = selInks.length && selInks.every((n) => inkWidthOf(n) === inkWidthOf(selInks[0])) ? inkWidthOf(selInks[0]) : selInks.length ? -1 : inkWidth;
+  const detailNode = detail ? doc.nodes.find((n) => n.id === detail) : undefined;
+  const detailData = detailNode ? inlineOf(detailNode) : null;
+  const detailTpl = detailData ? tplById.get(detailData.tpl) : undefined;
+  const tipNode = tip && !menuNow && !detail ? doc.nodes.find((n) => n.id === tip.id) : undefined;
+  const tipData = tipNode ? inlineOf(tipNode) : null;
   const curColor = edgeLive
     ? doc.edges.find((e) => e.id === edgeLive)?.color
     : one
@@ -704,11 +975,23 @@ export default function Board() {
           titles={Object.fromEntries(TOOLS.map((t) => [t.key, t.hint]))}
           value={tool}
           onChange={(v) => {
-            setTool(v as Tool);
+            // 켠 도구를 다시 누르면 끈다(선택으로).
+            setTool(v === tool && v !== "select" ? "select" : (v as Tool));
             boxRef.current?.focus({ preventScroll: true });
           }}
           label="도구"
         />
+        {showInk && (
+          <Seg
+            items={INK_WIDTHS.map((w) => [String(w), INK_NAMES[w] ?? `${w}px`])}
+            titles={Object.fromEntries(
+              INK_WIDTHS.map((w) => [String(w), `자유선 굵기 ${w}px — ${selInks.length ? "고른 자유선에 칠하고, " : ""}새로 긋는 획의 굵기`]),
+            )}
+            value={String(inkNow)}
+            onChange={(v) => setInkWidth(selInks.map((n) => n.id), Number(v))}
+            label="자유선 굵기"
+          />
+        )}
         <div role="radiogroup" aria-label="색" style={{ display: "flex", alignItems: "center", gap: 3 }}>
           <Swatch on={!curColor} onClick={() => paint(undefined)} title="기본 색" />
           {Object.entries(PRESETS).map(([k, c]) => (
@@ -753,6 +1036,7 @@ export default function Board() {
           tool={tool}
           setTool={setTool}
           color={color}
+          inkWidth={inkWidth}
           sel={selLive}
           setSel={setSel}
           selEdge={edgeLive}
@@ -779,6 +1063,12 @@ export default function Board() {
           onNoLink={() =>
             s.toast("서브업무에는 선을 잇지 않습니다", "부모 업무와는 점선으로만 이어 보입니다 — 업무 카드에 이으세요", TOAST.muted)
           }
+          renderInline={(n) => {
+            const d = inlineOf(n);
+            return d ? <InlineCard tpl={tplById.get(d.tpl)} data={d} state={inlineStates.get(n.id) ?? "draft"} /> : null;
+          }}
+          onInlineDetail={openDetail}
+          onHover={onHover}
         />
         {!live.length && !doc.nodes.length && (
           <div
@@ -852,7 +1142,16 @@ export default function Board() {
               다시 잇기 · 더블클릭 = 이름 · 우클릭 = 끝 모양 · 방향 · 지우기
             </>
           ) : (
-            "빈 곳 · 우클릭 끌기 · 휠 = 이동 · Ctrl+휠 = 확대 · 우클릭 = 메뉴 · 더블클릭 = 메모 · Shift+끌기 = 범위 선택 · 카드 변의 점을 끌어 선 · 카드 더블클릭 = 열기"
+            tool === "pen" ? (
+              "끌어서 자유선 — 한 번 끌기 = 한 획 · 점만 찍으면 그리지 않는다 · L 또는 [선] 을 다시 누르면 끄기 · Esc = 선택으로"
+            ) : selLive.length > 1 ? (
+              <>
+                <span style={{ color: "#2f5cbb", fontWeight: 600 }}>{selLive.length}개 선택</span> · 끌기 · 화살표 = 함께 이동(Shift
+                = 크게) · 우클릭 = 겹침 순서 · 격자로 정돈 · Ctrl+클릭 = 넣기/빼기 · Del = 지우기
+              </>
+            ) : (
+              "왼쪽 끌기 = 범위 선택 · Ctrl+클릭 = 넣기/빼기 · 화살표 = 이동 · 우클릭 끌기 · 휠 = 화면 이동 · Ctrl+휠 = 확대 · 우클릭 = 메뉴 · Ctrl+] [ = 겹침 순서 · 더블클릭 = 메모 · 카드 변의 점을 끌어 선"
+            )
           )}
         </div>
       </div>
@@ -863,9 +1162,33 @@ export default function Board() {
           menu={menuNow}
           doc={doc}
           tasks={tasksById}
+          templates={templates}
+          inlineInfo={inlineStates}
           broken={!!broken}
           onClose={() => setMenu(null)}
           act={act}
+        />
+      )}
+      {tip && tipData && (
+        <InlineTip
+          rect={tip.rect}
+          tpl={tplById.get(tipData.tpl)}
+          data={tipData}
+          state={inlineStates.get(tip.id) ?? "draft"}
+          at={inlineInfo.get(tip.id)?.at ?? null}
+        />
+      )}
+      {detail && detailData && detailTpl && (
+        <InlineDetailModal
+          key={detail}
+          tpl={detailTpl}
+          data={detailData}
+          state={inlineStates.get(detail) ?? "draft"}
+          onSave={(vals, note) => saveInline(detail, vals, note)}
+          onClose={() => {
+            setDetail(null);
+            boxRef.current?.focus({ preventScroll: true });
+          }}
         />
       )}
       {pop?.kind === "status" && (
@@ -950,6 +1273,7 @@ export default function Board() {
 /** 메뉴를 연 것이 아직 보드에 있는가 — 되돌리기 · 다시 읽기 · 완료로 사라졌으면 메뉴도 닫는다. */
 function targetAlive(t: MenuTarget, doc: CanvasDoc, tasks: Map<string, TaskMeta>): boolean {
   if (t.kind === "space") return !t.cat || doc.nodes.some((n) => n.id === t.cat);
+  if (t.kind === "multi") return doc.nodes.filter((n) => t.ids.includes(n.id)).length > 1;
   if (t.kind === "edge") return doc.edges.some((e) => e.id === t.id);
   if (t.kind === "task") return tasks.has(t.id);
   return doc.nodes.some((n) => n.id === t.id);
@@ -963,6 +1287,7 @@ function edgeDesc(doc: CanvasDoc, id: string, tasks: Map<string, TaskMeta>): str
     if (!n) return "?";
     const t = tasks.get(n.id);
     if (t) return t.title;
+    if (isInk(n)) return "자유선";
     if (n.type === "text") {
       const line = (n.text ?? "").split(/\r?\n/).find((l) => l.trim())?.trim() ?? "";
       return line ? `메모 “${line.length > 16 ? `${line.slice(0, 16)}…` : line}”` : "빈 메모";
