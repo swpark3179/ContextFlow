@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Box, useExitSnapshot } from "../lib/ui";
 import { MARK, normalizeStatus, statusOf, TEXT } from "../lib/design";
+import type { TaskMeta } from "../lib/api";
 import { useStore, type TaskCtx } from "../store/useStore";
 
 /**
@@ -13,6 +14,21 @@ import { useStore, type TaskCtx } from "../store/useStore";
  * 켜기 항목 대신 까닭을 한 줄 적는다(눌러도 실패할 항목은 두지 않는다). 보류 중에 남아 있는 강조는
  * 칠하지 않을 뿐이라 끄기만 둔다 — 다시 진행하면 돌아오는 것을 원하지 않을 때의 길이다.
  */
+/**
+ * 강조 항목 — 진행 중이면 켜기 · 끄기, 보류 중에 남은 강조는 끄기만, 그 밖에는 없음(`null`, 까닭을 한 줄 적는다).
+ * 업무 보드의 우클릭 메뉴(`BoardMenu`)도 같은 규칙을 쓴다.
+ */
+export function highlightAction(task: Pick<TaskMeta, "status" | "highlight">): { label: string; hint: string; on: boolean } | null {
+  const live = normalizeStatus(task.status) === "in-progress";
+  return live
+    ? task.highlight
+      ? { label: "강조 해제", hint: "", on: false }
+      : { label: "강조 표시", hint: "진행 중인 동안", on: true }
+    : task.highlight
+      ? { label: "강조 해제", hint: "보류 중 · 진행하면 다시 보임", on: false }
+      : null;
+}
+
 export default function TaskMenu() {
   const ctx = useStore((s) => s.taskCtx);
   // 그 사이 목록에서 빠졌으면(보관 · 다시 읽기) 가리킬 것이 없다.
@@ -52,15 +68,8 @@ function Panel({ ctx }: { ctx: TaskCtx }) {
   const { set, setHighlight } = useStore.getState();
   const close = () => set({ taskCtx: null });
   const st = statusOf(task.status);
-  const live = normalizeStatus(task.status) === "in-progress";
 
-  const item: { label: string; hint: string; on: boolean } | null = live
-    ? task.highlight
-      ? { label: "강조 해제", hint: "", on: false }
-      : { label: "강조 표시", hint: "진행 중인 동안", on: true }
-    : task.highlight
-      ? { label: "강조 해제", hint: "보류 중 · 진행하면 다시 보임", on: false }
-      : null;
+  const item = highlightAction(task);
 
   return (
     <>

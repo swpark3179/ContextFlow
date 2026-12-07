@@ -13,12 +13,24 @@
  */
 import type { TaskMeta } from "./api";
 import { normalizeStatus } from "./design";
+import { normalizeName, renameProblem } from "./explorerTree";
+import type { FileEntry } from "./tree";
 
 export const BOARD_FILE = "업무 보드.canvas";
 /** 업무 카드의 노드 id 접두사 — 업무 id 로 카드를 찾는다(업무명이 바뀌어 폴더가 옮겨도 따라간다). */
 export const TASK_PREFIX = "cf-task-";
 /** 첫 배치 · [다시 배치] 가 만드는 카테고리 영역의 id 접두사. 다시 배치할 때 이것만 새로 짓는다. */
 export const CAT_PREFIX = "cf-cat-";
+/**
+ * 서브업무 카드(업무 폴더 안의 md 파일)의 노드 id 접두사 — `cf-sub-<업무 id>/<폴더 안 경로>`. 업무 id 에는 `/` 가
+ * 없으므로 첫 `/` 로 가른다. 경로를 id 에 담는 까닭은 Obsidian 이 모르는 키를 버려도 어느 파일인지 잃지 않게다.
+ */
+export const SUB_PREFIX = "cf-sub-";
+/**
+ * 완료할 때 업무에 선으로 이어 둔 메모를 옮겨 적는 파일(업무 폴더 최상위). 위키 리더가 `index.md` 다음에 싣는다 —
+ * `src-tauri/src/wiki.rs` 의 `BOARD_MEMO_FILE` 과 같은 이름이어야 한다.
+ */
+export const BOARD_MEMO_FILE = "업무 보드 메모.md";
 
 export type Side = "top" | "right" | "bottom" | "left";
 export type End = "none" | "arrow";
@@ -69,6 +81,11 @@ export const CARD_W = 260;
 export const CARD_H = 104;
 export const NOTE_W = 220;
 export const NOTE_H = 120;
+/** 서브업무 카드 — 부모 카드 아래에 들여 붙는다. */
+export const SUB_H = 76;
+export const SUB_INDENT = 24;
+const MIN_SUB_W = 180;
+const SUB_GAP = 8;
 const GAP = 16;
 const PAD = 20;
 /** 영역 머리(이름) 몫. */
@@ -167,6 +184,91 @@ export const taskFile = (t: Pick<TaskMeta, "relFolder">) => `${t.relFolder.repla
 export const isTaskNode = (n: Pick<CanvasNode, "id">) => n.id.startsWith(TASK_PREFIX);
 export const taskIdOf = (n: Pick<CanvasNode, "id">) => (isTaskNode(n) ? n.id.slice(TASK_PREFIX.length) : null);
 
+// ---- 서브업무 카드 -------------------------------------------------------------------
+
+export const subNodeId = (t: Pick<TaskMeta, "id">, rel: string) => `${SUB_PREFIX}${t.id}/${rel}`;
+export const subFile = (t: Pick<TaskMeta, "relFolder">, rel: string) => `${t.relFolder.replace(/\/+$/, "")}/${rel}`;
+
+/** 서브업무 카드의 id → 어느 업무의 어느 파일인가. 서브업무 카드가 아니면 `null`. */
+export function parseSubId(id: string): { taskId: string; rel: string } | null {
+  if (!id.startsWith(SUB_PREFIX)) return null;
+  const rest = id.slice(SUB_PREFIX.length);
+  const i = rest.indexOf("/");
+  if (i <= 0 || i === rest.length - 1) return null;
+  return { taskId: rest.slice(0, i), rel: rest.slice(i + 1) };
+}
+
+export const isSubNode = (n: Pick<CanvasNode, "id">) => parseSubId(n.id) !== null;
+
+/** 선을 이을 수 있는 노드인가 — 서브업무 카드는 선을 갖지 않는다(부모와는 점선 끈으로만 보인다). */
+export const canLink = (n: Pick<CanvasNode, "id">) => !isSubNode(n);
+
+/** 업무 카드에 딸린 서브업무 카드들(보드에 있는 것). */
+export function subsOf(nodes: CanvasNode[], taskId: string): CanvasNode[] {
+  return nodes.filter((n) => parseSubId(n.id)?.taskId === taskId);
+}
+
+/**
+ * 서브업무로 고를 수 있는 파일 — 업무 폴더의 `.md` 중 `index.md`(업무 카드 자체) · 브레인스토밍(`.bs.md`) ·
+ * 다른 업무에서 옮겨 온 참고 자료(`reference/`) · 보드 메모 스냅샷(`BOARD_MEMO_FILE`)을 뺀 것. 받은 순서 그대로.
+ */
+export function subCandidates(files: Pick<FileEntry, "p" | "dir">[]): string[] {
+  return files
+    .filter(
+      (f) =>
+        !f.dir &&
+        /\.md$/i.test(f.p) &&
+        !/\.bs\.md$/i.test(f.p) &&
+        f.p !== "index.md" &&
+        f.p !== BOARD_MEMO_FILE &&
+        !/^reference\//i.test(f.p),
+    )
+    .map((f) => f.p);
+}
+
+/**
+ * [서브업무 만들기] 의 이름 → 업무 폴더 최상위의 `.md` 경로와 거절 사유. 확장자가 없거나 `.md` 가 아니면 `.md` 를
+ * 붙인다(`v1.2 계획` 도 노트가 되게 — 백엔드는 점이 든 이름에 붙이지 않는다). 빈 이름은 `rel: ""`(취소).
+ */
+export function subFileName(raw: string, files: FileEntry[]): { rel: string; error: string | null } {
+  const name = normalizeName(raw);
+  if (!name) return { rel: "", error: null };
+  const rel = /\.md$/i.test(name) ? name : `${name}.md`;
+  if (/\.bs\.md$/i.test(rel)) return { rel, error: "브레인스토밍(.bs.md)은 서브업무로 만들지 않습니다" };
+  if (rel.toLowerCase() === "index.md") return { rel, error: "index.md 는 업무 카드 자체입니다" };
+  // 새 이름은 아직 목록에 없다 — 자기 자신으로 여겨 빠지지 않게 없는 경로를 넘긴다.
+  return { rel, error: renameProblem(rel, "\u0000", files) };
+}
+
+/** 화면에 적는 이름 — 폴더 · 확장자를 뗀 파일 이름. */
+export function subTitle(rel: string): string {
+  return (rel.split("/").pop() ?? rel).replace(/\.md$/i, "");
+}
+
+/**
+ * 카드에 보일 미리보기 — frontmatter 와 제목 표시(`#`) · 목록 기호를 걷고 앞의 몇 줄만. 파일 이름과 같은 첫 제목은
+ * 거듭 보이지 않게 뺀다.
+ */
+export function subPreview(text: string, title = "", lines = 2): string {
+  let body = text.replace(/^\uFEFF/, "");
+  if (body.startsWith("---")) {
+    const end = body.indexOf("\n---", 3);
+    if (end >= 0) body = body.slice(body.indexOf("\n", end + 4) + 1 || body.length);
+  }
+  const out: string[] = [];
+  for (const raw of body.split(/\r?\n/)) {
+    const line = raw
+      .replace(/^\s*#{1,6}\s+/, "")
+      .replace(/^\s*(?:[-*+]|\d+\.)\s+(?:\[[ xX]\]\s+)?/, "")
+      .trim();
+    if (!line || /^(-{3,}|\*{3,}|_{3,})$/.test(line)) continue;
+    if (!out.length && title && line === title) continue;
+    out.push(line);
+    if (out.length >= lines) break;
+  }
+  return out.join(" · ");
+}
+
 /** 1단계 카테고리 — 첫 배치의 열이 이것으로 갈린다. 미분류는 `""`. */
 export function topCategory(cat: string | null): string {
   return cat ? cat.split("/")[0] : "";
@@ -180,6 +282,32 @@ export function rectOf(n: Pick<CanvasNode, "x" | "y" | "width" | "height">): Rec
 
 export function inside(inner: Rect, outer: Rect): boolean {
   return inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h;
+}
+
+/** 두 사각형이 겹치는가(맞닿기만 한 것은 아니다). */
+export function overlaps(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+const grow = (r: Rect, d: number): Rect => ({ x: r.x - d, y: r.y - d, w: r.w + d * 2, h: r.h + d * 2 });
+
+const holds = (r: Rect, p: { x: number; y: number }) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
+
+/** 영역을 `r` 이 들어가게 넓힌 것(안쪽 여백 `PAD`). 이미 들어가면 그대로. */
+export function fitGroup(group: CanvasNode, r: Rect): CanvasNode {
+  const x0 = Math.min(group.x, r.x - PAD);
+  const y0 = Math.min(group.y, r.y - PAD);
+  const x1 = Math.max(group.x + group.width, r.x + r.w + PAD);
+  const y1 = Math.max(group.y + group.height, r.y + r.h + PAD);
+  if (x0 === group.x && y0 === group.y && x1 === group.x + group.width && y1 === group.y + group.height) return group;
+  return { ...group, x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+}
+
+/** 사각형을 통째로 품은 영역 중 가장 작은 것 — 그 노드가 "들어 있는" 영역. */
+export function groupOf(nodes: CanvasNode[], r: Rect, except?: string): CanvasNode | undefined {
+  return nodes
+    .filter((g) => g.type === "group" && g.id !== except && inside(r, rectOf(g)))
+    .sort((a, b) => a.width * a.height - b.width * b.height)[0];
 }
 
 /** 영역(group) 안에 통째로 든 노드들 — 영역을 끌면 함께 간다(Obsidian 과 같은 규칙). */
@@ -220,33 +348,39 @@ function columns(tasks: TaskMeta[]): [string, TaskMeta[]][] {
 
 /**
  * 카테고리 열 배치 — 열마다 이름 붙은 영역(group), 그 안에 카드를 세로로. `origin` 의 왼쪽 위에서 시작한다.
- * 첫 배치와 [다시 배치] 가 같이 쓴다.
+ * 첫 배치와 [다시 배치] 가 같이 쓴다. `subs`(업무 id → 서브업무 카드)가 있으면 부모 카드 바로 아래에 들여 쌓고
+ * 열 높이에 넣는다.
  */
-export function layoutColumns(tasks: TaskMeta[], origin = { x: 0, y: 0 }): CanvasNode[] {
+export function layoutColumns(
+  tasks: TaskMeta[],
+  origin = { x: 0, y: 0 },
+  subs: Map<string, CanvasNode[]> = new Map(),
+): CanvasNode[] {
   const out: CanvasNode[] = [];
   let x = origin.x;
   for (const [top, list] of columns(tasks)) {
-    const h = HEAD + list.length * (CARD_H + GAP) - GAP + PAD;
-    out.push({
+    const group: CanvasNode = {
       id: catId(top),
       type: "group",
       label: top || "미분류",
       x,
       y: origin.y,
       width: CARD_W + PAD * 2,
-      height: h,
-    });
-    list.forEach((t, i) => {
-      out.push({
-        id: taskNodeId(t),
-        type: "file",
-        file: taskFile(t),
-        x: x + PAD,
-        y: origin.y + HEAD + i * (CARD_H + GAP),
-        width: CARD_W,
-        height: CARD_H,
-      });
-    });
+      height: 0,
+    };
+    out.push(group);
+    let y = origin.y + HEAD;
+    for (const t of list) {
+      out.push({ id: taskNodeId(t), type: "file", file: taskFile(t), x: x + PAD, y, width: CARD_W, height: CARD_H });
+      y += CARD_H;
+      for (const s of subs.get(t.id) ?? []) {
+        y += SUB_GAP;
+        out.push({ ...s, x: x + PAD + SUB_INDENT, y, width: CARD_W - SUB_INDENT, height: SUB_H });
+        y += SUB_H;
+      }
+      y += GAP;
+    }
+    group.height = y - GAP + PAD - origin.y;
     x += CARD_W + PAD * 2 + COL_GAP;
   }
   return out;
@@ -265,26 +399,73 @@ export interface SyncResult {
 }
 
 /**
+ * 보드에서 만든 새 업무를 놓을 자리(우클릭한 점). `cat` 은 그 점을 품은 카테고리 영역의 키(`catKeyOf`), 영역
+ * 밖이면 `null`. 만든 업무의 1단계 카테고리가 그 자리와 맞을 때만 그 자리에 놓는다 — 새 업무 창에서 카테고리를
+ * 바꿨으면 그 카테고리 영역 맨 아래(평소 규칙)로 가서 카테고리 열을 깨지 않는다.
+ */
+export interface Place {
+  taskId: string;
+  x: number;
+  y: number;
+  cat: string | null;
+}
+
+/**
  * 보드를 업무 목록에 맞춘다.
  *
  * * 살아 있는 업무에 카드가 없으면 놓는다 — 같은 1단계 카테고리의 영역이 있으면 그 안 맨 아래(영역을 늘린다),
- *   없으면 내용 오른쪽 "새 업무" 자리.
- * * 카드가 가리키는 경로(`file`)를 지금 폴더로 고친다 — 업무명을 바꾸면 폴더가 옮긴다.
- * * `prune` 이면 살아 있지 않은 업무의 카드와 거기 붙은 선을 걷는다(완료 · 보관 · 삭제). 목록을 아직 못
- *   읽었으면(`ready` 전 · 스캔 실패) 부르는 쪽이 끈다 — 빈 목록으로 보드를 비우지 않게.
+ *   없으면 내용 오른쪽 "새 업무" 자리. `place` 가 그 업무를 가리키면 그 자리.
+ * * 카드가 가리키는 경로(`file`)를 지금 폴더로 고친다 — 업무명을 바꾸면 폴더가 옮긴다. 서브업무 카드도 같다.
+ *   Obsidian 에서 서브업무 파일 이름을 바꾸면 `file` 만 바뀐다 — 지금 업무 폴더 안을 가리키면 그것을 믿고 id 를
+ *   다시 짓는다.
+ * * 서브업무 카드에 붙은 선은 걷는다 — 서브업무는 선을 갖지 않는다(Obsidian 에서 이어 둔 것도).
+ * * `prune` 이 허락한 업무(살아 있지 않은 업무)의 카드 · 서브업무 카드와 거기 붙은 선을 걷는다(완료 · 보관 ·
+ *   삭제). 목록을 아직 못 읽었거나 디스크에 아직 있는지 모르면 부르는 쪽이 막는다 — 빈 목록 · 읽다 만 업무로
+ *   보드를 비우지 않게.
  */
-export function syncTasks(doc: CanvasDoc, live: TaskMeta[], prune: boolean): SyncResult {
+export function syncTasks(
+  doc: CanvasDoc,
+  live: TaskMeta[],
+  prune: boolean | ((taskId: string) => boolean),
+  opts: { place?: Place | null } = {},
+): SyncResult {
   const byId = new Map(live.map((t) => [taskNodeId(t), t]));
+  const byTask = new Map(live.map((t) => [t.id, t]));
+  const canPrune = (taskId: string) => (typeof prune === "function" ? prune(taskId) : prune);
   let changed = false;
   const drop = new Set<string>();
+  const taken = new Set(doc.nodes.map((n) => n.id));
   let nodes = doc.nodes.map((n) => {
-    if (!isTaskNode(n)) return n;
-    const t = byId.get(n.id);
+    if (isTaskNode(n)) {
+      const t = byId.get(n.id);
+      if (!t) {
+        if (canPrune(n.id.slice(TASK_PREFIX.length))) drop.add(n.id);
+        return n;
+      }
+      const file = taskFile(t);
+      if (n.type === "file" && n.file === file) return n;
+      changed = true;
+      return { ...n, type: "file", file };
+    }
+    const sub = parseSubId(n.id);
+    if (!sub) return n;
+    const t = byTask.get(sub.taskId);
     if (!t) {
-      if (prune) drop.add(n.id);
+      if (canPrune(sub.taskId)) drop.add(n.id);
       return n;
     }
-    const file = taskFile(t);
+    const base = `${t.relFolder.replace(/\/+$/, "")}/`;
+    const file = subFile(t, sub.rel);
+    if (n.type === "file" && typeof n.file === "string" && n.file !== file && n.file.startsWith(base) && n.file.length > base.length) {
+      const id = subNodeId(t, n.file.slice(base.length));
+      changed = true;
+      if (taken.has(id)) {
+        drop.add(n.id);
+        return n;
+      }
+      taken.add(id);
+      return { ...n, id };
+    }
     if (n.type === "file" && n.file === file) return n;
     changed = true;
     return { ...n, type: "file", file };
@@ -293,8 +474,15 @@ export function syncTasks(doc: CanvasDoc, live: TaskMeta[], prune: boolean): Syn
     nodes = nodes.filter((n) => !drop.has(n.id));
     changed = true;
   }
+  const subIds = new Set(nodes.filter(isSubNode).map((n) => n.id));
+  const kept = doc.edges.filter(
+    (e) => !drop.has(e.fromNode) && !drop.has(e.toNode) && !subIds.has(e.fromNode) && !subIds.has(e.toNode),
+  );
   let edges = doc.edges;
-  if (drop.size) edges = edges.filter((e) => !drop.has(e.fromNode) && !drop.has(e.toNode));
+  if (kept.length !== doc.edges.length) {
+    edges = kept;
+    changed = true;
+  }
 
   const have = new Set(nodes.map((n) => n.id));
   const missing = live.filter((t) => !have.has(taskNodeId(t)));
@@ -306,8 +494,35 @@ export function syncTasks(doc: CanvasDoc, live: TaskMeta[], prune: boolean): Syn
     const spareX = box ? box.x + box.w + COL_GAP * 2 : 0;
     for (const t of missing) {
       const id = taskNodeId(t);
+      const key = topCategory(t.category).toLowerCase();
       const group = nodes.find((n) => n.type === "group" && n.id === catId(topCategory(t.category)));
-      if (group) {
+      const place = opts.place?.taskId === t.id ? opts.place : null;
+      const here = place && (place.cat === null ? !group : place.cat === key) ? place : null;
+      if (here) {
+        // 우클릭한 점이 카드의 가운데 위쪽에 오게. 영역 안이면 이름표 아래로 넣고 영역을 늘린다.
+        const card: CanvasNode = {
+          id,
+          type: "file",
+          file: taskFile(t),
+          x: Math.round(here.x - CARD_W / 2),
+          y: Math.round(here.y - 20),
+          width: CARD_W,
+          height: CARD_H,
+        };
+        if (group) {
+          card.x = Math.max(card.x, group.x + PAD);
+          card.y = Math.max(card.y, group.y + HEAD);
+        }
+        // 다른 카드와 겹치면 그 아래로 내린다 — 카드 사이에 우클릭해도 위 카드를 덮지 않게(몇 번이면 빈 줄에 닿는다).
+        for (let i = 0; i < 50; i++) {
+          const r = grow(rectOf(card), GAP / 2 - 0.5);
+          const hit = nodes.find((n) => n.type !== "group" && overlaps(r, rectOf(n)));
+          if (!hit) break;
+          card.y = Math.round(hit.y + hit.height + GAP);
+        }
+        if (group) nodes = nodes.map((n) => (n.id === group.id ? fitGroup(n, rectOf(card)) : n));
+        nodes.push(card);
+      } else if (group) {
         const inGroup = contained({ nodes, edges }, group);
         const bottom = inGroup.length ? Math.max(...inGroup.map((n) => n.y + n.height)) + GAP : group.y + HEAD;
         const card: CanvasNode = { id, type: "file", file: taskFile(t), x: group.x + PAD, y: bottom, width: CARD_W, height: CARD_H };
@@ -325,12 +540,22 @@ export function syncTasks(doc: CanvasDoc, live: TaskMeta[], prune: boolean): Syn
 }
 
 /**
- * [다시 배치] — 업무 카드와 자동 영역(`cf-cat-…`)만 카테고리 열로 다시 놓는다. 메모 · 사용자가 만든 영역 · 선은
- * 그대로 두되, 다시 놓은 열과 겹치지 않게 그 오른쪽으로 민다.
+ * [다시 배치] — 업무 카드와 자동 영역(`cf-cat-…`)만 카테고리 열로 다시 놓는다. 서브업무 카드는 부모 아래에 들여
+ * 쌓는다. 메모 · 사용자가 만든 영역 · 선은 그대로 두되, 다시 놓은 열과 겹치지 않게 그 오른쪽으로 민다.
  */
 export function relayout(doc: CanvasDoc, live: TaskMeta[]): CanvasDoc {
-  const keep = doc.nodes.filter((n) => !isTaskNode(n) && !n.id.startsWith(CAT_PREFIX));
-  const laid = layoutColumns(live);
+  const liveIds = new Set(live.map((t) => t.id));
+  const subs = new Map<string, CanvasNode[]>();
+  for (const t of live) {
+    const list = subsOf(doc.nodes, t.id).sort((a, b) => a.y - b.y || a.x - b.x);
+    if (list.length) subs.set(t.id, list);
+  }
+  const keep = doc.nodes.filter((n) => {
+    if (isTaskNode(n) || n.id.startsWith(CAT_PREFIX)) return false;
+    const sub = parseSubId(n.id);
+    return !(sub && liveIds.has(sub.taskId));
+  });
+  const laid = layoutColumns(live, { x: 0, y: 0 }, subs);
   const box = bounds(laid);
   const other = bounds(keep);
   let shift = 0;
@@ -338,6 +563,257 @@ export function relayout(doc: CanvasDoc, live: TaskMeta[]): CanvasDoc {
   const moved = keep.map((n) => (shift ? { ...n, x: n.x + shift } : n));
   const ids = new Set([...laid, ...moved].map((n) => n.id));
   return { ...doc, nodes: [...laid, ...moved], edges: doc.edges.filter((e) => ids.has(e.fromNode) && ids.has(e.toNode)) };
+}
+
+// ---- 자리 찾기 --------------------------------------------------------------------
+
+/**
+ * `anchor` 둘레에서 `size` 가 다른 카드와 겹치지 않는 첫 자리 — 오른쪽 → 아래 → 왼쪽 → 위, 한 바퀴씩 넓혀 간다.
+ * `avoidGroups` 면 영역과도 겹치지 않는다(다른 카테고리 열에 잘못 들어가 그 영역과 함께 끌려다니지 않게).
+ */
+export function findSpot(
+  nodes: CanvasNode[],
+  anchor: Rect,
+  size: { w: number; h: number },
+  opts: { avoidGroups?: boolean; gap?: number } = {},
+): { x: number; y: number } {
+  const gap = opts.gap ?? GAP;
+  const solid = nodes.filter((n) => opts.avoidGroups || n.type !== "group").map(rectOf);
+  const free = (x: number, y: number) => !solid.some((s) => overlaps(grow({ x, y, w: size.w, h: size.h }, gap / 2 - 0.5), s));
+  for (let i = 0; i < 12; i++) {
+    const step = i * (size.h + gap);
+    const cands: [number, number][] = [
+      [anchor.x + anchor.w + gap, anchor.y + step],
+      [anchor.x, anchor.y + anchor.h + gap + step],
+      [anchor.x - gap - size.w, anchor.y + step],
+      [anchor.x, anchor.y - gap - size.h - step],
+    ];
+    for (const [x, y] of cands) if (free(x, y)) return { x: Math.round(x), y: Math.round(y) };
+  }
+  const b = bounds(nodes);
+  return { x: Math.round(b ? b.x + b.w + COL_GAP : anchor.x), y: Math.round(anchor.y) };
+}
+
+/**
+ * 서브업무 카드를 부모 업무 카드 곁에 놓는다.
+ *
+ * * 부모가 영역(카테고리 열) 안이면 부모(와 이미 붙은 서브카드) 바로 아래에 들여 붙이고, 그 열에서 아래에 있는
+ *   카드들을 필요한 만큼 밀어 내린 뒤 영역을 늘린다 — [다시 배치] 와 같은 모양.
+ * * 영역 밖이면 바로 아래가 비어 있을 때 거기, 아니면 `findSpot`(영역도 피한다).
+ *
+ * 이미 보드에 있으면 그대로 돌려준다.
+ */
+export function dockSub(doc: CanvasDoc, parentId: string, sub: { id: string; file: string }): CanvasDoc {
+  const parent = doc.nodes.find((n) => n.id === parentId);
+  if (!parent || doc.nodes.some((n) => n.id === sub.id)) return doc;
+  const taskId = taskIdOf(parent);
+  const pr = rectOf(parent);
+  const stack = (taskId ? subsOf(doc.nodes, taskId) : []).filter(
+    (s) => s.y >= pr.y + pr.h - 1 && s.x < pr.x + pr.w && s.x + s.width > pr.x,
+  );
+  const w = Math.max(MIN_SUB_W, parent.width - SUB_INDENT);
+  const h = SUB_H;
+  const lineY = Math.max(pr.y + pr.h, ...stack.map((s) => s.y + s.height));
+  const want: Rect = { x: pr.x + SUB_INDENT, y: lineY + SUB_GAP, w, h };
+  const card: CanvasNode = { id: sub.id, type: "file", file: sub.file, x: want.x, y: want.y, width: w, height: h };
+  const skip = new Set([parent.id, ...stack.map((s) => s.id)]);
+  const group = groupOf(doc.nodes, pr);
+
+  if (!group) {
+    const blocked = doc.nodes.some((n) => !skip.has(n.id) && overlaps(grow(want, SUB_GAP / 2 - 0.5), rectOf(n)));
+    if (blocked) {
+      const at = findSpot(doc.nodes, pr, { w, h }, { avoidGroups: true });
+      card.x = at.x;
+      card.y = at.y;
+    }
+    return { ...doc, nodes: [...doc.nodes, card] };
+  }
+
+  // 열 안 — 아래 카드를 민다. 부모 열과 가로로 겹치고 붙일 줄 아래에서 시작하는 것만.
+  const gr = rectOf(group);
+  const x0 = Math.min(pr.x, want.x);
+  const x1 = Math.max(pr.x + pr.w, want.x + w);
+  const below = doc.nodes.filter(
+    (n) =>
+      n.id !== group.id &&
+      !skip.has(n.id) &&
+      inside(rectOf(n), gr) &&
+      n.y >= lineY - 0.5 &&
+      n.x < x1 &&
+      n.x + n.width > x0,
+  );
+  const top = below.length ? Math.min(...below.map((n) => n.y)) : Infinity;
+  const shift = Math.max(0, want.y + h + GAP - top);
+  const pushed = new Set(shift ? below.map((n) => n.id) : []);
+  let nodes = doc.nodes.map((n) => (pushed.has(n.id) ? { ...n, y: n.y + shift } : n));
+  nodes = [...nodes, card];
+  // 부모를 품은 영역들을 안쪽부터 늘린다 — 들어온 카드와 밀려난 카드가 계속 그 안에 들도록.
+  const holders = doc.nodes
+    .filter((g) => g.type === "group" && inside(pr, rectOf(g)))
+    .sort((a, b) => a.width * a.height - b.width * b.height);
+  let need: Rect[] = [rectOf(card), ...nodes.filter((n) => pushed.has(n.id)).map(rectOf)];
+  for (const g of holders) {
+    const cur = nodes.find((n) => n.id === g.id)!;
+    const grown = need.reduce((acc, r) => fitGroup(acc, r), cur);
+    nodes = nodes.map((n) => (n.id === g.id ? grown : n));
+    need = [rectOf(grown)];
+  }
+  return { ...doc, nodes };
+}
+
+// ---- 카테고리 영역 -----------------------------------------------------------------
+
+/** 자동 카테고리 영역(`cf-cat-…`)의 카테고리 키 — 1단계, 소문자. 미분류는 `""`, 카테고리 영역이 아니면 `null`. */
+export function catKeyOf(n: Pick<CanvasNode, "id" | "type">): string | null {
+  if (n.type !== "group" || !n.id.startsWith(CAT_PREFIX)) return null;
+  const raw = n.id.slice(CAT_PREFIX.length);
+  if (raw === "_") return "";
+  try {
+    return decodeURIComponent(raw).toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/** 점을 품은 카테고리 영역 중 가장 안쪽(작은) 것. 사용자가 그린 영역은 보지 않는다. */
+export function categoryAt(nodes: CanvasNode[], p: { x: number; y: number }): CanvasNode | undefined {
+  return nodes
+    .filter((n) => catKeyOf(n) !== null && holds(rectOf(n), p))
+    .sort((a, b) => a.width * a.height - b.width * b.height)[0];
+}
+
+// ---- 크기 · 자석 --------------------------------------------------------------------
+
+/** 크기 손잡이의 방향 — 변(n · s · e · w)과 모서리. */
+export type Dir = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+
+/**
+ * 손잡이를 (dx, dy) 만큼 끈 사각형. 왼쪽 · 위쪽 손잡이는 반대 변을 붙박고 x · y 를 옮긴다. 최소 크기에서 멈춘다 —
+ * 반대 변을 넘어 뒤집히지 않는다.
+ */
+export function resizeRect(r: Rect, dir: Dir, dx: number, dy: number, min: [number, number]): Rect {
+  const [mw, mh] = min;
+  let { x, y, w, h } = r;
+  if (dir.includes("e")) w = Math.max(mw, r.w + dx);
+  if (dir.includes("w")) {
+    w = Math.max(mw, r.w - dx);
+    x = r.x + r.w - w;
+  }
+  if (dir.includes("s")) h = Math.max(mh, r.h + dy);
+  if (dir.includes("n")) {
+    h = Math.max(mh, r.h - dy);
+    y = r.y + r.h - h;
+  }
+  return { x, y, w, h };
+}
+
+const distTo = (r: Rect, p: { x: number; y: number }) =>
+  Math.hypot(Math.max(r.x - p.x, 0, p.x - (r.x + r.w)), Math.max(r.y - p.y, 0, p.y - (r.y + r.h)));
+
+/**
+ * 선 끝의 자석 — 점에서 `radius` 안에 있는 카드 중 붙을 것과 그 변. 점을 품은 카드가 있으면 그중 위에 그려진 것
+ * (배열 뒤쪽), 없으면 가장 가까운 것. 영역은 보지 않는다(큰 영역 몸통에서 놓으면 취소가 되도록 — 영역에는 이름표에
+ * 놓아 잇는다). `ok` 가 거른다(서브업무 카드 · 반대쪽 끝의 노드).
+ */
+export function snapTarget(
+  nodes: CanvasNode[],
+  p: { x: number; y: number },
+  radius: number,
+  ok: (n: CanvasNode) => boolean = () => true,
+): { id: string; side: Side } | null {
+  let best: { n: CanvasNode; d: number; i: number } | null = null;
+  nodes.forEach((n, i) => {
+    if (n.type === "group" || !ok(n)) return;
+    const d = distTo(rectOf(n), p);
+    if (d > radius) return;
+    // 품은 것끼리는 위에 그려진 것(뒤쪽), 아니면 가까운 것.
+    if (!best || d < best.d || (d === 0 && best.d === 0 && i > best.i)) best = { n, d, i };
+  });
+  if (!best) return null;
+  const { n } = best as { n: CanvasNode };
+  return { id: n.id, side: nearestSide(rectOf(n), p) };
+}
+
+// ---- 이은 메모 -----------------------------------------------------------------------
+
+/** 업무에 선으로 이어진 메모 하나(사슬이면 앞 메모를 `from` 으로). */
+export interface LinkedMemo {
+  id: string;
+  text: string;
+  /** 이어 온 선의 이름들(없으면 빈 배열). */
+  via: string[];
+  /** 앞 메모의 노드 id — 업무 카드에 바로 이어졌으면 `null`. */
+  from: string | null;
+  depth: number;
+}
+
+/**
+ * 업무 카드에서 선(방향 무관)을 따라 닿는 메모(text 노드) — 메모끼리 이어진 사슬까지. 업무 카드 · 서브업무 · 영역 ·
+ * 그 밖의 노드는 건너지 않는다(다른 업무의 메모를 끌어오지 않게). 너비 우선이고, 같은 깊이에서는 보드의 위 → 아래,
+ * 왼쪽 → 오른쪽. 빈 메모는 싣지 않지만 그 너머의 사슬은 따라간다.
+ */
+export function linkedMemos(doc: CanvasDoc, taskId: string): LinkedMemo[] {
+  const start = `${TASK_PREFIX}${taskId}`;
+  const byId = new Map(doc.nodes.map((n) => [n.id, n]));
+  if (!byId.has(start)) return [];
+  const adj = new Map<string, { to: string; label: string }[]>();
+  const link = (a: string, b: string, label: string) => {
+    const l = adj.get(a) ?? [];
+    l.push({ to: b, label });
+    adj.set(a, l);
+  };
+  for (const e of doc.edges) {
+    const label = (e.label ?? "").trim();
+    link(e.fromNode, e.toNode, label);
+    link(e.toNode, e.fromNode, label);
+  }
+  const seen = new Set([start]);
+  const out: LinkedMemo[] = [];
+  let frontier = [start];
+  let depth = 0;
+  while (frontier.length) {
+    depth++;
+    const next = new Map<string, { from: string; via: string[] }>();
+    for (const cur of frontier) {
+      for (const { to, label } of adj.get(cur) ?? []) {
+        if (seen.has(to) || byId.get(to)?.type !== "text") continue;
+        const ent = next.get(to) ?? { from: cur, via: [] };
+        if (label && ent.from === cur && !ent.via.includes(label)) ent.via.push(label);
+        next.set(to, ent);
+      }
+    }
+    const level = [...next.keys()].map((id) => byId.get(id)!).sort((a, b) => a.y - b.y || a.x - b.x);
+    for (const n of level) {
+      seen.add(n.id);
+      const ent = next.get(n.id)!;
+      const text = (n.text ?? "").trim();
+      if (text) out.push({ id: n.id, text, via: ent.via, from: ent.from === start ? null : ent.from, depth });
+    }
+    frontier = level.map((n) => n.id);
+  }
+  return out;
+}
+
+/** 보드 메모 스냅샷의 첫 줄 — 이 표시가 있는 파일만 다시 덮어쓴다(사용자가 같은 이름으로 만든 파일은 건드리지 않는다). */
+export const BOARD_MEMO_MARK = "<!-- contextflow:board-memos -->";
+
+export const isBoardMemoText = (text: string) => text.replace(/^﻿/, "").trimStart().startsWith(BOARD_MEMO_MARK);
+
+/** `BOARD_MEMO_FILE` 의 본문 — 위키 반영 · 보관함에서 읽힌다. */
+export function memoMarkdown(title: string, memos: LinkedMemo[], stamp: string): string {
+  const no = new Map(memos.map((m, i) => [m.id, i + 1]));
+  const parts = [
+    BOARD_MEMO_MARK,
+    "# 업무 보드 메모",
+    "",
+    `업무 보드에서 「${title}」 업무 카드에 선으로 이어 둔 메모 ${memos.length}개 — 보관할 때 옮겨 적었다(${stamp}). 다시 완료하면 그때의 메모로 바뀐다.`,
+  ];
+  memos.forEach((m, i) => {
+    const via = m.via.length ? ` — ${m.via.join(" · ")}` : "";
+    const from = m.from && no.has(m.from) ? ` (메모 ${no.get(m.from)}에서 이어짐)` : m.from ? " (다른 메모에서 이어짐)" : "";
+    parts.push("", `## 메모 ${i + 1}${via}${from}`, "", m.text);
+  });
+  return `${parts.join("\n")}\n`;
 }
 
 // ---- 카메라 ----------------------------------------------------------------------
