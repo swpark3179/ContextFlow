@@ -1814,6 +1814,29 @@ export default function Sidebar() {
           >
             {live.length}개
           </span>
+          {/* 업무 보드 — 전체를 한 화면에 늘어놓는 캔버스(`screens/Board.tsx`). */}
+          <Box
+            onClick={() => s.openBoard()}
+            role="button"
+            title="업무 보드 — 전체 현황을 한 화면에"
+            aria-label="업무 보드 열기"
+            style={{
+              flex: "0 0 17px",
+              width: 17,
+              height: 17,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: 3,
+              cursor: "pointer",
+              color: "#8a857c",
+              fontSize: 12,
+              lineHeight: 1,
+            }}
+            hover={{ background: "#e6e2da", color: "#3a3630" }}
+          >
+            ⛶
+          </Box>
           {/* 묶어 보기를 꺼도 남는다 — 다시 켜는 곳이 여기뿐이다. */}
           {nodes.length > 0 && (
             <Box

@@ -47,7 +47,8 @@ import { useWiki } from "./wikiStore";
 /** Mirrors `SNAPSHOT_FILE` in src-tauri/src/vault.rs. */
 const SNAPSHOT_FILE = ".context_snapshot.json";
 
-export type Screen = "workspace" | "templates" | "archive" | "settings" | "wiki";
+/** `board` = 업무 보드(`screens/Board.tsx`) — 사이드바를 감추고 화면 전체를 쓴다. */
+export type Screen = "workspace" | "templates" | "archive" | "settings" | "wiki" | "board";
 /** `text` = 편집기, 나머지는 읽기 전용 뷰어. 같은 파일은 한 번에 한 모드로만 열린다. */
 export type TabMode = "md" | "text" | "html" | "bstorm";
 
@@ -601,6 +602,8 @@ interface State {
   activeFolder: string;
 
   screen: Screen;
+  /** 업무 보드의 [‹ 돌아가기] 가 갈 화면 — 보드를 연 자리. */
+  boardBack: Screen;
   filter: string;
   query: string;
   archQuery: string;
@@ -757,6 +760,11 @@ interface Actions {
   renameTask: (folder: string, title: string) => Promise<void>;
   setStatus: (status: string) => Promise<void>;
   /**
+   * 열려 있지 않은 업무의 상태를 진행 중 ↔ 보류로 바꾼다(업무 보드). 열린 업무면 `setStatus` 로 간다. 완료는
+   * 받지 않는다 — 완료는 보관 · 위키 반영까지 이어지는 일이라 그 업무를 열어서 한다.
+   */
+  setStatusOf: (folder: string, status: string) => Promise<void>;
+  /**
    * 완료(→보관)를 되돌린다 — 보관을 풀고 완료 전 상태로 돌린 뒤 그 업무를 다시 연다. 완료 토스트의
    * [되돌리기] 가 부른다. `folder` 는 보관된 자리('move' 면 Archive 아래)다.
    */
@@ -843,6 +851,8 @@ interface Actions {
   setHighlight: (folder: string, on: boolean) => Promise<void>;
 
   setScreen: (s: Screen) => void;
+  /** 업무 보드를 연다 — 지금 화면을 [돌아가기] 자리로 기억한다. */
+  openBoard: () => void;
   setUi: (patch: Partial<TaskUi>) => void;
   /** 간단 메모장을 올리거나 내린다 — 그 업무의 스냅샷에 남는다(`TaskUi.noteOpen`). */
   toggleNote: () => void;
@@ -1371,6 +1381,7 @@ export const useStore = create<State & Actions>((set, get) => ({
   activeFolder: "",
 
   screen: "workspace",
+  boardBack: "workspace",
   filter: "all",
   query: "",
   archQuery: "",
@@ -1767,6 +1778,21 @@ export const useStore = create<State & Actions>((set, get) => ({
     }
   },
 
+  setStatusOf: async (folder, status) => {
+    if (normalizeStatus(status) === "completed") return;
+    if (folder === get().activeFolder) return get().setStatus(status);
+    const { settings } = get();
+    try {
+      const updated = await api.setTaskStatus(settings.vault, folder, status);
+      set((s) => ({ tasks: s.tasks.map((t) => (t.folder === folder ? updated : t)) }));
+      get().noteToday(folder, updated.title);
+      // 전에 열어 둔 적이 있으면 그 업무의 index.md 버퍼도 방금 쓴 상태로 맞춘다(`setStatus` 와 같다).
+      await get().resyncIndexDocs([folder]);
+    } catch (e) {
+      get().fail(e, "상태를 바꾸지 못했습니다");
+    }
+  },
+
   undoComplete: async (folder, status, highlight) => {
     const { settings } = get();
     try {
@@ -2146,6 +2172,12 @@ export const useStore = create<State & Actions>((set, get) => ({
   // 화면을 직접 고르면 보관함은 언제나 목록에서 다시 시작한다.
   setScreen: (s) =>
     set({ screen: s, ctx: null, catCtx: null, taskCtx: null, statusMenuOpen: false, archOpen: "" }),
+
+  openBoard: () => {
+    const { screen } = get();
+    if (screen !== "board") set({ boardBack: screen });
+    get().setScreen("board");
+  },
 
   setUi: (patch) => {
     const ui = { ...get().ui, ...patch };

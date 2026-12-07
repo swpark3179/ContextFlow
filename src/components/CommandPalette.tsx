@@ -98,6 +98,10 @@ function PaletteBody() {
         void s.openDayLog();
       }],
       ["워크스페이스로", "화면", () => go("workspace")],
+      ["업무 보드 — 전체 현황을 한 화면에", "화면", () => {
+        close();
+        s.openBoard();
+      }],
       ["위키로", "화면", () => go("wiki")],
       ["템플릿 · 인라인 템플릿", "화면", () => go("templates")],
       ["보관함", "화면", () => go("archive")],

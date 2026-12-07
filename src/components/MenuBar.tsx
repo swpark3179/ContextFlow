@@ -90,7 +90,8 @@ export function menuItems(s: Store): Record<string, MenuItem[]> {
       },
     ],
     보기: [
-      { label: "업무 리스트 접기/펼치기", run: () => s.set({ sidebarMin: !s.sidebarMin }) },
+      { label: "업무 보드", hint: "전체 현황", run: () => s.openBoard() },
+      { label: "업무 리스트 접기/펼치기", line: true, run: () => s.set({ sidebarMin: !s.sidebarMin }) },
       { label: "탐색기 접기/펼치기", run: () => s.set({ explorerMin: !s.explorerMin }) },
       { label: "메모장 올리기/내리기", off: noTask, run: () => s.toggleNote() },
     ],
