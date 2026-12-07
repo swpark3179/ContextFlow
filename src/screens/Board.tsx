@@ -2,40 +2,60 @@
  * 업무 보드 — 업무 전체를 한 화면에 늘어놓고 메모 · 영역 · 선으로 정리하는 캔버스(`lib/board.ts`).
  *
  * 왼쪽 업무 리스트가 "골라서 들어가는" 자리라면 보드는 "전체를 내려다보는" 자리다. 그래서 보드에서 업무에
- * 하는 일은 좁다 — 진행 중 ↔ 보류, 카테고리 바꾸기, 강조(우클릭), 열기(더블클릭). 완료는 보관 · 위키 반영까지
- * 이어지므로 업무를 열어서 한다. 완료 · 보관된 업무는 목록에서처럼 보드에서도 빠진다(파일에서도 걷는다).
+ * 하는 일은 좁다 — 진행 중 ↔ 보류, 카테고리 바꾸기, 강조, 열기(더블클릭), 서브업무(업무 폴더의 md)를 카드로
+ * 꺼내 놓기 · 새로 만들기. 완료는 보관 · 위키 반영까지 이어지므로 업무를 열어서 한다. 완료 · 보관된 업무는
+ * 목록에서처럼 보드에서도 빠진다(파일에서도 걷는다) — 그 업무에 선으로 이어 둔 메모는 완료할 때 업무 폴더의
+ * `업무 보드 메모.md` 로 옮겨 적힌다(`useStore` `snapshotBoardMemos`).
+ *
+ * 오른쪽 클릭은 그 자리의 메뉴(`BoardMenu`) — 업무 · 서브업무 · 메모 · 선 · 영역 · 빈 곳마다 다르다. 카테고리
+ * 영역 안에서 [새 업무] 를 고르면 만든 카드가 그 자리에 놓인다(`boardPlace`). 보드에서 만든 업무는 보드에 남는다.
  *
  * 문서는 Vault 루트의 `업무 보드.canvas` 다. 손대기 전에는 쓰지 않는다 — 처음 열면 카테고리 열로 늘어놓은
- * 보드를 보여 줄 뿐이고, 무엇이든 옮기거나 그리면 그때 파일이 생긴다. 바뀌면 600ms 뒤, 화면을 떠날 때는 곧바로
- * 쓴다. 창에 돌아왔을 때 파일이 바뀌어 있으면(Obsidian 에서 고쳤다) 미저장이 없을 때만 다시 읽는다.
+ * 보드를 보여 줄 뿐이고, 무엇이든 옮기거나 그리면 그때 파일이 생긴다. 바뀌면 600ms 뒤, 화면을 떠날 때와 업무를
+ * 완료하기 전(`registerBoardFlush`)에는 곧바로 쓴다. 창에 돌아왔을 때 파일이 바뀌어 있으면(Obsidian 에서 고쳤다)
+ * 미저장이 없을 때만 다시 읽는다.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as RME } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as api from "../lib/api";
 import type { TaskMeta } from "../lib/api";
 import {
   BOARD_FILE,
   PRESETS,
+  TASK_PREFIX,
   bounds,
+  catKeyOf,
+  dockSub,
   fitView,
   initialBoard,
   isLive,
+  isSubNode,
+  isTaskNode,
   parseCanvas,
+  parseSubId,
   relayout,
   serializeCanvas,
+  subFile,
+  subNodeId,
+  subPreview,
+  subTitle,
   syncTasks,
+  taskIdOf,
   taskNodeId,
+  topCategory,
   zoomAt,
   type Camera,
   type CanvasDoc,
+  type CanvasNode,
   type End,
 } from "../lib/board";
 import { label as catLabel } from "../lib/category";
 import { normalizeStatus, statusOf, TOAST } from "../lib/design";
 import { joinPath } from "../lib/format";
 import { Box, Input, Popover } from "../lib/ui";
-import BoardCanvas, { type Tool } from "../components/BoardCanvas";
+import BoardCanvas, { type BoardCanvasHandle, type MenuTarget, type Tool } from "../components/BoardCanvas";
+import BoardMenu, { type BoardMenuActions, type BoardMenuAt } from "../components/BoardMenu";
 import CategoryPicker from "../components/CategoryPicker";
-import { isArchived, reportObsidianOpen, useStore } from "../store/useStore";
+import { emptyNewTask, isArchived, registerBoardFlush, reportObsidianOpen, useStore } from "../store/useStore";
 
 const SAVE_MS = 600;
 const UNDO_CAP = 40;
@@ -109,7 +129,21 @@ export default function Board() {
   const [pop, setPop] = useState<Pop | null>(null);
   const [catText, setCatText] = useState("");
   const boxRef = useRef<HTMLDivElement | null>(null);
+  const handle = useRef<BoardCanvasHandle | null>(null);
   const fitted = useRef(camMemo.has(vault));
+  /** 우클릭 메뉴 — 연 때의 카메라를 함께 둔다(화면이 움직이면 닫는다). */
+  const [menu, setMenu] = useState<(BoardMenuAt & { cam: Camera }) | null>(null);
+  /** 서브업무 카드 정보를 다시 읽으라는 신호 — 창에 돌아올 때. */
+  const [infoTick, setInfoTick] = useState(0);
+
+  const freshTimer = useRef(0);
+  /** 방금 놓인 카드를 한 번 빛낸다. */
+  const flash = (ids: string[]) => {
+    window.clearTimeout(freshTimer.current);
+    setFresh(new Set(ids));
+    freshTimer.current = window.setTimeout(() => setFresh(new Set()), FRESH_MS);
+  };
+  useEffect(() => () => window.clearTimeout(freshTimer.current), []);
 
   // -- 저장 ----------------------------------------------------------------------
   const save = useCallback(async () => {
@@ -146,6 +180,12 @@ export default function Board() {
     };
   }, []);
 
+  // 업무를 완료하기 전에 스토어가 부른다 — 이은 메모를 옮겨 적기 전에 보드의 미저장을 내려쓴다(`saveAll`).
+  useEffect(() => {
+    registerBoardFlush(() => saveRef.current());
+    return () => registerBoardFlush(null);
+  }, []);
+
   // -- 읽기 ----------------------------------------------------------------------
   const load = useCallback(
     async (initial: boolean) => {
@@ -176,6 +216,7 @@ export default function Board() {
       lastText.current = text;
       setDoc(parsed);
       if (!initial) {
+        setMenu(null);
         undoStack.current = [];
         redoStack.current = [];
         setHist((n) => n + 1);
@@ -192,24 +233,106 @@ export default function Board() {
   useEffect(() => {
     const onFocus = () => {
       if (!dirty.current) void load(false);
+      setInfoTick((n) => n + 1);
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [load]);
 
   // -- 업무 목록에 맞추기 ------------------------------------------------------------
+  /** 목록에 있는 업무(살았든 끝났든). 여기 없는 업무의 카드는 디스크를 보고서야 걷는다. */
+  const known = useMemo(() => new Set(s.tasks.map((t) => t.id)), [s.tasks]);
+  /** 목록에 없고 디스크에도 없다고 확인한 업무. */
+  const [gone, setGone] = useState<Set<string>>(() => new Set());
+  /** 디스크를 보는 중 · 있다고 본 업무 — 목록이 바뀌면 "있다" 는 다시 본다. */
+  const probing = useRef(new Map<string, "busy" | "here">());
+  useEffect(() => {
+    for (const [k, v] of probing.current) if (v === "here") probing.current.delete(k);
+  }, [known]);
+  useEffect(() => {
+    if (!doc || broken || !trusted) return;
+    for (const n of doc.nodes) {
+      const sub = parseSubId(n.id);
+      const tid = taskIdOf(n) ?? sub?.taskId;
+      if (!tid || known.has(tid) || gone.has(tid) || probing.current.has(tid)) continue;
+      // 업무 폴더의 index.md — 서브업무 카드면 그 파일 경로에서 폴더를 되짚는다.
+      const file = isTaskNode(n)
+        ? n.file
+        : sub && n.file?.endsWith(`/${sub.rel}`)
+          ? `${n.file.slice(0, n.file.length - sub.rel.length)}index.md`
+          : undefined;
+      probing.current.set(tid, "busy");
+      const mark = (here: boolean) => {
+        if (here) probing.current.set(tid, "here");
+        else setGone((g) => new Set(g).add(tid));
+      };
+      if (!file) mark(false);
+      else
+        api
+          .pathExists(joinPath(vault, file))
+          .then(mark)
+          // 못 보면 걷지 않는다.
+          .catch(() => mark(true));
+    }
+  }, [doc, known, gone, broken, trusted, vault]);
+
+  /** 보드에서 만든 새 업무를 놓을 자리 — 그 카드가 놓이면 비운다. */
+  const place = s.boardPlace;
   useEffect(() => {
     if (!doc || broken) return;
-    const r = syncTasks(doc, live, trusted);
+    const prune = (tid: string) => trusted && (known.has(tid) || gone.has(tid));
+    const r = syncTasks(doc, live, prune, { place });
+    if (place && r.doc.nodes.some((n) => n.id === `${TASK_PREFIX}${place.taskId}`)) useStore.getState().set({ boardPlace: null });
     if (!r.changed) return;
     setDoc(r.doc);
     if (exists.current) markDirty();
-    if (r.added.length) {
-      setFresh(new Set(r.added));
-      window.setTimeout(() => setFresh(new Set()), FRESH_MS);
-    }
+    if (r.added.length) flash(r.added);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc, live, trusted, broken]);
+  }, [doc, live, trusted, broken, known, gone, place]);
+
+  // -- 서브업무 카드의 파일 — 있는가 · 미리보기 ------------------------------------------
+  /** 보드의 서브업무 카드(id · 경로) — 이것이 바뀔 때만 다시 읽는다(옮기기 · 크기로는 읽지 않는다). */
+  const subKey = useMemo(
+    () =>
+      (doc?.nodes ?? [])
+        .filter(isSubNode)
+        .map((n) => `${n.id}\u0001${n.file ?? ""}`)
+        .join("\n"),
+    [doc?.nodes],
+  );
+  const [subInfo, setSubInfo] = useState<Map<string, { ok: boolean; preview: string }>>(() => new Map());
+  const subInfoRef = useRef(subInfo);
+  subInfoRef.current = subInfo;
+  useEffect(() => {
+    if (!subKey) {
+      setSubInfo(new Map());
+      return;
+    }
+    let alive = true;
+    const rows = subKey.split("\n").map((l) => l.split("\u0001") as [string, string]);
+    void Promise.all(
+      rows.map(async ([id, file]): Promise<[string, { ok: boolean; preview: string }]> => {
+        const full = joinPath(vault, file);
+        try {
+          if (!file || !(await api.pathExists(full))) return [id, { ok: false, preview: "" }];
+          const text = await api.readTextFile(full);
+          return [id, { ok: true, preview: subPreview(text, subTitle(parseSubId(id)?.rel ?? "")) }];
+        } catch {
+          return [id, { ok: false, preview: "" }];
+        }
+      }),
+    ).then((list) => {
+      if (alive) setSubInfo(new Map(list));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [subKey, vault, infoTick]);
+
+  // 화면이 움직이면(휠 · 줌 단추 · 전체 보기) 메뉴는 가리키던 자리를 잃는다.
+  useEffect(() => {
+    if (menu && menu.cam !== cam) setMenu(null);
+  }, [cam, menu]);
 
   // 처음 그릴 때 한 번 전체 보기.
   useLayoutEffect(() => {
@@ -279,10 +402,10 @@ export default function Board() {
   };
 
   /** 선 끝 모양 — 없음 → 화살표 → 양쪽 → 없음. */
-  const cycleEnds = () => {
+  const cycleEnds = (id = edgeLive) => {
     const d = docRef.current;
-    const e = d?.edges.find((x) => x.id === edgeLive);
-    if (!d || !e) return;
+    const e = d?.edges.find((x) => x.id === id);
+    if (!d || !e || broken) return;
     const to: End = e.toEnd ?? "arrow";
     const from: End = e.fromEnd ?? "none";
     const [nf, nt]: [End, End] = to === "none" ? ["none", "arrow"] : from === "none" ? ["arrow", "arrow"] : ["none", "none"];
@@ -345,7 +468,149 @@ export default function Board() {
     void s.selectTask(t.folder);
   };
 
-  const onTaskMenu = (e: RME, t: TaskMeta) => s.set({ taskCtx: { x: e.clientX, y: e.clientY, folder: t.folder } });
+  // -- 우클릭 메뉴의 일 ---------------------------------------------------------------
+  /** 노드를 지운다(이은 선도). 지웠으면 `true`. */
+  const dropNodes = (doomed: string[]) => {
+    const d = docRef.current;
+    const set = new Set(doomed);
+    if (!d || broken || !d.nodes.some((n) => set.has(n.id))) return false;
+    begin();
+    update({
+      ...d,
+      nodes: d.nodes.filter((n) => !set.has(n.id)),
+      edges: d.edges.filter((e) => !set.has(e.fromNode) && !set.has(e.toNode)),
+    });
+    setSelState((v) => v.filter((x) => !set.has(x)));
+    return true;
+  };
+
+  const subsHidden = (n: number) =>
+    s.toast(
+      n > 1 ? `서브업무 ${n}개를 보드에서 숨겼습니다` : "서브업무를 보드에서 숨겼습니다",
+      "파일은 그대로입니다 — 업무 카드를 우클릭해 다시 꺼낼 수 있습니다",
+      TOAST.info,
+      { action: { label: "되돌리기", run: undo } },
+    );
+
+  /** 서브업무 카드 보이기(부모 곁에 놓고 빛낸다) · 숨기기. */
+  const showSub = (t: TaskMeta, rel: string, show: boolean) => {
+    const d = docRef.current;
+    if (!d || broken) return;
+    const id = subNodeId(t, rel);
+    if (!show) {
+      dropNodes([id]);
+      return;
+    }
+    const next = dockSub(d, taskNodeId(t), { id, file: subFile(t, rel) });
+    if (next === d) return;
+    begin();
+    update(next);
+    flash([id]);
+  };
+
+  /** 서브업무 만들기 — 업무 폴더에 md 를 만들고 보드에 놓는다. 보드에 남는다. */
+  const createSub = async (t: TaskMeta, rel: string) => {
+    const made = await useStore.getState().createTaskNote(t.folder, rel);
+    if (!made) return false;
+    showSub(t, made, true);
+    s.toast("서브업무를 만들었습니다", made, TOAST.ok, {
+      action: { label: "열기", run: () => void openSub(subNodeId(t, made)) },
+    });
+    return true;
+  };
+
+  /** 서브업무 카드 → 그 업무와 그 파일을 연다. 파일이 없으면 업무만 연다. */
+  const openSub = async (id: string) => {
+    const sub = parseSubId(id);
+    const t = sub ? tasksById.get(`${TASK_PREFIX}${sub.taskId}`) : undefined;
+    if (!sub || !t) return;
+    void saveRef.current();
+    const missing = subInfoRef.current.get(id)?.ok === false;
+    await useStore.getState().selectTask(t.folder);
+    const st = useStore.getState();
+    if (st.activeFolder !== t.folder) return;
+    if (missing) {
+      st.toast("파일이 없습니다 — 업무만 열었습니다", sub.rel, TOAST.warn);
+      return;
+    }
+    await st.defaultOpen(sub.rel, false);
+  };
+
+  const patchEdge = (id: string, f: (e: CanvasDoc["edges"][number]) => CanvasDoc["edges"][number]) => {
+    const d = docRef.current;
+    if (!d || broken || !d.edges.some((e) => e.id === id)) return;
+    begin();
+    update({ ...d, edges: d.edges.map((e) => (e.id === id ? f(e) : e)) });
+  };
+
+  /** 방향 바꾸기 — 양 끝의 노드 · 변을 맞바꾼다. 끝 모양은 그 자리에 두어 화살표가 반대쪽을 가리키게 된다. */
+  const flipEdge = (id: string) =>
+    patchEdge(id, (e) => {
+      const next = { ...e, fromNode: e.toNode, toNode: e.fromNode };
+      if (e.toSide) next.fromSide = e.toSide;
+      else delete next.fromSide;
+      if (e.fromSide) next.toSide = e.fromSide;
+      else delete next.toSide;
+      return next;
+    });
+
+  const removeEdge = (id: string) => {
+    const d = docRef.current;
+    if (!d || broken || !d.edges.some((e) => e.id === id)) return;
+    begin();
+    update({ ...d, edges: d.edges.filter((e) => e.id !== id) });
+    if (selEdge === id) setSelEdge(null);
+  };
+
+  /**
+   * 새 업무 창 — 카테고리 영역 안이면 그 카테고리로. 만든 카드는 우클릭한 자리에 놓인다(카테고리를 바꿨으면 그
+   * 카테고리 열로). 표시 철자는 목록의 업무에서 — 없으면 영역 이름표.
+   */
+  const newTask = (at: { x: number; y: number }, groupId: string | null) => {
+    const g = groupId ? docRef.current?.nodes.find((n) => n.id === groupId) : undefined;
+    const key = g ? catKeyOf(g) : null;
+    let path = "";
+    if (key) {
+      const same = (t: TaskMeta) => topCategory(t.category).toLowerCase() === key;
+      const hit = live.find(same) ?? s.tasks.find(same);
+      path = hit ? topCategory(hit.category) : (g?.label ?? key);
+    }
+    s.set({
+      newOpen: true,
+      nt: { ...emptyNewTask(path), place: { x: Math.round(at.x), y: Math.round(at.y), cat: key } },
+      ntRecs: [],
+      recTag: {},
+      ntRefs: [],
+    });
+  };
+
+  const onMenu = (target: MenuTarget, client: { x: number; y: number }, at: { x: number; y: number }) => {
+    setPop(null);
+    setMenu({ target, x: client.x, y: client.y, at, cam });
+  };
+
+  const act: BoardMenuActions = {
+    openTask,
+    setHighlight: (t, on) => void s.setHighlight(t.folder, on),
+    setStatus: (t, k) => void s.setStatusOf(t.folder, k),
+    changeCategory: (t, at) => popAt("category", t, new DOMRect(at.x, at.y, 0, 0)),
+    createSub,
+    showSub,
+    openSub: (id) => void openSub(id),
+    hideSub: (id) => {
+      if (dropNodes([id])) subsHidden(1);
+    },
+    edit: (id) => handle.current?.edit(id),
+    removeNode: (id) => void dropNodes([id]),
+    editEdge: (id) => handle.current?.editEdge(id),
+    cycleEnds: (id) => cycleEnds(id),
+    flipEdge,
+    removeEdge,
+    newTask,
+    addNote: (at) => handle.current?.addNoteAt(at),
+    addArea: (at) => handle.current?.addAreaAt(at),
+    fitAll,
+  };
 
   const popAt = (kind: Pop["kind"], t: TaskMeta, at: DOMRect) => {
     // 화면 밖으로 나가지 않게 — 오른쪽 끝 카드의 팝오버는 왼쪽으로, 아래 끝이면 위로 붙인다.
@@ -359,6 +624,8 @@ export default function Board() {
 
   if (!doc) return <div style={{ flex: 1, background: "#fbfaf7" }} />;
 
+  const menuNow = menu && targetAlive(menu.target, doc, tasksById) ? menu : null;
+
   const one = selLive.length === 1 ? doc.nodes.find((n) => n.id === selLive[0]) : undefined;
   const curColor = edgeLive
     ? doc.edges.find((e) => e.id === edgeLive)?.color
@@ -367,7 +634,13 @@ export default function Board() {
       : color;
 
   return (
-    <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", background: "#fff" }}>
+    <div
+      // 보드 안에서는 브라우저 메뉴를 띄우지 않는다 — 캔버스가 제 메뉴를 연다. 글 칸은 잘라내기 · 붙여넣기를 위해 그대로.
+      onContextMenu={(e) => {
+        if (!(e.target instanceof Element && e.target.closest("input, textarea"))) e.preventDefault();
+      }}
+      style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", background: "#fff" }}
+    >
       {/* 머리띠 ---------------------------------------------------------------- */}
       <div
         style={{
@@ -443,10 +716,11 @@ export default function Board() {
           ))}
         </div>
         {edgeLive && (
-          <Bar onClick={cycleEnds} title="선 끝 — 없음 → 화살표 → 양쪽">
+          <Bar onClick={() => cycleEnds()} title="선 끝 — 없음 → 화살표 → 양쪽">
             화살표 ⇄
           </Bar>
         )}
+
         <div style={{ flex: 1 }} />
         <Bar onClick={undo} off={!undoStack.current.length} title="되돌리기 (Ctrl+Z)">
           ↶
@@ -490,13 +764,20 @@ export default function Board() {
           setCam={setCam}
           dimmed={dimmed}
           fresh={fresh}
+          subInfo={subInfo}
           boxRef={boxRef}
+          handle={handle}
           onOpenTask={openTask}
-          onTaskMenu={onTaskMenu}
+          onOpenSub={(id) => void openSub(id)}
+          onMenu={onMenu}
           onStatus={(t, at) => popAt("status", t, at)}
           onCategory={(t, at) => popAt("category", t, at)}
           onTaskDelete={() =>
             s.toast("업무 카드는 지우지 않습니다", "업무를 완료하면 보드와 목록에서 함께 빠집니다", TOAST.muted)
+          }
+          onSubsHidden={subsHidden}
+          onNoLink={() =>
+            s.toast("서브업무에는 선을 잇지 않습니다", "부모 업무와는 점선으로만 이어 보입니다 — 업무 카드에 이으세요", TOAST.muted)
           }
         />
         {!live.length && !doc.nodes.length && (
@@ -557,13 +838,36 @@ export default function Board() {
             padding: "3px 8px",
             borderRadius: 4,
             pointerEvents: "none",
+            // 오른쪽 아래 줌 막대와 겹치지 않게.
+            maxWidth: "calc(100% - 260px)",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
           }}
         >
-          빈 곳 끌기 · 휠 = 이동 · Ctrl+휠 = 확대 · 더블클릭 = 메모 · Shift+끌기 = 범위 선택 · 카드 변의 점을 끌어 선 · 카드
-          더블클릭 = 업무 열기
+          {edgeLive ? (
+            // 고른 선 — 무엇과 무엇을 이었는지와 그 선에 할 수 있는 일.
+            <>
+              <span style={{ color: "#2f5cbb", fontWeight: 600 }}>{edgeDesc(doc, edgeLive, tasksById)}</span> · 양 끝을 끌어
+              다시 잇기 · 더블클릭 = 이름 · 우클릭 = 끝 모양 · 방향 · 지우기
+            </>
+          ) : (
+            "빈 곳 · 우클릭 끌기 · 휠 = 이동 · Ctrl+휠 = 확대 · 우클릭 = 메뉴 · 더블클릭 = 메모 · Shift+끌기 = 범위 선택 · 카드 변의 점을 끌어 선 · 카드 더블클릭 = 열기"
+          )}
         </div>
       </div>
 
+      {menuNow && (
+        <BoardMenu
+          key={`${menuNow.x},${menuNow.y},${JSON.stringify(menuNow.target)}`}
+          menu={menuNow}
+          doc={doc}
+          tasks={tasksById}
+          broken={!!broken}
+          onClose={() => setMenu(null)}
+          act={act}
+        />
+      )}
       {pop?.kind === "status" && (
         <Popover onClose={() => setPop(null)} style={{ position: "fixed", left: pop.x, top: pop.y, minWidth: 210 }}>
           {(["in-progress", "on-hold"] as const).map((k) => {
@@ -641,6 +945,34 @@ export default function Board() {
       )}
     </div>
   );
+}
+
+/** 메뉴를 연 것이 아직 보드에 있는가 — 되돌리기 · 다시 읽기 · 완료로 사라졌으면 메뉴도 닫는다. */
+function targetAlive(t: MenuTarget, doc: CanvasDoc, tasks: Map<string, TaskMeta>): boolean {
+  if (t.kind === "space") return !t.cat || doc.nodes.some((n) => n.id === t.cat);
+  if (t.kind === "edge") return doc.edges.some((e) => e.id === t.id);
+  if (t.kind === "task") return tasks.has(t.id);
+  return doc.nodes.some((n) => n.id === t.id);
+}
+
+/** 고른 선이 무엇과 무엇을 잇는가 — 머리띠의 한 줄. */
+function edgeDesc(doc: CanvasDoc, id: string, tasks: Map<string, TaskMeta>): string {
+  const e = doc.edges.find((x) => x.id === id);
+  if (!e) return "";
+  const name = (n: CanvasNode | undefined) => {
+    if (!n) return "?";
+    const t = tasks.get(n.id);
+    if (t) return t.title;
+    if (n.type === "text") {
+      const line = (n.text ?? "").split(/\r?\n/).find((l) => l.trim())?.trim() ?? "";
+      return line ? `메모 “${line.length > 16 ? `${line.slice(0, 16)}…` : line}”` : "빈 메모";
+    }
+    if (n.type === "group") return `영역 “${n.label || "영역"}”`;
+    return (n.file ?? n.url ?? "노드").split("/").pop() || "노드";
+  };
+  const a = doc.nodes.find((n) => n.id === e.fromNode);
+  const b = doc.nodes.find((n) => n.id === e.toNode);
+  return `${name(a)} → ${name(b)}`;
 }
 
 // ---- 머리띠 부품 ------------------------------------------------------------------

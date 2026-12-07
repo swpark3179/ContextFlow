@@ -41,6 +41,16 @@ import { restoredNote, takeRestored } from "../lib/backup";
 import { sanitizeFolderName } from "../lib/vaultPaths";
 import { templatePrefill } from "../lib/templates";
 import { aiRecommend } from "../lib/aiRecommend";
+import {
+  BOARD_FILE,
+  BOARD_MEMO_FILE,
+  isBoardMemoText,
+  linkedMemos,
+  memoMarkdown,
+  parseCanvas,
+  subTitle,
+  type Place,
+} from "../lib/board";
 import { activeRun, routeRun, useAi } from "./aiStore";
 import { useWiki } from "./wikiStore";
 
@@ -347,6 +357,11 @@ export interface NewTaskState {
   template: string;
   /** 입력칸 그대로의 카테고리. 정규화는 만들 때 한다(`createTask`). */
   category: string;
+  /**
+   * 업무 보드에서 우클릭해 연 새 업무 창 — 만든 카드를 놓을 자리(`Place` 에서 업무 id 를 뺀 것). 만들면
+   * `boardPlace` 로 넘어가 보드가 그 카드를 그 자리에 놓는다. 다른 곳에서 열면 없다(`emptyNewTask`).
+   */
+  place?: Omit<Place, "taskId">;
 }
 
 /** 새 업무 대화상자를 열 때의 빈 칸. 여는 곳(사이드바 · 메뉴 · Ctrl+N)이 모두 이것을 쓴다. */
@@ -604,6 +619,8 @@ interface State {
   screen: Screen;
   /** 업무 보드의 [‹ 돌아가기] 가 갈 화면 — 보드를 연 자리. */
   boardBack: Screen;
+  /** 보드에서 막 만든 업무의 카드를 놓을 자리 — 보드가 그 카드를 놓으면 비운다(`NewTaskState.place`). */
+  boardPlace: Place | null;
   filter: string;
   query: string;
   archQuery: string;
@@ -919,6 +936,11 @@ interface Actions {
   /** 새 업무 대화상자에서 템플릿을 골랐다 — 카테고리 칸을 그 템플릿의 기본값으로 맞춘다(`templatePrefill`). */
   setNtTemplate: (id: string) => void;
   createTask: () => Promise<void>;
+  /**
+   * 업무 폴더 최상위에 노트(`rel`, `.md`)를 만든다 — 업무 보드의 [서브업무 만들기]. 열린 업무가 아니어도 된다.
+   * 첫 줄에 제목을 적고, 오늘의 한일에 그 업무를 남긴다. 만든 경로, 실패하면 `null`(까닭은 토스트).
+   */
+  createTaskNote: (folder: string, rel: string) => Promise<string | null>;
   doMerge: () => Promise<void>;
 
   /** 이 업무를 다른 업무에 편입하는 대화상자를 연다. */
@@ -1033,6 +1055,56 @@ function categoryInput(text: string, tasks: TaskMeta[]): { value: string | null;
   const { value, error } = normalizeCategory(text);
   if (error) return { value: null, error: categoryErrorMessage(error) };
   return { value: value && snapToExisting(value, knownCategories(tasks)), error: null };
+}
+
+/**
+ * 업무 보드가 열려 있으면 그 미저장 변경을 내려쓰는 함수(`screens/Board.tsx` 가 건다). 보드는 600ms 뒤에 쓰는데,
+ * 보드 화면에서도 메뉴로 업무를 완료 · 보관할 수 있다 — 그 순간의 보드를 읽어야 이은 메모를 놓치지 않는다.
+ * `saveAll` 이 부른다(Ctrl+S · 창을 떠날 때도 보드가 함께 저장된다).
+ */
+let boardFlush: (() => Promise<void>) | null = null;
+
+export function registerBoardFlush(fn: (() => Promise<void>) | null): void {
+  boardFlush = fn;
+}
+
+/**
+ * 업무 보드에서 이 업무 카드에 선으로 이어 둔 메모(사슬까지)를 업무 폴더의 `BOARD_MEMO_FILE` 로 옮겨 적는다 —
+ * 완료 · 보관하는 순간에. 위키 반영은 업무 폴더의 파일을 읽으므로(`wiki.rs` 는 이 파일을 `index.md` 다음에
+ * 싣는다) 메모가 함께 정리되고, 보드가 나중에 완료된 카드와 선을 걷어도 보관함 · 다시 반영에 남는다.
+ *
+ * 적었으면 `true`. 이은 메모가 없으면 아무것도 하지 않는다(재개 → 다시 완료할 때 앞 스냅샷을 지우지 않게).
+ * 같은 이름의 파일을 사용자가 직접 만들었으면(첫 줄 표시가 없다) 덮어쓰지 않는다. 보드 파일이 없거나 깨졌거나
+ * 읽다 실패해도 완료를 막지 않는다 — 조용히 넘기거나 토스트로 알릴 뿐이다.
+ */
+async function snapshotBoardMemos(vault: string, task: TaskMeta | undefined, toast: Actions["toast"]): Promise<boolean> {
+  if (!task) return false;
+  try {
+    await boardFlush?.();
+    const path = joinPath(vault, BOARD_FILE);
+    if (!(await api.pathExists(path))) return false;
+    const doc = parseCanvas(await api.readTextFile(path));
+    if (!doc) return false;
+    const memos = linkedMemos(doc, task.id);
+    if (!memos.length) return false;
+    const target = joinPath(task.folder, BOARD_MEMO_FILE);
+    if (await api.pathExists(target)) {
+      const cur = await api.readTextFile(target).catch(() => "");
+      if (!isBoardMemoText(cur)) {
+        toast(
+          "보드 메모를 옮겨 적지 않았습니다",
+          `업무 폴더에 직접 만든 「${BOARD_MEMO_FILE}」 이 있어 덮어쓰지 않습니다`,
+          TOAST.warn,
+        );
+        return false;
+      }
+    }
+    await api.writeTextFile(target, memoMarkdown(task.title, memos, nowStamp()));
+    return true;
+  } catch (e) {
+    toast("보드 메모를 옮겨 적지 못했습니다", api.errMessage(e), TOAST.warn);
+    return false;
+  }
 }
 
 let toastSeq = 0;
@@ -1382,6 +1454,7 @@ export const useStore = create<State & Actions>((set, get) => ({
 
   screen: "workspace",
   boardBack: "workspace",
+  boardPlace: null,
   filter: "all",
   query: "",
   archQuery: "",
@@ -1723,13 +1796,16 @@ export const useStore = create<State & Actions>((set, get) => ({
       // 가벼운 업무 판정은 `setTaskStatus` **앞**에 온다 — 곧 지울 폴더의 `index.md` 에
       // `completed_at` 을 써 넣을 이유가 없다.
       if (normalizeStatus(status) === "completed") {
+        // 업무 보드에서 이 업무에 이어 둔 메모를 업무 폴더로 옮겨 적는다 — 위키 반영이 함께 정리한다. 적었으면
+        // 남길 글이 있는 업무라 가벼운 업무로 접지 않는다(아래 `pristine`).
+        const boardMemos = await snapshotBoardMemos(settings.vault, was, get().toast);
         // 메모는 `closeTask()` 가 `ui` 를 비우기 전에, 지금 읽어야 한다.
         const memo = get().ui.notepad.trim();
         // `list_task_files` 는 점 파일을 건너뛴다(`.context_snapshot.json` 은 세지 않는다)
         // — 그래서 파일을 안 붙인 업무는 정확히 `index.md` 한 줄이다. 목록을 못 읽었으면
         // 판정을 포기하고 기존 경로로 간다: 되돌릴 수 있는 쪽(보관)이 안전하다.
         const files = await api.listTaskFiles(activeFolder).catch(() => null);
-        const pristine = !!files && files.length === 1 && files[0].p === "index.md";
+        const pristine = !boardMemos && !!files && files.length === 1 && files[0].p === "index.md";
         // 메모까지 조건에 넣는 이유는 남길 글이 있어야 지우는 것이 무손실이기 때문이다.
         // 아무것도 쓰지 않은 빈 업무는 예전처럼 보관해 둔다.
         if (pristine && memo) {
@@ -1834,6 +1910,9 @@ export const useStore = create<State & Actions>((set, get) => ({
     // 보관했으면 창까지 닫는다.
     const close = opts?.close ?? folder === activeFolder;
     try {
+      // [지금 보관함으로] — 완료 없이 보관해도 보드는 그 카드와 선을 걷는다. 이은 메모를 먼저 옮겨 둔다(위키의
+      // "반영 대기" 에서 나중에 반영된다). 완료에서 왔으면 `setStatus` 가 이미 했다.
+      if (!opts?.undoTo) await snapshotBoardMemos(settings.vault, target, get().toast);
       if (folder === activeFolder) {
         // 'move' 방식은 디스크에서 폴더를 옮긴다 — 미저장 버퍼와 스냅샷은 그 전에
         // 내려놓아야 옛 경로에 쓰이지 않는다.
@@ -2432,6 +2511,7 @@ export const useStore = create<State & Actions>((set, get) => ({
     clearSaveTimers();
     const paths = Object.keys(get().ui.docs);
     for (const p of paths) await get().saveDoc(p);
+    await boardFlush?.().catch(() => {});
   },
 
   persistSnapshot: async (folder) => {
@@ -3127,16 +3207,40 @@ export const useStore = create<State & Actions>((set, get) => ({
         get().fail(e, "참조 파일을 복사하지 못했습니다");
       }
 
+      // 업무 보드에서 만들었으면 보드에 남는다 — 카드가 우클릭한 자리(`place`)에 놓이고 한 번 빛난다. 업무는
+      // 뒤에서 열어 두므로 보드를 떠나면 그 업무가 열려 있다.
+      const onBoard = get().screen === "board";
+      if (onBoard && nt.place) set({ boardPlace: { taskId: created.id, ...nt.place } });
+
       // 목록만 새로 읽는다. 여기서 다른 업무를 고르면 새 업무를 열기 전에 목록 첫 업무를
       // 통째로 한 번 열고, 업무 리스트는 그 업무의 묶음을 펼친다.
       await get().reloadVault(true);
       // selectTask 가 파일 트리까지 다시 읽으므로 복사된 reference/ 도 여기서 드러난다.
-      await get().selectTask(created.folder);
+      await get().selectTask(created.folder, onBoard ? { keepScreen: true } : undefined);
+      if (onBoard) {
+        get().toast("업무를 만들었습니다", `${created.title} · 보드에서 카드를 더블클릭하면 엽니다`, TOAST.info, {
+          action: { label: "열기", run: () => void get().selectTask(created.folder) },
+        });
+      }
       await get().reloadTemplates();
     } catch (e) {
       get().fail(e, "업무를 만들지 못했습니다");
     } finally {
       set({ ntBusy: false });
+    }
+  },
+
+  createTaskNote: async (folder, rel) => {
+    try {
+      const made = await api.createTaskFile(folder, rel);
+      await api.writeTextFile(joinPath(folder, made), `# ${subTitle(made)}\n\n`);
+      const task = get().tasks.find((t) => t.folder === folder);
+      get().noteToday(folder, task?.title);
+      if (folder === get().activeFolder) await get().refreshFiles({ quiet: true });
+      return made;
+    } catch (e) {
+      get().fail(e, api.errKind(e) === "already_exists" ? "이미 있는 이름입니다" : "서브업무를 만들지 못했습니다");
+      return null;
     }
   },
 

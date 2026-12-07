@@ -47,6 +47,10 @@ const FILE_CAP: usize = 4_000;
 const TOTAL_CAP: usize = 16_000;
 /// 이보다 큰 파일은 읽지도 않는다(로그 덤프 · 내보낸 데이터).
 const READ_LIMIT: u64 = 2_000_000;
+/// 업무 보드에서 이 업무에 선으로 이어 둔 메모를 앱이 완료 · 보관할 때 옮겨 적는 파일(업무 폴더 최상위).
+/// 파일은 경로순으로 싣다가 `TOTAL_CAP` 에 닿으면 생략하는데, 한글 이름이라 뒤로 밀리기 쉽다 — 짧고 요점만
+/// 담긴 파일이라 `index.md` 바로 다음에 싣는다. 프런트의 `BOARD_MEMO_FILE`(`src/lib/board.ts`)과 같은 이름.
+const BOARD_MEMO_FILE: &str = "업무 보드 메모.md";
 /// 페이지 본문 하나의 상한. 모델이 폭주해도 Vault 에 수 MB 짜리 노트가 생기지 않게.
 const BODY_CAP: usize = 200_000;
 
@@ -658,7 +662,10 @@ pub fn read_source(root: &Path, task_id: &str) -> Result<SourceBundle> {
         skipped: None,
     });
 
-    for e in walk_task(&folder) {
+    let mut entries = walk_task(&folder);
+    // 보드 메모를 맨 앞으로 — 나머지 순서는 그대로(안정 정렬).
+    entries.sort_by_key(|e| e.rel != BOARD_MEMO_FILE);
+    for e in entries {
         let skip = |why: &str| SourceFile {
             rel: e.rel.clone(),
             chars: 0,
@@ -1980,6 +1987,27 @@ mod tests {
         let text = fs::read_to_string(wiki_dir(v.path()).join(source_rel(&t.id))).unwrap();
         assert!(text.contains("Archive/"));
         assert_eq!(text.matches(SOURCE_FOOTER).count(), 1);
+    }
+
+    #[test]
+    fn board_memo_comes_right_after_index_and_survives_the_cap() {
+        let v = TempVault::new("boardmemo");
+        let t = archived_task(v.path(), "보드메모");
+        let f = Path::new(&t.folder);
+        // 경로순으로 먼저 오는 큰 파일들이 분량 상한을 다 먹는다.
+        for name in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"] {
+            fs::write(f.join(name), "x".repeat(FILE_CAP)).unwrap();
+        }
+        fs::write(f.join(BOARD_MEMO_FILE), "# 업무 보드 메모\n롤백 먼저").unwrap();
+
+        let b = read_source(v.path(), &t.id).unwrap();
+        assert_eq!(b.files[0].rel, "index.md");
+        assert_eq!(b.files[1].rel, BOARD_MEMO_FILE);
+        assert!(b.files[1].text.as_deref().unwrap().contains("롤백 먼저"));
+        // 다른 파일의 순서는 그대로 — a 가 b 보다 앞.
+        let pos = |r: &str| b.files.iter().position(|x| x.rel == r).unwrap();
+        assert!(pos("a.txt") < pos("b.txt"));
+        assert!(b.files.iter().any(|x| x.skipped.as_deref() == Some("분량 상한에 닿아 생략")));
     }
 
     #[test]

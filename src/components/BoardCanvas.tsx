@@ -1,53 +1,116 @@
 /**
- * 업무 보드의 캔버스 — 그리기와 손 조작(`screens/Board.tsx` 가 문서 · 저장 · 되돌리기를 든다).
+ * 업무 보드의 캔버스 — 그리기와 손 조작(`screens/Board.tsx` 가 문서 · 저장 · 되돌리기 · 우클릭 메뉴를 든다).
  *
  * 조작은 Obsidian 캔버스 · 브레인스토밍(`BrainstormPane.tsx`)과 같은 손버릇을 따른다.
- * * 빈 곳 끌기 = 팬, 휠 = 팬(Shift 면 가로), Ctrl+휠 = 포인터 자리를 붙박고 줌, Shift+끌기 = 범위 선택
- * * 카드 클릭 · Shift+클릭 = 선택, 끌기 = 옮기기(영역은 안에 든 것과 함께), 오른쪽 아래 손잡이 = 크기
- * * 카드에 올리면 네 변의 점 — 끌어서 다른 카드에 놓으면 선
- * * 빈 곳 더블클릭 = 메모, 메모 · 영역 이름 더블클릭 = 고치기, 업무 카드 더블클릭 = 그 업무 열기
- * * Delete = 지우기(업무 카드는 지우지 않는다 — 완료하면 빠진다), Ctrl+Z · Ctrl+Shift+Z, Ctrl+A, Esc
+ * * 빈 곳 끌기 · **오른쪽(가운데) 버튼 끌기는 어디서든** = 팬, 휠 = 팬(Shift 면 가로), Ctrl+휠 = 포인터 자리를 붙박고
+ *   줌, Shift+끌기 = 범위 선택
+ * * 오른쪽 클릭(끌지 않으면) = 그 자리의 메뉴 — 업무 · 서브업무 · 메모 · 선 · 영역 · 빈 곳(`onMenu`). 키보드의 메뉴 키 ·
+ *   Shift+F10 도 고른 것의 메뉴를 연다
+ * * 카드 클릭 · Shift+클릭 = 선택, 끌기 = 옮기기(영역은 안에 든 것과, 업무 카드는 서브업무 카드와 함께)
+ * * 고른 노드의 네 변 · 네 모서리 = 크기(변은 한 방향, 모서리는 둘 다)
+ * * 카드에 올리면 테두리 바깥의 네 점 — 끌어서 다른 카드 가까이 놓으면 선(자석처럼 가까운 변에 붙는다).
+ *   고른 선의 양 끝 손잡이를 끌면 그 끝을 다른 카드에 다시 잇는다
+ * * 서브업무 카드(업무 폴더의 md 파일)는 선을 갖지 않는다 — 부모 업무와는 점선 끈으로만 보인다
+ * * 빈 곳 더블클릭 = 메모, 메모 · 영역 이름 더블클릭 = 고치기, 업무 카드 더블클릭 = 그 업무 열기, 서브업무 카드
+ *   더블클릭 = 그 업무와 그 파일 열기
+ * * Delete = 지우기(업무 카드는 지우지 않는다 — 완료하면 빠진다. 서브업무 카드는 보드에서 숨길 뿐 파일은 그대로),
+ *   Ctrl+Z · Ctrl+Shift+Z, Ctrl+A, Esc
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as RME, type ReactNode } from "react";
+import {
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent as RME,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import type { TaskMeta } from "../lib/api";
 import {
   NOTE_H,
   NOTE_W,
+  TASK_PREFIX,
   arrowHead,
   autoSides,
+  canLink,
+  categoryAt,
   colorOf,
   contained,
   edgePath,
+  isSubNode,
   isTaskNode,
   nearestSide,
   newId,
+  parseSubId,
   rectOf,
+  resizeRect,
   sidePoint,
+  snapTarget,
+  subTitle,
+  subsOf,
+  taskIdOf,
   zoomAt,
   type Camera,
   type CanvasDoc,
   type CanvasEdge,
   type CanvasNode,
+  type Dir,
   type Rect,
   type Side,
 } from "../lib/board";
-import { label as catLabel } from "../lib/category";
-import { normalizeStatus, statusOf } from "../lib/design";
+import { InlineInput, NoteBody, NoteEditor, OtherBody, SubCard, TaskCard } from "./BoardCards";
 
 export type Tool = "select" | "note" | "area" | "line";
 
 type Pt = { x: number; y: number };
 
+/** 오른쪽 클릭한 것 — `Board` 가 그에 맞는 메뉴를 연다. 빈 곳이면 그 점을 품은 카테고리 영역(`cat`)도 함께. */
+export type MenuTarget =
+  | { kind: "task" | "sub" | "note" | "group" | "other"; id: string }
+  | { kind: "edge"; id: string }
+  | { kind: "space"; cat: string | null };
+
+/** `Board` 의 메뉴가 캔버스 안의 일을 시킬 때 — 메모 · 영역 만들기와 이름 고치기는 캔버스가 든 상태다. */
+export interface BoardCanvasHandle {
+  addNoteAt: (at: Pt) => void;
+  addAreaAt: (at: Pt) => void;
+  /** 메모면 본문, 영역이면 이름 고치기. */
+  edit: (id: string) => void;
+  editEdge: (id: string) => void;
+}
+
+type Snap = { id: string; side: Side };
+
 type Drag =
   | { kind: "marquee"; a: Pt; b: Pt }
   | { kind: "area"; a: Pt; b: Pt }
-  | { kind: "edge"; from: string; side?: Side; at: Pt };
+  | { kind: "edge"; from: string; side?: Side; at: Pt; snap: Snap | null }
+  | { kind: "reattach"; edge: string; end: "from" | "to"; at: Pt; snap: Snap | null };
 
 type Edit = { id: string; kind: "text" | "label" } | { id: string; kind: "edge" };
 
 const MIN: Record<string, [number, number]> = { file: [180, 72], text: [80, 40], group: [120, 80] };
 const SIDES: Side[] = ["top", "right", "bottom", "left"];
+const OUT: Record<Side, [number, number]> = { top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0] };
+const CURSOR: Record<Dir, string> = {
+  n: "ns-resize",
+  s: "ns-resize",
+  e: "ew-resize",
+  w: "ew-resize",
+  ne: "nesw-resize",
+  sw: "nesw-resize",
+  nw: "nwse-resize",
+  se: "nwse-resize",
+};
+/** 자석 반경(화면 px) — 줌에 맞춰 캔버스 단위로 바꿔 쓴다. */
+const SNAP_PX = 24;
 const r2 = (n: number) => Math.round(n * 100) / 100;
+const IS_MAC = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform ?? "");
+/** 글을 고치는 칸 — 그 안의 오른쪽 클릭은 브라우저의 잘라내기 · 붙여넣기 메뉴가 그대로 뜬다. */
+const isField = (t: EventTarget | null) => t instanceof Element && !!t.closest("input, textarea, [contenteditable='true']");
 
 export interface BoardCanvasProps {
   doc: CanvasDoc;
@@ -70,15 +133,25 @@ export interface BoardCanvasProps {
   setCam: (c: Camera) => void;
   /** 검색 · 상태 거르기에 맞지 않는 업무 카드 — 자리는 그대로 두고 흐리게. */
   dimmed: (t: TaskMeta) => boolean;
-  /** 방금 놓인 업무 카드 — 한 번 빛난다. */
+  /** 방금 놓인 카드 — 한 번 빛난다. */
   fresh: Set<string>;
-  boxRef: React.RefObject<HTMLDivElement | null>;
+  /** 서브업무 카드의 파일 — 있는가 · 미리보기. 없으면 아직 읽는 중. */
+  subInfo: Map<string, { ok: boolean; preview: string }>;
+  boxRef: RefObject<HTMLDivElement | null>;
+  handle: RefObject<BoardCanvasHandle | null>;
   onOpenTask: (t: TaskMeta) => void;
-  onTaskMenu: (e: RME, t: TaskMeta) => void;
+  /** 서브업무 카드 더블클릭 — 그 업무와 그 파일을 연다. */
+  onOpenSub: (nodeId: string) => void;
+  /** 오른쪽 클릭(끌지 않음) · 메뉴 키 — `client` 는 메뉴를 띄울 화면 좌표, `at` 은 그 캔버스 좌표. */
+  onMenu: (target: MenuTarget, client: Pt, at: Pt) => void;
   onStatus: (t: TaskMeta, at: DOMRect) => void;
   onCategory: (t: TaskMeta, at: DOMRect) => void;
   /** 업무 카드를 지우려 했다 — 까닭을 알린다. */
   onTaskDelete: () => void;
+  /** 서브업무 카드를 Delete 로 숨겼다 — 몇 개인지(파일은 그대로라는 것을 알린다). */
+  onSubsHidden: (n: number) => void;
+  /** 서브업무 카드에서 선을 이으려 했다. */
+  onNoLink: () => void;
 }
 
 export default function BoardCanvas(p: BoardCanvasProps) {
@@ -91,22 +164,37 @@ export default function BoardCanvas(p: BoardCanvasProps) {
   const [panning, setPanning] = useState(false);
   const [hover, setHoverNow] = useState<string | null>(null);
   /**
-   * 카드를 떠난 뒤 잠깐 남겨 둔다 — 변의 점은 반쯤 카드 밖에 있어서, 곧바로 지우면 점으로 가는 사이에 사라진다.
+   * 카드를 떠난 뒤 잠깐 남겨 둔다 — 변의 점은 카드 바깥에 있어서, 곧바로 지우면 점으로 가는 사이에 사라진다.
    */
   const hoverTimer = useRef(0);
-  const setHover = (v: string | null | ((h: string | null) => string | null)) => {
+  const setHover = (v: string | null) => {
     window.clearTimeout(hoverTimer.current);
-    if (typeof v === "function" || v !== null) {
+    if (v !== null) {
       setHoverNow(v);
       return;
     }
-    hoverTimer.current = window.setTimeout(() => setHoverNow(null), 180);
+    hoverTimer.current = window.setTimeout(() => setHoverNow(null), 220);
   };
   useEffect(() => () => window.clearTimeout(hoverTimer.current), []);
   const [edit, setEdit] = useState<Edit | null>(null);
 
   const byId = useMemo(() => new Map(doc.nodes.map((n) => [n.id, n])), [doc.nodes]);
+  const byIdRef = useRef(byId);
+  byIdRef.current = byId;
   const selSet = useMemo(() => new Set(sel), [sel]);
+
+  /**
+   * 카메라 · 문서는 ref 를 곧바로 고친다 — 끌기 중 다음 mousemove 가 렌더보다 먼저 올 수 있다(옛 값 위에 얹으면
+   * 움직임을 잃는다. 끌며 휠을 굴릴 때도).
+   */
+  const setCam = (c: Camera) => {
+    camRef.current = c;
+    p.setCam(c);
+  };
+  const commit = (d: CanvasDoc) => {
+    docRef.current = d;
+    p.update(d);
+  };
 
   /** 화면(client) 좌표 → 캔버스 좌표. */
   const toCanvas = (cx: number, cy: number): Pt => {
@@ -114,9 +202,14 @@ export default function BoardCanvas(p: BoardCanvasProps) {
     const c = camRef.current;
     return { x: (cx - (r?.left ?? 0) - c.panX) / c.zoom, y: (cy - (r?.top ?? 0) - c.panY) / c.zoom };
   };
+  const toClient = (pt: Pt): Pt => {
+    const r = boxRef.current?.getBoundingClientRect();
+    const c = camRef.current;
+    return { x: (r?.left ?? 0) + c.panX + pt.x * c.zoom, y: (r?.top ?? 0) + c.panY + pt.y * c.zoom };
+  };
 
   const patchNode = (id: string, patch: Partial<CanvasNode>) =>
-    p.update({ ...docRef.current, nodes: docRef.current.nodes.map((n) => (n.id === id ? { ...n, ...patch } : n)) });
+    commit({ ...docRef.current, nodes: docRef.current.nodes.map((n) => (n.id === id ? { ...n, ...patch } : n)) });
 
   // -- 휠: 팬 · Ctrl+휠 줌(React 의 onWheel 은 passive 라 기본 동작을 막지 못해 직접 붙인다) ----------------
   useEffect(() => {
@@ -131,11 +224,11 @@ export default function BoardCanvas(p: BoardCanvasProps) {
       if (e.ctrlKey || e.metaKey) {
         const r = el.getBoundingClientRect();
         const rate = Math.abs(dy) < 40 ? 0.01 : 0.0015;
-        p.setCam(zoomAt(c, c.zoom * Math.exp(-dy * rate), e.clientX - r.left, e.clientY - r.top));
+        setCam(zoomAt(c, c.zoom * Math.exp(-dy * rate), e.clientX - r.left, e.clientY - r.top));
       } else if (e.shiftKey && !dx) {
-        p.setCam({ ...c, panX: c.panX - dy });
+        setCam({ ...c, panX: c.panX - dy });
       } else {
-        p.setCam({ ...c, panX: c.panX - dx, panY: c.panY - dy });
+        setCam({ ...c, panX: c.panX - dx, panY: c.panY - dy });
       }
     };
     el.addEventListener("wheel", onWheel, { passive: false });
@@ -143,25 +236,181 @@ export default function BoardCanvas(p: BoardCanvasProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [boxRef]);
 
-  /** 문서 단위 끌기 — 움직임 · 놓기를 받아 정리까지. 3px 안쪽은 클릭으로 본다. */
+  /** 지금 끌고 있는 버튼 — 끌기는 한 번에 하나. 다른 버튼을 눌렀다 떼도 끝나지 않는다. */
+  const gesture = useRef<number | null>(null);
+
+  /**
+   * 문서 단위 끌기 — 움직임 · 놓기를 받아 정리까지. 3px 안쪽은 클릭으로 본다. 누른 버튼을 뗄 때 끝난다(떼는 것을
+   * 놓쳤으면 — 창 밖에서 뗐다 — 다음 움직임에서 버튼이 풀린 것을 보고 끝낸다).
+   */
   const track = (e: RME, move: (ev: MouseEvent, first: boolean) => void, up: (moved: boolean, ev: MouseEvent) => void) => {
+    if (gesture.current !== null) return;
+    const btn = e.button;
+    const mask = btn === 0 ? 1 : btn === 1 ? 4 : btn === 2 ? 2 : 0;
+    gesture.current = btn;
     const sx = e.clientX;
     const sy = e.clientY;
     let moved = false;
+    let done = false;
+    const finish = (ev: MouseEvent) => {
+      if (done) return;
+      done = true;
+      document.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseup", onUp);
+      gesture.current = null;
+      document.body.style.cursor = "";
+      up(moved, ev);
+    };
     const onMove = (ev: MouseEvent) => {
+      if (mask && (ev.buttons & mask) === 0) {
+        finish(ev);
+        return;
+      }
       if (!moved && Math.abs(ev.clientX - sx) < 3 && Math.abs(ev.clientY - sy) < 3) return;
       const first = !moved;
       moved = true;
       move(ev, first);
     };
     const onUp = (ev: MouseEvent) => {
-      document.removeEventListener("mousemove", onMove);
-      document.removeEventListener("mouseup", onUp);
-      document.body.style.cursor = "";
-      up(moved, ev);
+      if (ev.button === btn) finish(ev);
     };
     document.addEventListener("mousemove", onMove);
     document.addEventListener("mouseup", onUp);
+  };
+
+  /** 화면을 끌어 옮긴다 — 지난 움직임에서 더한 만큼(시작점 기준이면 끄는 사이의 휠을 잃는다). */
+  const panWith = (e: RME, up: (moved: boolean) => void) => {
+    let lx = e.clientX;
+    let ly = e.clientY;
+    track(
+      e,
+      (ev, first) => {
+        if (first) setPanning(true);
+        const c = camRef.current;
+        setCam({ ...c, panX: c.panX + ev.clientX - lx, panY: c.panY + ev.clientY - ly });
+        lx = ev.clientX;
+        ly = ev.clientY;
+      },
+      (moved) => {
+        setPanning(false);
+        up(moved);
+      },
+    );
+  };
+
+  // -- 오른쪽 버튼: 끌면 팬, 아니면 메뉴 ---------------------------------------------------
+  /**
+   * `contextmenu` 가 오는 때는 플랫폼마다 다르다 — Windows(WebView2)는 버튼을 뗀 **뒤**, Linux · macOS 는 누를 때.
+   * 그래서 메뉴는 "끌지 않았다" 가 정해진 뒤에 연다: 누른 채로 왔으면 기억해 두었다가 뗄 때, 뗀 뒤에 왔으면 그때.
+   * 누른 것도 뗀 것도 없이 오면 키보드(메뉴 키 · Shift+F10)다.
+   */
+  const right = useRef({ down: false, moved: false, at: 0, pending: false, target: null as MenuTarget | null, client: { x: 0, y: 0 } });
+
+  const targetOf = (el: EventTarget | null, cx: number, cy: number): MenuTarget => {
+    const h = el instanceof Element ? el : null;
+    const edge = h?.closest("[data-edge]")?.getAttribute("data-edge");
+    if (edge && docRef.current.edges.some((x) => x.id === edge)) return { kind: "edge", id: edge };
+    const id = h?.closest("[data-node]")?.getAttribute("data-node");
+    const n = id ? byIdRef.current.get(id) : undefined;
+    if (n) {
+      if (isTaskNode(n) && p.tasks.has(n.id)) return { kind: "task", id: n.id };
+      if (isSubNode(n)) return { kind: "sub", id: n.id };
+      if (n.type === "group") return { kind: "group", id: n.id };
+      if (n.type === "text") return { kind: "note", id: n.id };
+      return { kind: "other", id: n.id };
+    }
+    return { kind: "space", cat: categoryAt(docRef.current.nodes, toCanvas(cx, cy))?.id ?? null };
+  };
+
+  const openMenu = (target: MenuTarget, client: Pt) => {
+    // 오른쪽 클릭한 것을 고른다 — 메뉴가 무엇에 대한 것인지 보이게.
+    if (target.kind === "edge") {
+      p.setSelEdge(target.id);
+    } else if (target.kind !== "space" && !selSet.has(target.id)) {
+      p.setSel([target.id]);
+    }
+    p.onMenu(target, client, toCanvas(client.x, client.y));
+  };
+
+  /** 메뉴 키 · Shift+F10 — 고른 노드(하나) · 선의 메뉴를 그 가운데에, 없으면 화면 가운데의 빈 곳 메뉴. */
+  const openKeyboardMenu = () => {
+    const d = docRef.current;
+    const one = sel.length === 1 ? byIdRef.current.get(sel[0]) : undefined;
+    if (one) {
+      const c = toClient({ x: one.x + one.width / 2, y: one.y + Math.min(one.height / 2, 40) });
+      openMenu(targetOf(boxRef.current?.querySelector(`[data-node="${CSS.escape(one.id)}"]`) ?? null, c.x, c.y), c);
+      return;
+    }
+    const ed = p.selEdge ? d.edges.find((x) => x.id === p.selEdge) : undefined;
+    const a = ed && byIdRef.current.get(ed.fromNode);
+    const b = ed && byIdRef.current.get(ed.toNode);
+    if (ed && a && b) {
+      const c = toClient(edgePath(rectOf(a), rectOf(b), ed.fromSide, ed.toSide).mid);
+      openMenu({ kind: "edge", id: ed.id }, c);
+      return;
+    }
+    const r = boxRef.current?.getBoundingClientRect();
+    const c = { x: (r?.left ?? 0) + (r?.width ?? 0) / 2, y: (r?.top ?? 0) + (r?.height ?? 0) / 2 };
+    openMenu({ kind: "space", cat: categoryAt(d.nodes, toCanvas(c.x, c.y))?.id ?? null }, c);
+  };
+
+  /**
+   * 오른쪽 · 가운데 버튼은 capture 에서 먼저 받는다 — 카드 · 선 · 이름표 위에서도 팬이 되게(자식은 이 버튼을 보지
+   * 않는다). 다른 버튼으로 끄는 중에 누른 것은 무시한다.
+   */
+  const onDownCapture = (e: RME) => {
+    const isRight = e.button === 2 || (e.button === 0 && e.ctrlKey && IS_MAC);
+    if (!isRight && e.button !== 1) {
+      if (gesture.current !== null) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      return;
+    }
+    if (isField(e.target)) return;
+    // 가운데 버튼의 자동 스크롤(WebView2)과, 자식의 선택 · 끌기를 막는다.
+    e.preventDefault();
+    e.stopPropagation();
+    if (gesture.current !== null) return;
+    // 포커스를 옮겨 고치던 메모 · 이름을 끝낸다(blur 가 저장한다).
+    boxRef.current?.focus({ preventScroll: true });
+    setEdit(null);
+    const r = right.current;
+    if (isRight) {
+      r.down = true;
+      r.moved = false;
+      r.pending = false;
+      r.target = targetOf(e.target, e.clientX, e.clientY);
+      r.client = { x: e.clientX, y: e.clientY };
+    }
+    panWith(e, (moved) => {
+      if (!isRight) return;
+      r.down = false;
+      r.moved = moved;
+      if (r.pending) {
+        r.pending = false;
+        r.at = 0;
+        if (!moved && r.target) openMenu(r.target, r.client);
+      } else {
+        r.at = performance.now();
+      }
+    });
+  };
+
+  const onContext = (e: RME) => {
+    if (isField(e.target)) return;
+    e.preventDefault();
+    const r = right.current;
+    if (r.down) {
+      r.pending = true;
+      return;
+    }
+    if (r.at && performance.now() - r.at < 800) {
+      r.at = 0;
+      if (!r.moved && r.target) openMenu(r.target, r.client);
+      return;
+    }
+    openKeyboardMenu();
   };
 
   // -- 빈 곳 ---------------------------------------------------------------------
@@ -204,22 +453,13 @@ export default function BoardCanvas(p: BoardCanvasProps) {
       );
       return;
     }
-    const start = camRef.current;
-    track(
-      e,
-      (ev, first) => {
-        if (first) setPanning(true);
-        p.setCam({ ...start, panX: start.panX + ev.clientX - e.clientX, panY: start.panY + ev.clientY - e.clientY });
-      },
-      (moved) => {
-        setPanning(false);
-        if (!moved) {
-          p.setSel([]);
-          p.setSelEdge(null);
-          if (tool !== "select") p.setTool("select");
-        }
-      },
-    );
+    panWith(e, (moved) => {
+      if (!moved) {
+        p.setSel([]);
+        p.setSelEdge(null);
+        if (tool !== "select") p.setTool("select");
+      }
+    });
   };
 
   const addNote = (at: Pt) => {
@@ -234,7 +474,7 @@ export default function BoardCanvas(p: BoardCanvasProps) {
       ...(p.color ? { color: p.color } : {}),
     };
     p.begin();
-    p.update({ ...docRef.current, nodes: [...docRef.current.nodes, n] });
+    commit({ ...docRef.current, nodes: [...docRef.current.nodes, n] });
     p.setSel([n.id]);
     p.setSelEdge(null);
     p.setTool("select");
@@ -254,12 +494,23 @@ export default function BoardCanvas(p: BoardCanvasProps) {
     };
     p.begin();
     // 영역은 맨 앞 — 그리는 순서가 곧 쌓는 순서라 카드 밑에 깔린다.
-    p.update({ ...docRef.current, nodes: [n, ...docRef.current.nodes] });
+    commit({ ...docRef.current, nodes: [n, ...docRef.current.nodes] });
     p.setSel([n.id]);
     p.setSelEdge(null);
     p.setTool("select");
     setEdit({ id: n.id, kind: "label" });
   };
+
+  useImperativeHandle(p.handle, () => ({
+    addNoteAt: addNote,
+    addAreaAt: (at) => addArea({ x: at.x - 200, y: at.y - 140, w: 400, h: 280 }),
+    edit: (id) => {
+      const n = byIdRef.current.get(id);
+      if (n?.type === "text") setEdit({ id, kind: "text" });
+      else if (n?.type === "group") setEdit({ id, kind: "label" });
+    },
+    editEdge: (id) => setEdit({ id, kind: "edge" }),
+  }));
 
   // -- 노드 ----------------------------------------------------------------------
   const onNodeDown = (e: RME, n: CanvasNode) => {
@@ -280,12 +531,16 @@ export default function BoardCanvas(p: BoardCanvasProps) {
     }
     const ids = selSet.has(n.id) ? sel : [n.id];
     if (!selSet.has(n.id)) p.setSel(ids);
-    // 영역을 옮기면 안에 든 것도 함께.
+    // 영역을 옮기면 안에 든 것도, 업무 카드를 옮기면 그 서브업무 카드도 함께.
     const d0 = docRef.current;
     const moving = new Set(ids);
     for (const id of ids) {
       const g = d0.nodes.find((x) => x.id === id);
       if (g?.type === "group") for (const c of contained(d0, g)) moving.add(c.id);
+    }
+    for (const id of [...moving]) {
+      const tid = taskIdOf({ id });
+      if (tid) for (const s of subsOf(d0.nodes, tid)) moving.add(s.id);
     }
     const start = new Map(d0.nodes.filter((x) => moving.has(x.id)).map((x) => [x.id, { x: x.x, y: x.y }]));
     track(
@@ -298,7 +553,7 @@ export default function BoardCanvas(p: BoardCanvasProps) {
         const z = camRef.current.zoom;
         const dx = (ev.clientX - e.clientX) / z;
         const dy = (ev.clientY - e.clientY) / z;
-        p.update({
+        commit({
           ...docRef.current,
           nodes: docRef.current.nodes.map((x) => {
             const s = start.get(x.id);
@@ -310,57 +565,117 @@ export default function BoardCanvas(p: BoardCanvasProps) {
     );
   };
 
-  const onResizeDown = (e: RME, n: CanvasNode) => {
+  /** 크기 — 변은 한 방향, 모서리는 둘 다. 왼쪽 · 위쪽은 반대 변을 붙박는다(`resizeRect`). */
+  const onResizeDown = (e: RME, n: CanvasNode, dir: Dir) => {
     if (e.button !== 0) return;
     e.stopPropagation();
-    const [mw, mh] = MIN[n.type] ?? MIN.text;
+    const min = MIN[n.type] ?? MIN.text;
+    const start = rectOf(n);
+    const sx = e.clientX;
+    const sy = e.clientY;
     track(
       e,
       (ev, first) => {
         if (first) {
           p.begin();
-          document.body.style.cursor = "nwse-resize";
+          document.body.style.cursor = CURSOR[dir];
         }
         const z = camRef.current.zoom;
-        patchNode(n.id, {
-          width: Math.round(Math.max(mw, n.width + (ev.clientX - e.clientX) / z)),
-          height: Math.round(Math.max(mh, n.height + (ev.clientY - e.clientY) / z)),
-        });
+        const r = resizeRect(start, dir, (ev.clientX - sx) / z, (ev.clientY - sy) / z, min);
+        patchNode(n.id, { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.w), height: Math.round(r.h) });
       },
       () => {},
     );
   };
 
-  /** 선 끌기 — 다른 노드에 놓으면 잇는다. 놓은 자리에서 가장 가까운 변이 도착 변. */
+  /**
+   * 선 끝이 붙을 곳 — 자석(가까운 카드의 가까운 변). 서브업무 카드 · `except`(반대쪽 끝 노드)는 빼고, 카드가 없으면
+   * 포인터 밑의 영역 이름표.
+   */
+  const magnet = (ev: { clientX: number; clientY: number }, except: string): Snap | null => {
+    const pt = toCanvas(ev.clientX, ev.clientY);
+    const nodes = docRef.current.nodes;
+    const hit = snapTarget(nodes, pt, SNAP_PX / camRef.current.zoom, (n) => canLink(n) && n.id !== except);
+    if (hit) return hit;
+    const gid = document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-group-label]")?.getAttribute("data-node");
+    const g = gid && gid !== except ? byIdRef.current.get(gid) : undefined;
+    return g ? { id: g.id, side: nearestSide(rectOf(g), pt) } : null;
+  };
+
+  /** 선 끌기 — 다른 노드 가까이 놓으면 잇는다(자석). 놓은 자리에서 가장 가까운 변이 도착 변. */
   const startEdge = (e: RME, from: string, side?: Side) => {
     e.stopPropagation();
+    const a0 = docRef.current.nodes.find((x) => x.id === from);
+    if (!a0) return;
+    if (!canLink(a0)) {
+      p.onNoLink();
+      return;
+    }
     const at = toCanvas(e.clientX, e.clientY);
-    setDrag({ kind: "edge", from, side, at });
+    setDrag({ kind: "edge", from, side, at, snap: null });
     track(
       e,
-      (ev) => setDrag({ kind: "edge", from, side, at: toCanvas(ev.clientX, ev.clientY) }),
+      (ev) => setDrag({ kind: "edge", from, side, at: toCanvas(ev.clientX, ev.clientY), snap: magnet(ev, from) }),
       (_moved, ev) => {
         setDrag(null);
-        const el = document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-node]");
-        const to = el?.getAttribute("data-node");
+        const snap = magnet(ev, from);
         const a = docRef.current.nodes.find((x) => x.id === from);
-        const b = to ? docRef.current.nodes.find((x) => x.id === to) : undefined;
-        if (!a || !b || a.id === b.id) return;
-        const [fs, ts0] = autoSides(rectOf(a), rectOf(b));
-        const ts = nearestSide(rectOf(b), toCanvas(ev.clientX, ev.clientY)) ?? ts0;
+        const b = snap ? docRef.current.nodes.find((x) => x.id === snap.id) : undefined;
+        if (!a || !b || !snap || a.id === b.id) return;
+        const [fs] = autoSides(rectOf(a), rectOf(b));
         const edgeNew: CanvasEdge = {
           id: newId(),
           fromNode: a.id,
           fromSide: side ?? fs,
           toNode: b.id,
-          toSide: ts,
+          toSide: snap.side,
           toEnd: "arrow",
           ...(p.color ? { color: p.color } : {}),
         };
         p.begin();
-        p.update({ ...docRef.current, edges: [...docRef.current.edges, edgeNew] });
+        commit({ ...docRef.current, edges: [...docRef.current.edges, edgeNew] });
         p.setSel([]);
         p.setSelEdge(edgeNew.id);
+      },
+    );
+  };
+
+  /** 고른 선의 한쪽 끝을 끌어 다른 노드에 다시 잇는다. 붙을 곳 없이 놓거나 Esc 면 그대로. */
+  const startReattach = (e: RME, ed: CanvasEdge, end: "from" | "to") => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const fixed = end === "from" ? ed.toNode : ed.fromNode;
+    let cancelled = false;
+    const onKey = (k: KeyboardEvent) => {
+      if (k.key !== "Escape") return;
+      k.preventDefault();
+      k.stopPropagation();
+      cancelled = true;
+      setDrag(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    track(
+      e,
+      (ev, first) => {
+        if (cancelled) return;
+        if (first) document.body.style.cursor = "grabbing";
+        setDrag({ kind: "reattach", edge: ed.id, end, at: toCanvas(ev.clientX, ev.clientY), snap: magnet(ev, fixed) });
+      },
+      (moved, ev) => {
+        window.removeEventListener("keydown", onKey, true);
+        setDrag(null);
+        if (cancelled || !moved) return;
+        const snap = magnet(ev, fixed);
+        const cur = docRef.current.edges.find((x) => x.id === ed.id);
+        if (!snap || !cur) return;
+        const next: CanvasEdge =
+          end === "from" ? { ...cur, fromNode: snap.id, fromSide: snap.side } : { ...cur, toNode: snap.id, toSide: snap.side };
+        if (next.fromNode === next.toNode) return;
+        if (next.fromNode === cur.fromNode && next.toNode === cur.toNode && next.fromSide === cur.fromSide && next.toSide === cur.toSide)
+          return;
+        p.begin();
+        commit({ ...docRef.current, edges: docRef.current.edges.map((x) => (x.id === cur.id ? next : x)) });
+        p.setSelEdge(cur.id);
       },
     );
   };
@@ -372,13 +687,18 @@ export default function BoardCanvas(p: BoardCanvasProps) {
       p.onOpenTask(t);
       return;
     }
+    if (isSubNode(n)) {
+      p.onOpenSub(n.id);
+      return;
+    }
     if (n.type === "text") setEdit({ id: n.id, kind: "text" });
     else if (n.type === "group") setEdit({ id: n.id, kind: "label" });
   };
 
   // -- 키보드 ----------------------------------------------------------------------
   const onKey = (e: React.KeyboardEvent) => {
-    if (edit) return;
+    // 메뉴 · 팝오버가 먼저 받은 Esc 등은 두 번 쓰지 않는다.
+    if (edit || e.defaultPrevented) return;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === "z") {
       e.preventDefault();
@@ -424,7 +744,7 @@ export default function BoardCanvas(p: BoardCanvasProps) {
     const d0 = docRef.current;
     if (p.selEdge) {
       p.begin();
-      p.update({ ...d0, edges: d0.edges.filter((x) => x.id !== p.selEdge) });
+      commit({ ...d0, edges: d0.edges.filter((x) => x.id !== p.selEdge) });
       p.setSelEdge(null);
       return;
     }
@@ -433,12 +753,14 @@ export default function BoardCanvas(p: BoardCanvasProps) {
     if (doomed.size < sel.length) p.onTaskDelete();
     if (!doomed.size) return;
     p.begin();
-    p.update({
+    commit({
       ...d0,
       nodes: d0.nodes.filter((n) => !doomed.has(n.id)),
       edges: d0.edges.filter((x) => !doomed.has(x.fromNode) && !doomed.has(x.toNode)),
     });
     p.setSel(sel.filter((id) => !doomed.has(id)));
+    const subs = [...doomed].filter((id) => isSubNode({ id })).length;
+    if (subs) p.onSubsHidden(subs);
   };
 
   // 지워진 것을 고치던 중이면 그만둔다(되돌리기 등).
@@ -449,6 +771,7 @@ export default function BoardCanvas(p: BoardCanvasProps) {
   // -- 그리기 ----------------------------------------------------------------------
   const groups = doc.nodes.filter((n) => n.type === "group");
   const cards = doc.nodes.filter((n) => n.type !== "group");
+  const inv = 1 / cam.zoom;
 
   // 선을 그릴 SVG 의 자리 — 내용 전체를 덮는다(밖으로 넘친 선은 눌리지 않는다).
   const box = useMemo(() => {
@@ -470,18 +793,52 @@ export default function BoardCanvas(p: BoardCanvasProps) {
     })
     .filter((x): x is NonNullable<typeof x> => !!x);
 
-  const tempEdge = (() => {
-    if (drag?.kind !== "edge") return null;
-    const a = byId.get(drag.from);
-    if (!a) return null;
-    const r = rectOf(a);
-    const s = drag.side ?? autoSides(r, { x: drag.at.x, y: drag.at.y, w: 0, h: 0 })[0];
-    const o = sidePoint(r, s);
+  /** 서브업무 카드 ↔ 부모 업무 카드의 점선 끈 — 그리기만 한다(파일의 선이 아니다). */
+  const tethers = cards
+    .map((n) => {
+      const sub = parseSubId(n.id);
+      const parent = sub && byId.get(`${TASK_PREFIX}${sub.taskId}`);
+      if (!parent) return null;
+      return { id: n.id, d: edgePath(rectOf(parent), rectOf(n)).d };
+    })
+    .filter((x): x is NonNullable<typeof x> => !!x);
+
+  /** 끄는 중인 선(새 선 · 다시 잇기)의 미리보기 — 자석에 붙었으면 그 변까지 곡선, 아니면 포인터까지 직선. */
+  const preview = (() => {
+    if (drag?.kind !== "edge" && drag?.kind !== "reattach") return null;
+    if (drag.kind === "edge") {
+      const a = byId.get(drag.from);
+      if (!a) return null;
+      const t = drag.snap && byId.get(drag.snap.id);
+      if (t) return edgePath(rectOf(a), rectOf(t), drag.side, drag.snap!.side).d;
+      const r = rectOf(a);
+      const o = sidePoint(r, drag.side ?? autoSides(r, { x: drag.at.x, y: drag.at.y, w: 0, h: 0 })[0]);
+      return `M${r2(o.x)},${r2(o.y)} L${r2(drag.at.x)},${r2(drag.at.y)}`;
+    }
+    const ed = doc.edges.find((x) => x.id === drag.edge);
+    if (!ed) return null;
+    const fixed = byId.get(drag.end === "from" ? ed.toNode : ed.fromNode);
+    if (!fixed) return null;
+    const fixedSide = drag.end === "from" ? ed.toSide : ed.fromSide;
+    const t = drag.snap && byId.get(drag.snap.id);
+    if (t) {
+      return drag.end === "from"
+        ? edgePath(rectOf(t), rectOf(fixed), drag.snap!.side, fixedSide).d
+        : edgePath(rectOf(fixed), rectOf(t), fixedSide, drag.snap!.side).d;
+    }
+    const r = rectOf(fixed);
+    const o = sidePoint(r, fixedSide ?? autoSides(r, { x: drag.at.x, y: drag.at.y, w: 0, h: 0 })[0]);
     return `M${r2(o.x)},${r2(o.y)} L${r2(drag.at.x)},${r2(drag.at.y)}`;
   })();
+  const snapNow = drag && (drag.kind === "edge" || drag.kind === "reattach") ? drag.snap : null;
+  const snapPoint = (() => {
+    const n = snapNow && byId.get(snapNow.id);
+    return n && snapNow ? sidePoint(rectOf(n), snapNow.side) : null;
+  })();
+  const reattaching = drag?.kind === "reattach" ? drag.edge : null;
 
-  const dragRect = drag && drag.kind !== "edge" ? normRect(drag.a, drag.b) : null;
-  const inv = 1 / cam.zoom;
+  const dragRect = drag && (drag.kind === "marquee" || drag.kind === "area") ? normRect(drag.a, drag.b) : null;
+  const handleSize = 12 * Math.min(2, Math.max(1, inv));
 
   return (
     <div
@@ -489,9 +846,11 @@ export default function BoardCanvas(p: BoardCanvasProps) {
       tabIndex={0}
       role="application"
       aria-label="업무 보드 캔버스"
+      onMouseDownCapture={onDownCapture}
       onMouseDown={onBackDown}
+      onContextMenu={onContext}
       onDoubleClick={(e) => {
-        if (tool === "select") addNote(toCanvas(e.clientX, e.clientY));
+        if (tool === "select" && e.button === 0) addNote(toCanvas(e.clientX, e.clientY));
       }}
       onKeyDown={onKey}
       style={{
@@ -523,6 +882,7 @@ export default function BoardCanvas(p: BoardCanvasProps) {
             key={n.id}
             n={n}
             selected={selSet.has(n.id)}
+            snap={snapNow?.id === n.id}
             editing={edit?.id === n.id && edit.kind === "label"}
             onDown={(e) => onNodeDown(e, n)}
             onDouble={(e) => onNodeDouble(e, n)}
@@ -533,7 +893,7 @@ export default function BoardCanvas(p: BoardCanvasProps) {
                 patchNode(n.id, { label });
               }
             }}
-            onResize={(e) => onResizeDown(e, n)}
+            onResize={(e, dir) => onResizeDown(e, n, dir)}
             inv={inv}
           />
         ))}
@@ -544,12 +904,16 @@ export default function BoardCanvas(p: BoardCanvasProps) {
           style={{ position: "absolute", left: box.x, top: box.y, overflow: "visible", pointerEvents: "none" }}
         >
           <g transform={`translate(${-box.x},${-box.y})`}>
+            {tethers.map((t) => (
+              <path key={`t${t.id}`} d={t.d} stroke="#b5afa2" strokeWidth={1.4} strokeDasharray="3 4" fill="none" />
+            ))}
             {edgeShapes.map(({ ed, d, from, to, c1, c2 }) => {
               const on = p.selEdge === ed.id;
               const col = on ? "#3a6fd8" : (colorOf(ed.color)?.bd ?? "#9a958b");
               return (
-                <g key={ed.id}>
+                <g key={ed.id} style={{ opacity: reattaching === ed.id ? 0.3 : 1 }}>
                   <path
+                    data-edge={ed.id}
                     d={d}
                     stroke="transparent"
                     strokeWidth={14 * Math.max(1, inv * 0.8)}
@@ -573,7 +937,10 @@ export default function BoardCanvas(p: BoardCanvasProps) {
                 </g>
               );
             })}
-            {tempEdge && <path d={tempEdge} stroke="#3a6fd8" strokeWidth={2} strokeDasharray="6 4" fill="none" />}
+            {preview && <path d={preview} stroke="#3a6fd8" strokeWidth={2} strokeDasharray="6 4" fill="none" />}
+            {snapPoint && (
+              <circle cx={snapPoint.x} cy={snapPoint.y} r={6 * Math.min(2, Math.max(1, inv))} fill="#3a6fd8" fillOpacity={0.25} stroke="#3a6fd8" strokeWidth={1.5} />
+            )}
           </g>
         </svg>
 
@@ -587,7 +954,7 @@ export default function BoardCanvas(p: BoardCanvasProps) {
                 setEdit(null);
                 if (v === (ed.label ?? "")) return;
                 p.begin();
-                p.update({
+                commit({
                   ...docRef.current,
                   edges: docRef.current.edges.map((x) => (x.id === ed.id ? withLabel(x, v) : x)),
                 });
@@ -596,7 +963,9 @@ export default function BoardCanvas(p: BoardCanvasProps) {
           ) : ed.label ? (
             <div
               key={`l${ed.id}`}
+              data-edge={ed.id}
               onMouseDown={(e) => {
+                if (e.button !== 0) return;
                 e.stopPropagation();
                 p.setSel([]);
                 p.setSelEdge(ed.id);
@@ -617,6 +986,7 @@ export default function BoardCanvas(p: BoardCanvasProps) {
                 color: p.selEdge === ed.id ? "#2f5cbb" : "#4e4a43",
                 whiteSpace: "nowrap",
                 cursor: "pointer",
+                opacity: reattaching === ed.id ? 0.3 : 1,
               }}
             >
               {ed.label}
@@ -626,29 +996,29 @@ export default function BoardCanvas(p: BoardCanvasProps) {
 
         {cards.map((n) => {
           const t = p.tasks.get(n.id);
+          const sub = parseSubId(n.id);
+          const parent = sub ? p.tasks.get(`${TASK_PREFIX}${sub.taskId}`) : undefined;
           const selected = selSet.has(n.id);
           return (
             <NodeShell
               key={n.id}
               n={n}
+              sub={!!sub}
               selected={selected}
+              snap={snapNow?.id === n.id}
               fresh={p.fresh.has(n.id)}
-              dim={!!t && p.dimmed(t)}
+              dim={t ? p.dimmed(t) : parent ? p.dimmed(parent) : false}
               onDown={(e) => onNodeDown(e, n)}
               onDouble={(e) => onNodeDouble(e, n)}
-              onContext={(e) => {
-                if (!t) return;
-                e.preventDefault();
-                e.stopPropagation();
-                p.onTaskMenu(e, t);
-              }}
               onEnter={() => setHover(n.id)}
               onLeave={() => setHover(null)}
-              onResize={(e) => onResizeDown(e, n)}
+              onResize={(e, dir) => onResizeDown(e, n, dir)}
               inv={inv}
             >
               {t ? (
                 <TaskCard t={t} onStatus={p.onStatus} onCategory={p.onCategory} />
+              ) : sub ? (
+                <SubCard title={subTitle(sub.rel)} parent={parent?.title} info={p.subInfo.get(n.id)} />
               ) : n.type === "text" ? (
                 edit?.id === n.id && edit.kind === "text" ? (
                   <NoteEditor
@@ -671,32 +1041,38 @@ export default function BoardCanvas(p: BoardCanvasProps) {
           );
         })}
 
-        {/* 선 잇기 점 — 올린 카드의 네 변. 선 도구면 카드 어디서든 끌 수 있다. */}
+        {/* 선 잇기 점 — 올린 카드의 네 변, 테두리 바로 바깥(변의 크기 손잡이와 겹치지 않게). 선 도구면 카드 어디서든. */}
         {hover &&
           !drag &&
+          !panning &&
           (tool === "select" || tool === "line") &&
           (() => {
             const n = byId.get(hover);
-            if (!n || edit?.id === n.id) return null;
+            if (!n || edit?.id === n.id || !canLink(n)) return null;
+            const s = 11 * Math.min(2.2, Math.max(1, inv));
+            const off = 4 * inv + s / 2 + 3 * inv;
             return SIDES.map((side) => {
               const pt = sidePoint(rectOf(n), side);
-              const s = 11 * Math.min(2.2, Math.max(1, inv));
+              const [ox, oy] = OUT[side];
               return (
                 <div
                   key={side}
-                  title="끌어서 다른 카드에 놓으면 선"
+                  title="끌어서 다른 카드 가까이 놓으면 선"
                   onMouseEnter={() => setHover(n.id)}
+                  onMouseLeave={() => setHover(null)}
                   onMouseDown={(e) => {
                     if (e.button !== 0) return;
                     startEdge(e, n.id, side);
                   }}
+                  onDoubleClick={(e) => e.stopPropagation()}
                   style={{
                     position: "absolute",
-                    left: pt.x - s / 2,
-                    top: pt.y - s / 2,
+                    left: pt.x + ox * off - s / 2,
+                    top: pt.y + oy * off - s / 2,
                     width: s,
                     height: s,
                     borderRadius: "50%",
+                    boxSizing: "border-box",
                     background: "#fff",
                     border: `${Math.max(1.5, 1.5 * inv)}px solid #3a6fd8`,
                     cursor: "crosshair",
@@ -706,6 +1082,39 @@ export default function BoardCanvas(p: BoardCanvasProps) {
               );
             });
           })()}
+
+        {/* 고른 선의 양 끝 — 끌어서 다른 카드에 다시 잇는다. */}
+        {!drag &&
+          edgeShapes
+            .filter(({ ed }) => ed.id === p.selEdge)
+            .flatMap(({ ed, from, to }) =>
+              (["from", "to"] as const).map((end) => {
+                const pt = end === "from" ? from : to;
+                return (
+                  <div
+                    key={`${ed.id}-${end}`}
+                    data-edge={ed.id}
+                    title="끌어서 다른 카드에 다시 잇기"
+                    onMouseDown={(e) => startReattach(e, ed, end)}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    style={{
+                      position: "absolute",
+                      left: pt.x - handleSize / 2,
+                      top: pt.y - handleSize / 2,
+                      width: handleSize,
+                      height: handleSize,
+                      borderRadius: "50%",
+                      boxSizing: "border-box",
+                      background: "#3a6fd8",
+                      border: `${Math.max(2, 2 * inv)}px solid #fff`,
+                      boxShadow: "0 0 0 1px #3a6fd8",
+                      cursor: "grab",
+                      zIndex: 5,
+                    }}
+                  />
+                );
+              }),
+            )}
 
         {dragRect && (
           <div
@@ -744,36 +1153,65 @@ function withLabel(e: CanvasEdge, v: string): CanvasEdge {
 
 // ---- 노드 껍데기 ------------------------------------------------------------------
 
-function Handle({ onDown, inv }: { onDown: (e: RME) => void; inv: number }) {
+/**
+ * 크기 손잡이 — 네 변의 투명 띠와 네 모서리의 사각. 띠는 작은 카드를 다 덮지 않게 한 변의 1/4 까지만 두껍고,
+ * 모서리 앞에서 멈춘다(모서리가 위). 영역은 몸통이 눌리지 않으므로(`pointerEvents: none`) 손잡이마다 켠다.
+ */
+function Handles({ onDown, inv, w, h }: { onDown: (e: RME, dir: Dir) => void; inv: number; w: number; h: number }) {
   const s = 12 * Math.min(2, Math.max(1, inv));
-  return (
+  const t = Math.max(2, Math.min(8 * inv, w / 4, h / 4));
+  const part = (dir: Dir, style: CSSProperties, visible: boolean) => (
     <div
-      title="끌어서 크기 바꾸기"
-      onMouseDown={onDown}
+      key={dir}
+      title={visible ? "끌어서 크기 바꾸기" : undefined}
+      onMouseDown={(e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        onDown(e, dir);
+      }}
+      onDoubleClick={(e) => e.stopPropagation()}
       style={{
         position: "absolute",
-        right: -s / 2,
-        bottom: -s / 2,
-        width: s,
-        height: s,
-        borderRadius: 3,
-        background: "#fff",
-        border: `${Math.max(1.5, 1.5 * inv)}px solid #3a6fd8`,
-        cursor: "nwse-resize",
-        zIndex: 3,
+        cursor: CURSOR[dir],
+        pointerEvents: "auto",
+        zIndex: visible ? 4 : 3,
+        ...(visible
+          ? {
+              width: s,
+              height: s,
+              boxSizing: "border-box",
+              borderRadius: 3,
+              background: "#fff",
+              border: `${Math.max(1.5, 1.5 * inv)}px solid #3a6fd8`,
+            }
+          : {}),
+        ...style,
       }}
     />
+  );
+  return (
+    <>
+      {part("n", { left: s / 2, right: s / 2, top: -t / 2, height: t }, false)}
+      {part("s", { left: s / 2, right: s / 2, bottom: -t / 2, height: t }, false)}
+      {part("w", { top: s / 2, bottom: s / 2, left: -t / 2, width: t }, false)}
+      {part("e", { top: s / 2, bottom: s / 2, right: -t / 2, width: t }, false)}
+      {part("nw", { left: -s / 2, top: -s / 2 }, true)}
+      {part("ne", { right: -s / 2, top: -s / 2 }, true)}
+      {part("sw", { left: -s / 2, bottom: -s / 2 }, true)}
+      {part("se", { right: -s / 2, bottom: -s / 2 }, true)}
+    </>
   );
 }
 
 function NodeShell({
   n,
+  sub,
   selected,
+  snap,
   fresh,
   dim,
   onDown,
   onDouble,
-  onContext,
   onEnter,
   onLeave,
   onResize,
@@ -781,27 +1219,29 @@ function NodeShell({
   children,
 }: {
   n: CanvasNode;
+  sub: boolean;
   selected: boolean;
+  /** 끄는 선의 끝이 여기에 붙는다. */
+  snap: boolean;
   fresh: boolean;
   dim: boolean;
   onDown: (e: RME) => void;
   onDouble: (e: RME) => void;
-  onContext: (e: RME) => void;
   onEnter: () => void;
   onLeave: () => void;
-  onResize: (e: RME) => void;
+  onResize: (e: RME, dir: Dir) => void;
   inv: number;
   children: ReactNode;
 }) {
   const c = colorOf(n.color);
   const note = n.type === "text";
+  const bd = selected || snap ? "#3a6fd8" : (c?.bd ?? (note ? "#e8dfb8" : sub ? "#d3dcef" : "#ddd8cf"));
   return (
     <div
       data-node={n.id}
       className={fresh ? "cf-enter" : undefined}
       onMouseDown={onDown}
       onDoubleClick={onDouble}
-      onContextMenu={onContext}
       onMouseEnter={onEnter}
       onMouseLeave={onLeave}
       style={{
@@ -812,13 +1252,15 @@ function NodeShell({
         height: n.height,
         boxSizing: "border-box",
         borderRadius: 7,
-        background: note ? (c?.bg ?? "#fffdf5") : "#fff",
-        border: `${selected ? 2 : 1}px solid ${selected ? "#3a6fd8" : (c?.bd ?? (note ? "#e8dfb8" : "#ddd8cf"))}`,
-        boxShadow: fresh
-          ? "0 0 0 4px rgba(58,111,216,.25), 0 4px 14px rgba(35,33,30,.12)"
-          : selected
-            ? "0 6px 18px rgba(35,33,30,.14)"
-            : "0 1px 3px rgba(35,33,30,.08)",
+        background: note ? (c?.bg ?? "#fffdf5") : sub ? "#fbfcff" : "#fff",
+        border: `${selected ? 2 : 1}px ${sub && !selected ? "dashed" : "solid"} ${bd}`,
+        boxShadow: snap
+          ? "0 0 0 4px rgba(58,111,216,.28)"
+          : fresh
+            ? "0 0 0 4px rgba(58,111,216,.25), 0 4px 14px rgba(35,33,30,.12)"
+            : selected
+              ? "0 6px 18px rgba(35,33,30,.14)"
+              : "0 1px 3px rgba(35,33,30,.08)",
         opacity: dim ? 0.28 : 1,
         transition: "opacity 160ms linear, box-shadow 600ms ease-out",
         cursor: "grab",
@@ -826,7 +1268,7 @@ function NodeShell({
       }}
     >
       <div style={{ position: "absolute", inset: 0, overflow: "hidden", borderRadius: 6 }}>{children}</div>
-      {selected && <Handle onDown={onResize} inv={inv} />}
+      {selected && <Handles onDown={onResize} inv={inv} w={n.width} h={n.height} />}
     </div>
   );
 }
@@ -834,6 +1276,7 @@ function NodeShell({
 function GroupNode({
   n,
   selected,
+  snap,
   editing,
   onDown,
   onDouble,
@@ -843,11 +1286,12 @@ function GroupNode({
 }: {
   n: CanvasNode;
   selected: boolean;
+  snap: boolean;
   editing: boolean;
   onDown: (e: RME) => void;
   onDouble: (e: RME) => void;
   onLabel: (v: string) => void;
-  onResize: (e: RME) => void;
+  onResize: (e: RME, dir: Dir) => void;
   inv: number;
 }) {
   const c = colorOf(n.color) ?? { bd: "#d5d0c6", bg: "rgba(240,237,231,.45)" };
@@ -861,14 +1305,16 @@ function GroupNode({
         height: n.height,
         boxSizing: "border-box",
         borderRadius: 10,
-        border: `${selected ? 2 : 1.5}px solid ${selected ? "#3a6fd8" : c.bd}`,
+        border: `${selected ? 2 : 1.5}px solid ${selected || snap ? "#3a6fd8" : c.bd}`,
         background: c.bg,
+        boxShadow: snap ? "0 0 0 4px rgba(58,111,216,.2)" : undefined,
         // 몸통은 눌리지 않는다 — 큰 영역 위에서도 빈 곳처럼 팬 · 범위 선택이 된다. 이름표로 잡는다.
         pointerEvents: "none",
       }}
     >
       <div
         data-node={n.id}
+        data-group-label=""
         onMouseDown={onDown}
         onDoubleClick={onDouble}
         title="끌어서 옮기기 — 안에 든 것과 함께 · 더블클릭으로 이름 고치기"
@@ -899,7 +1345,7 @@ function GroupNode({
             onBlur={(e) => onLabel(e.currentTarget.value.trim())}
             onKeyDown={(e) => {
               e.stopPropagation();
-              if (e.key === "Enter") e.currentTarget.blur();
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur();
               if (e.key === "Escape") {
                 e.currentTarget.value = n.label ?? "";
                 e.currentTarget.blur();
@@ -911,230 +1357,7 @@ function GroupNode({
           n.label || "영역"
         )}
       </div>
-      {selected && (
-        <div style={{ pointerEvents: "auto" }}>
-          <Handle onDown={onResize} inv={inv} />
-        </div>
-      )}
+      {selected && <Handles onDown={onResize} inv={inv} w={n.width} h={n.height} />}
     </div>
   );
 }
-
-// ---- 카드 내용 ---------------------------------------------------------------------
-
-function TaskCard({
-  t,
-  onStatus,
-  onCategory,
-}: {
-  t: TaskMeta;
-  onStatus: (t: TaskMeta, at: DOMRect) => void;
-  onCategory: (t: TaskMeta, at: DOMRect) => void;
-}) {
-  const st = statusOf(t.status);
-  const live = normalizeStatus(t.status) === "in-progress";
-  const marked = t.highlight && live;
-  const chip = (e: RME, fn: (t: TaskMeta, at: DOMRect) => void) => {
-    e.stopPropagation();
-    if (e.button !== 0) return;
-    fn(t, e.currentTarget.getBoundingClientRect());
-  };
-  return (
-    <div style={{ display: "flex", height: "100%" }}>
-      <div style={{ flex: "0 0 4px", background: st.dot }} />
-      <div style={{ flex: 1, minWidth: 0, padding: "8px 10px 7px", display: "flex", flexDirection: "column", gap: 5 }}>
-        <div
-          style={{
-            fontSize: 13,
-            fontWeight: 600,
-            color: "#23211e",
-            lineHeight: 1.35,
-            display: "-webkit-box",
-            WebkitLineClamp: 2,
-            WebkitBoxOrient: "vertical",
-            overflow: "hidden",
-          }}
-          title={t.title}
-        >
-          <span className={marked ? "cf-mark on" : undefined}>{t.title}</span>
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0 }}>
-          <span
-            role="button"
-            title="진행 중 ↔ 보류"
-            onMouseDown={(e) => chip(e, onStatus)}
-            onDoubleClick={(e) => e.stopPropagation()}
-            style={{
-              flex: "0 0 auto",
-              fontSize: 11,
-              fontWeight: 600,
-              borderRadius: 3,
-              padding: "1px 6px",
-              color: st.fg,
-              background: st.bg,
-              border: `1px solid ${st.bd}`,
-              cursor: "pointer",
-            }}
-          >
-            {st.label} ▾
-          </span>
-          <span
-            role="button"
-            title="카테고리 바꾸기"
-            onMouseDown={(e) => chip(e, onCategory)}
-            onDoubleClick={(e) => e.stopPropagation()}
-            style={{
-              minWidth: 0,
-              fontSize: 11,
-              color: t.category ? "#4e4a43" : "#8a857c",
-              borderRadius: 3,
-              padding: "1px 6px",
-              background: "#f4f1ec",
-              border: "1px solid #e6e2da",
-              whiteSpace: "nowrap",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              cursor: "pointer",
-            }}
-          >
-            {catLabel(t.category)}
-          </span>
-          <span
-            style={{
-              marginLeft: "auto",
-              flex: "0 0 auto",
-              fontFamily: "'Roboto Mono',monospace",
-              fontSize: 10.5,
-              color: "#a8a29a",
-            }}
-            title="최근 수정"
-          >
-            {t.updated.slice(5, 10)}
-          </span>
-        </div>
-        {t.tagline && (
-          <div
-            style={{
-              fontSize: 11.5,
-              color: "#6a665e",
-              whiteSpace: "nowrap",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-            }}
-            title={t.tagline}
-          >
-            {t.tagline}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function NoteBody({ n }: { n: CanvasNode }) {
-  return (
-    <div
-      style={{
-        padding: "9px 11px",
-        fontSize: 12.5,
-        lineHeight: 1.6,
-        color: n.text ? "#3a3630" : "#a8a29a",
-        whiteSpace: "pre-wrap",
-        wordBreak: "break-word",
-        height: "100%",
-        boxSizing: "border-box",
-      }}
-    >
-      {n.text || "더블클릭해서 적기"}
-    </div>
-  );
-}
-
-function NoteEditor({ value, onDone }: { value: string; onDone: (v: string) => void }) {
-  const ref = useRef<HTMLTextAreaElement | null>(null);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.focus();
-    el.setSelectionRange(el.value.length, el.value.length);
-  }, []);
-  return (
-    <textarea
-      ref={ref}
-      defaultValue={value}
-      placeholder="메모 · 주석 — Esc 로 마침"
-      onMouseDown={(e) => e.stopPropagation()}
-      onDoubleClick={(e) => e.stopPropagation()}
-      onBlur={(e) => onDone(e.currentTarget.value)}
-      onKeyDown={(e) => {
-        e.stopPropagation();
-        if (e.key === "Escape") e.currentTarget.blur();
-      }}
-      style={{
-        width: "100%",
-        height: "100%",
-        boxSizing: "border-box",
-        border: 0,
-        outline: "none",
-        resize: "none",
-        background: "transparent",
-        padding: "9px 11px",
-        fontSize: 12.5,
-        lineHeight: 1.6,
-        color: "#3a3630",
-        fontFamily: "inherit",
-      }}
-    />
-  );
-}
-
-/** 앱이 만들지 않은 노드(Obsidian 에서 넣은 노트 · 링크 · 그림) — 무엇인지만 보인다. 자리는 그대로 지킨다. */
-function OtherBody({ n }: { n: CanvasNode }) {
-  const what = n.type === "file" ? (n.file ?? "") : n.type === "link" ? (n.url ?? "") : n.type;
-  const icon = n.type === "file" ? "📄" : n.type === "link" ? "🔗" : "◻";
-  return (
-    <div style={{ padding: "9px 11px", fontSize: 12, color: "#4e4a43", lineHeight: 1.5, wordBreak: "break-all" }}>
-      <span aria-hidden style={{ marginRight: 5 }}>
-        {icon}
-      </span>
-      {what.split("/").pop() || what}
-      <div style={{ fontSize: 11, color: "#8a857c", marginTop: 3 }}>{what}</div>
-    </div>
-  );
-}
-
-function InlineInput({ at, value, onDone }: { at: Pt; value: string; onDone: (v: string) => void }) {
-  return (
-    <input
-      autoFocus
-      defaultValue={value}
-      placeholder="선 이름"
-      onMouseDown={(e) => e.stopPropagation()}
-      onFocus={(e) => e.currentTarget.select()}
-      onBlur={(e) => onDone(e.currentTarget.value)}
-      onKeyDown={(e) => {
-        e.stopPropagation();
-        if (e.key === "Enter") e.currentTarget.blur();
-        if (e.key === "Escape") {
-          e.currentTarget.value = value;
-          e.currentTarget.blur();
-        }
-      }}
-      style={{
-        position: "absolute",
-        left: at.x,
-        top: at.y,
-        transform: "translate(-50%,-50%)",
-        width: 140,
-        fontSize: 12,
-        padding: "2px 6px",
-        border: "1px solid #3a6fd8",
-        borderRadius: 4,
-        outline: "none",
-        background: "#fff",
-        zIndex: 5,
-      }}
-    />
-  );
-}
-
