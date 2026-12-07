@@ -1,4 +1,5 @@
 mod ai_settings;
+mod backup;
 mod browser;
 mod category;
 mod daylog;
@@ -81,6 +82,77 @@ fn load_settings(app: tauri::AppHandle) -> Result<Value> {
 fn save_settings(app: tauri::AppHandle, value: Value) -> Result<()> {
     let path = settings_path(&app)?;
     fsops::replace_text(&path, &serde_json::to_string_pretty(&value)?)
+}
+
+// ---------------------------------------------------------------------------
+// 백업 · 복원 — `backup.rs`
+// ---------------------------------------------------------------------------
+
+/// `vault` 는 설정의 Vault 경로 문자열 그대로다(오늘의 한일 키와 같은 모양 — 복원할 때 이것을 새 경로로 바꾼다).
+/// Vault 를 통째로 읽고 압축하므로 블로킹 풀에서 돈다.
+#[tauri::command]
+async fn create_backup(
+    app: tauri::AppHandle,
+    vault: String,
+    dest: String,
+    ai_keys: bool,
+    on_progress: tauri::ipc::Channel<backup::Progress>,
+) -> Result<backup::Manifest> {
+    let settings = settings_path(&app)?;
+    let home = app_home().map_err(AppError::io)?;
+    let version = app.package_info().version.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        backup::create(
+            &backup::CreateOptions {
+                vault: &vault,
+                home: &home,
+                settings: &settings,
+                dest: Path::new(&dest),
+                ai_keys,
+                app_version: &version,
+            },
+            &mut |p| {
+                let _ = on_progress.send(p);
+            },
+        )
+    })
+    .await
+    .map_err(|e| AppError::io(format!("백업이 중단되었습니다: {e}")))?
+}
+
+#[tauri::command]
+async fn inspect_backup(src: String) -> Result<backup::Manifest> {
+    tauri::async_runtime::spawn_blocking(move || backup::inspect(Path::new(&src)))
+        .await
+        .map_err(|e| AppError::io(format!("백업 파일을 읽지 못했습니다: {e}")))?
+}
+
+/// 되살리는 동안 오늘의 한일 저장소를 닫아 둔다(`DayLog::pause`) — 파일을 바꿔 끼우는 사이에 다른 호출이 옛
+/// 파일을 다시 열지 않게. 끝나면 프런트가 창을 다시 읽어 모든 것을 새로 불러온다.
+#[tauri::command]
+async fn restore_backup(
+    app: tauri::AppHandle,
+    src: String,
+    vault: String,
+    on_progress: tauri::ipc::Channel<backup::Progress>,
+) -> Result<backup::RestoreReport> {
+    let settings = settings_path(&app)?;
+    let home = app_home().map_err(AppError::io)?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let log = app.state::<daylog::DayLog>();
+        log.pause();
+        let report = backup::restore(
+            &backup::RestoreOptions { src: Path::new(&src), vault: &vault, home: &home, settings: &settings, stamp: &stamp },
+            &mut |p| {
+                let _ = on_progress.send(p);
+            },
+        );
+        log.resume();
+        report
+    })
+    .await
+    .map_err(|e| AppError::io(format!("복원이 중단되었습니다: {e}")))?
 }
 
 #[tauri::command]
@@ -773,6 +845,9 @@ pub fn run() {
             set_ai_feature,
             dismiss_ai_notice,
             set_prompt_hook,
+            create_backup,
+            inspect_backup,
+            restore_backup,
             daylog::day_entries,
             daylog::day_index,
             daylog::note_day_entry,

@@ -342,6 +342,53 @@ export const loadSnapshot = (folder: string) =>
 export const saveSnapshot = (folder: string, value: unknown) =>
   invoke<void>("save_snapshot", { folder, value });
 
+// -- backup -----------------------------------------------------------------
+
+/** 백업 파일 안의 `manifest.json`(`backup.rs` 의 `Manifest`). */
+export interface BackupManifest {
+  format: string;
+  version: number;
+  appVersion: string;
+  createdAt: string;
+  /** 백업한 PC 의 Vault 경로. */
+  sourceVault: string;
+  includes: {
+    vault: boolean;
+    dayLog: boolean;
+    ai: boolean;
+    aiKeys: boolean;
+    iwms: boolean;
+    prompts: boolean;
+    settings: boolean;
+  };
+  counts: { files: number; bytes: number; tasks: number; archived: number; dayEntries: number; templates: number };
+  links: { path: string; target: string }[];
+  warnings: string[];
+}
+
+export interface BackupProgress {
+  done: number;
+  total: number;
+}
+
+export interface RestoreReport {
+  vault: string;
+  files: number;
+  /** 이 PC 의 지금 파일을 옮겨 둔 폴더. */
+  aside: string | null;
+  replaced: number;
+  keptKeys: boolean;
+  rebased: number;
+  linksFailed: { path: string; target: string }[];
+  warnings: string[];
+}
+
+export const createBackup = (vault: string, dest: string, aiKeys: boolean, onProgress: Channel<BackupProgress>) =>
+  invoke<BackupManifest>("create_backup", { vault, dest, aiKeys, onProgress });
+export const inspectBackup = (src: string) => invoke<BackupManifest>("inspect_backup", { src });
+export const restoreBackup = (src: string, vault: string, onProgress: Channel<BackupProgress>) =>
+  invoke<RestoreReport>("restore_backup", { src, vault, onProgress });
+
 // -- shell ------------------------------------------------------------------
 
 export const openPathDefault = (path: string) => invoke<void>("open_path_default", { path });

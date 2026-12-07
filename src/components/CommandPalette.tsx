@@ -8,6 +8,7 @@ import { emptyNewTask, isArchived, useStore, type Screen } from "../store/useSto
 import { useInline } from "../store/inlineStore";
 import { useWiki } from "../store/wikiStore";
 import { KindChip } from "../screens/wiki/WikiPanels";
+import { revealBackupCard } from "../screens/settings/BackupCard";
 
 /** 팔레트를 여닫는 작은 스토어 — App 의 Ctrl+K 와 메뉴가 같은 것을 부른다. */
 export const usePalette = create<{ open: boolean; setOpen: (open: boolean) => void }>((set) => ({
@@ -101,6 +102,10 @@ function PaletteBody() {
       ["템플릿 · 인라인 템플릿", "화면", () => go("templates")],
       ["보관함", "화면", () => go("archive")],
       ["설정 — FabriX 연결 · 모델", "화면", () => go("settings")],
+      ["백업 · 복원 — 다른 PC 로 옮기기", "설정", () => {
+        go("settings");
+        revealBackupCard();
+      }],
     ];
     for (const [title, sub, run] of actions) {
       const sc = score(title, query);

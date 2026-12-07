@@ -5,6 +5,7 @@ import { emptyNewTask, isArchived, openCategoryHub, useStore } from "../store/us
 import { useAssist } from "../store/assistStore";
 import { GREEN } from "../lib/design";
 import * as api from "../lib/api";
+import { revealBackupCard } from "../screens/settings/BackupCard";
 
 interface MenuItem {
   label: string;
@@ -65,6 +66,15 @@ export function menuItems(s: Store): Record<string, MenuItem[]> {
         off: noTask,
         run: () => {
           if (s.activeFolder) void api.revealPath(s.activeFolder);
+        },
+      },
+      {
+        label: "백업 · 복원…",
+        hint: "다른 PC 로",
+        line: true,
+        run: () => {
+          s.setScreen("settings");
+          revealBackupCard();
         },
       },
     ],

@@ -36,6 +36,11 @@ rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"
 # 웹 검색(`browser.rs`) — PC 의 Chrome · Edge 를 DevTools 프로토콜로 조종하는 WebSocket 클라이언트.
 # 상대가 언제나 127.0.0.1 의 브라우저라 TLS 는 필요 없다(기본 기능을 꺼 TLS 백엔드를 끌어오지 않는다).
 tungstenite = { version = "0.27", default-features = false, features = ["handshake"] }
+# 백업 · 복원(`backup.rs`) — 데이터 전체를 .zip 한 파일로. 압축은 deflate 하나면 된다: 기본 기능(aes · bzip2 ·
+# zstd · lzma · xz · zopfli)은 이 앱이 쓸 일이 없는 C 라이브러리 · 큰 의존성을 끌어온다. `deflate-flate2` 는
+# 백엔드를 고르지 않으므로 아래 `flate2` 줄이 순수 Rust 백엔드(miniz_oxide — 이미 잠금 파일에 있다)를 고른다.
+zip = { version = "4", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [profile.release]
 panic = "abort"

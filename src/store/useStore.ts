@@ -37,6 +37,7 @@ import {
 import { BSTORM_EXT, seedBstorm } from "../lib/bstorm";
 import { applyOrder, reorderedList } from "../lib/reorder";
 import { keepTabs, tabKey } from "../lib/tabs";
+import { restoredNote, takeRestored } from "../lib/backup";
 import { sanitizeFolderName } from "../lib/vaultPaths";
 import { templatePrefill } from "../lib/templates";
 import { aiRecommend } from "../lib/aiRecommend";
@@ -1515,6 +1516,9 @@ export const useStore = create<State & Actions>((set, get) => ({
       await get().reloadVault(false);
       await get().reloadTemplates();
       set({ ready: true });
+      // 백업에서 되살린 직후라면(`BackupCard` 가 창을 다시 읽었다) 결과를 알린다.
+      const restored = typeof sessionStorage === "undefined" ? null : takeRestored(sessionStorage);
+      if (restored) get().toast("백업에서 되살렸습니다", restoredNote(restored), restored.linksFailed.length || restored.warnings.length ? TOAST.warn : TOAST.ok);
     } catch (e) {
       set({ ready: true, bootError: api.errMessage(e) });
     }
