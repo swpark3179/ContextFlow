@@ -230,7 +230,7 @@ pub fn delete_path(folder: &Path, rel: &str) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn make_symlink(src: &Path, dest: &Path) -> std::io::Result<()> {
+pub(crate) fn make_symlink(src: &Path, dest: &Path) -> std::io::Result<()> {
     if src.is_dir() {
         std::os::windows::fs::symlink_dir(src, dest)
     } else {
@@ -239,7 +239,7 @@ fn make_symlink(src: &Path, dest: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn make_symlink(src: &Path, dest: &Path) -> std::io::Result<()> {
+pub(crate) fn make_symlink(src: &Path, dest: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(src, dest)
 }
 

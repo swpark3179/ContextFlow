@@ -461,7 +461,8 @@ function TodayDock() {
   const quick = useInline((st) => st.quick);
   useEffect(() => {
     if (!quick) return;
-    if (s.todayMin) s.set({ todayMin: false });
+    // 업무 리스트째 접혀 있으면 도크가 보이지 않는 판 안에서 열린다 — 사이드바도 편다.
+    if (s.todayMin || s.sidebarMin) s.set({ todayMin: false, sidebarMin: false });
     setAdding(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [quick?.n]);
@@ -498,12 +499,14 @@ function TodayDock() {
         flex: "0 0 auto",
       }}
     >
-      {/* 접기 · 건수(팝업) · ＋ 는 나란한 세 단추다 — 단추 안에 단추를 넣으면 화면 읽기가 하나로 읽는다. */}
-      <Box
-        style={{ display: "flex", alignItems: "center", gap: 2, height: 25, padding: "0 4px 0 0" }}
-        hover={{ background: "#f2efe9" }}
-      >
+      {/*
+        머리줄은 역할이 다른 두 묶음이다 — 왼쪽은 **접기 · 펼치기**(제목 · 엿보기), 오른쪽 묶음은 **동작**(📅 날짜별 기록 ·
+        ＋ 추가). 예전에는 줄 전체가 한 덩어리로 밝아져 어디를 눌러야 무엇이 되는지 갈리지 않았다. 호버는 왼쪽 영역에만,
+        두 동작 단추는 얇은 선 뒤에 따로 선다. 단추 안에 단추를 넣지 않는 것은 그대로다(화면 읽기가 하나로 읽는다).
+      */}
+      <div style={{ display: "flex", alignItems: "center", gap: 2, height: 25, padding: "0 4px 0 0" }}>
         <Box
+          hover={{ background: "#f2efe9" }}
           onClick={() => s.set({ todayMin: !s.todayMin })}
           role="button"
           tabIndex={0}
@@ -557,11 +560,19 @@ function TodayDock() {
             {!open && peek ? `· ${peek}` : ""}
           </span>
         </Box>
-          {/* 건수가 곧 팝업을 여는 곳이다. */}
+          <span aria-hidden style={{ flex: "0 0 1px", width: 1, height: 12, background: "#e0dcd4", margin: "0 3px" }} />
+          {/* 건수가 곧 팝업(날짜별 기록 · 상세)을 여는 곳이다. */}
           <Box
             onClick={() => void s.openDayLog()}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" && e.key !== " ") return;
+              e.preventDefault();
+              void s.openDayLog();
+            }}
             role="button"
-            title="날짜별 기록 보기"
+            tabIndex={0}
+            className="cf-focus"
+            title="날짜별 기록 · 상세 보기"
             aria-label={`날짜별 기록 보기 — 오늘 ${items.length}건`}
             style={{
               display: "flex",
@@ -596,9 +607,18 @@ function TodayDock() {
               if (!open) s.set({ todayMin: false });
               setAdding(!adding || !open);
             }}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" && e.key !== " ") return;
+              e.preventDefault();
+              if (!open) s.set({ todayMin: false });
+              setAdding(!adding || !open);
+            }}
             role="button"
-            title="직접 적어 넣기"
-            aria-label="오늘의 한일에 직접 적어 넣기"
+            tabIndex={0}
+            className="cf-focus"
+            aria-expanded={adding && open}
+            title="추가 — 직접 적기 · 인라인 템플릿"
+            aria-label="오늘의 한일에 추가"
             style={{
               flex: "0 0 19px",
               width: 19,
@@ -608,6 +628,7 @@ function TodayDock() {
               justifyContent: "center",
               borderRadius: 3,
               color: adding && open ? BLUE : "#6a665e",
+              background: adding && open ? "#e6eefc" : undefined,
             }}
             hover={{ background: "#e0dcd4", color: "#3a3630" }}
           >
@@ -615,7 +636,7 @@ function TodayDock() {
               <path d="M5 1.5v7M1.5 5h7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
             </svg>
           </Box>
-      </Box>
+      </div>
 
       <Collapse open={open} ms={220}>
         <Collapse open={adding} ms={180}>
@@ -1793,6 +1814,29 @@ export default function Sidebar() {
           >
             {live.length}개
           </span>
+          {/* 업무 보드 — 전체를 한 화면에 늘어놓는 캔버스(`screens/Board.tsx`). */}
+          <Box
+            onClick={() => s.openBoard()}
+            role="button"
+            title="업무 보드 — 전체 현황을 한 화면에"
+            aria-label="업무 보드 열기"
+            style={{
+              flex: "0 0 17px",
+              width: 17,
+              height: 17,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: 3,
+              cursor: "pointer",
+              color: "#8a857c",
+              fontSize: 12,
+              lineHeight: 1,
+            }}
+            hover={{ background: "#e6e2da", color: "#3a3630" }}
+          >
+            ⛶
+          </Box>
           {/* 묶어 보기를 꺼도 남는다 — 다시 켜는 곳이 여기뿐이다. */}
           {nodes.length > 0 && (
             <Box

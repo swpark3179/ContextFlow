@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { keepTabs, tabKey } from "./tabs";
+import { keepTabs, tabFor, tabKey } from "./tabs";
 
 const TABS = [
   { path: "index.md", mode: "text" },
@@ -44,5 +44,17 @@ describe("탭 닫기", () => {
     const out = keepTabs(TABS, "text|설계/도면.svg", (t) => !t.path.startsWith("설계/"));
     expect(out.openTabs.map((t) => t.path)).toEqual(["index.md", "회의록.md"]);
     expect(out.activeTab).toBe("md|회의록.md");
+  });
+});
+
+describe("열린 탭 찾기", () => {
+  it("경로로 찾는다 — 한 파일은 탭 하나다", () => {
+    expect(tabFor(TABS, "회의록.md")).toEqual({ path: "회의록.md", mode: "md" });
+    expect(tabFor(TABS, "없음.md")).toBeUndefined();
+  });
+
+  it("찾은 탭의 모드를 그대로 쓴다 — 텍스트로 보던 노트를 뷰어로 뒤집지 않는다", () => {
+    const t = tabFor(TABS, "index.md");
+    expect(t && tabKey(t)).toBe("text|index.md");
   });
 });

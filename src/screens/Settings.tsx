@@ -10,6 +10,7 @@ import IwmsTab from "./settings/IwmsTab";
 import PromptPacksCard from "./settings/PromptPacksCard";
 import WebSearchCard from "./settings/WebSearchCard";
 import WikiCard from "./settings/WikiCard";
+import BackupCard from "./settings/BackupCard";
 import { Chip, Toggle, cardStyle, headStyle, inputFocus, inputMono, rowStyle } from "./settings/shared";
 
 type Tab = "general" | "iwms";
@@ -289,6 +290,8 @@ export default function Settings() {
             <ObsidianRegistration vault={settings.vault} />
           </div>
         </div>
+
+        <BackupCard />
 
         {/* Open defaults ------------------------------------------------ */}
         <div style={cardStyle}>

@@ -84,6 +84,13 @@ export interface Block {
    * 칸마다의 크기 — `[0]` 이 머리 줄, `[1..]` 이 본문 줄. 합친 칸이 없는 표(GFM)는 빈 배열이다.
    */
   spans: TableSpan[][];
+  /**
+   * 열 너비(px) — HTML 표의 `<col width>`. 정하지 않은 열은 `null`, GFM 표는 빈 배열(전부 자동).
+   * 표 편집기에서 열 너비를 정하면 이 자리에 적힌다.
+   */
+  colW: (number | null)[];
+  /** 행 높이(px) — `[0]` 이 머리 줄. HTML 표의 `<tr height>`. GFM 표는 빈 배열. */
+  rowH: (number | null)[];
   /** 이미지 — `src` · `alt` · `width` · `imgIdx` 만 의미가 있다. */
   isImage: boolean;
   /** 적힌 그대로의 경로(꺾쇠만 벗긴다). 풀어 읽는 것은 `resolveImageSrc` 다. */
@@ -157,6 +164,8 @@ function base(key: string, line: number): Block {
     head: [],
     rows: [],
     spans: [],
+    colW: [],
+    rowH: [],
     isImage: false,
     src: "",
     alt: "",
@@ -452,6 +461,8 @@ export function mdParse(src: string): Block[] {
           head: segRow(0, "h"),
           rows: grid.rows.slice(1).map((_, r) => segRow(r + 1, "r")),
           spans: grid.rows.map((r) => r.map((x) => (x ? { rs: x.rs, cs: x.cs } : { rs: 0, cs: 0 }))),
+          colW: grid.widths,
+          rowH: grid.heights,
         });
         i = last + 1;
         continue;

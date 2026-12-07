@@ -1619,15 +1619,19 @@ pub fn search_full_text(tasks: &[TaskMeta], query: &str) -> Vec<SearchHit> {
     out
 }
 
+/// 첫 실행 견본 업무의 제목 · 견본 템플릿 이름. 백업 복원(`backup.rs`)이 손대지 않은 견본을 알아보는 데도 쓴다.
+pub const SAMPLE_TITLE: &str = "ContextFlow 시작하기";
+pub const SAMPLE_TEMPLATE: &str = "업무 표준절차";
+
 /// Seeds one sample task so a brand-new vault does not open on an empty screen.
 pub fn seed_sample(root: &Path) -> Result<()> {
     ensure_layout(root)?;
 
-    let tpl = root.join(TEMPLATES_DIR).join("업무 표준절차.md");
+    let tpl = root.join(TEMPLATES_DIR).join(format!("{SAMPLE_TEMPLATE}.md"));
     if !tpl.exists() {
         create_template(
             root,
-            "업무 표준절차",
+            SAMPLE_TEMPLATE,
             "반복 업무의 기본 골격",
             "배경\n체크리스트\n실행 이력 (Run Log)",
             None,
@@ -1638,10 +1642,10 @@ pub fn seed_sample(root: &Path) -> Result<()> {
         create_task(
             root,
             NewTask {
-                title: "ContextFlow 시작하기",
+                title: SAMPLE_TITLE,
                 summary: "왼쪽에서 업무를 고르면 그 업무 전용 작업공간이 열립니다. 오른쪽 탐색기에서 파일을 만들고 더블클릭해 편집해 보세요.",
                 tags: &["시작".to_string()],
-                template: Some("업무 표준절차"),
+                template: Some(SAMPLE_TEMPLATE),
                 category: None,
             },
         )?;

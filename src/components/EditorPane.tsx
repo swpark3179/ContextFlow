@@ -909,8 +909,13 @@ export default function EditorPane() {
    * 메모장을 접고 펴면 편집기 높이가 흘러간다. 높이 전환은 그 순간에만 켠다 — 늘 켜 두면 가운데 막대를
    * 끄는 동안 편집기가 손을 늦게 따라온다. 켜는 것은 그리는 중에 해야 같은 그리기에서 높이와 함께 걸린다.
    */
-  const [split, setSplit] = useState({ min: s.noteMin, anim: false });
-  if (split.min !== s.noteMin) setSplit({ min: s.noteMin, anim: true });
+  // 메모장은 업무마다 기억하므로(`TaskUi.noteOpen`) 업무를 바꿀 때도 값이 바뀐다 — 그때는 흘리지 않고 곧바로
+  // 그 업무의 높이로 선다. 흐르는 것은 같은 업무 안에서 사용자가 올리고 내릴 때뿐이다.
+  const noteMin = !ui.noteOpen;
+  const [split, setSplit] = useState({ min: noteMin, folder: s.activeFolder, anim: false });
+  if (split.min !== noteMin || split.folder !== s.activeFolder) {
+    setSplit({ min: noteMin, folder: s.activeFolder, anim: split.min !== noteMin && split.folder === s.activeFolder });
+  }
   useEffect(() => {
     if (!split.anim) return;
     const t = window.setTimeout(() => setSplit((p) => ({ ...p, anim: false })), NOTE_MS + 40);
@@ -1245,7 +1250,7 @@ export default function EditorPane() {
         flexDirection: "column",
         borderBottom: "1px solid #e6e2da",
         flex: "0 0 auto",
-        height: s.noteMin ? `calc(100% - ${NOTE_HEAD}px)` : `${Math.round(ui.rowPct * 10) / 10}%`,
+        height: noteMin ? `calc(100% - ${NOTE_HEAD}px)` : `${Math.round(ui.rowPct * 10) / 10}%`,
         transition: split.anim ? `height ${NOTE_MS}ms ${EASE_OUT}` : undefined,
       }}
     >

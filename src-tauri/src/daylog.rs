@@ -18,6 +18,7 @@
 //! 캐시하지 않으므로 다음 호출이 다시 시도한다.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rusqlite::{named_params, Connection, OptionalExtension, Row};
@@ -184,6 +185,8 @@ pub struct DayLog {
     /// 아직 열지 않았거나 열기에 실패했으면 `None`. 파일은 첫 사용 때 생긴다 — 이 기능을
     /// 쓰지 않는 사용자의 홈에 빈 DB 를 만들어 두지 않는다.
     conn: Mutex<Option<Connection>>,
+    /// 백업에서 되살리는 동안(`backup.rs`) — 파일을 바꿔 끼우는 사이에 다른 호출이 옛 DB 를 다시 열지 않게 막는다.
+    paused: AtomicBool,
 }
 
 impl DayLog {
@@ -197,6 +200,10 @@ impl DayLog {
     /// 않으므로(=`None` 으로 남으므로) 다음 호출이 다시 시도한다.
     pub(crate) fn with<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
         let mut guard = self.lock();
+        // 잠금을 쥔 뒤에 본다 — `pause` 도 잠금 안에서 바꾸므로 그 사이에 끼어든 호출이 연결을 다시 열 수 없다.
+        if self.paused.load(Ordering::SeqCst) {
+            return Err(AppError::new("db", "백업에서 되살리는 중이라 기록할 수 없습니다"));
+        }
         if guard.is_none() {
             *guard = Some(open(db_path()?)?);
         }
@@ -205,6 +212,20 @@ impl DayLog {
             // `open` 이 성공했으면 여기 올 수 없다. 그래도 패닉 대신 오류로 돌려준다.
             None => Err(AppError::new("db", "기록 저장소를 열지 못했습니다")),
         }
+    }
+
+    /// 연결을 닫고 `resume` 까지 새로 열지 않는다. 복원이 `today.db` 를 옮기고 새 것을 놓는 동안 쓴다 —
+    /// Windows 는 열린 파일을 옮기지 못하고, 열린 채로 두면 복원 뒤에도 옛 파일을 계속 읽는다.
+    pub(crate) fn pause(&self) {
+        let mut guard = self.lock();
+        self.paused.store(true, Ordering::SeqCst);
+        *guard = None;
+    }
+
+    /// 다음 호출이 (새로 놓인) 파일을 다시 연다.
+    pub(crate) fn resume(&self) {
+        let _guard = self.lock();
+        self.paused.store(false, Ordering::SeqCst);
     }
 }
 
@@ -434,6 +455,40 @@ pub fn relocate_day_entries(
         )?;
         Ok(())
     })
+}
+
+/// 백업을 다른 자리에 되살린 뒤(`backup.rs`) 기록의 Vault 경로 키를 새 경로로 바꾼다.
+///
+/// 키는 설정에 적힌 경로 문자열 그대로이고 `folder` 는 그 뒤에 OS 구분자로 이어 붙인 절대 경로다
+/// (`C:/…/Vault\Tasks\업무`). 그래서 `vault_root` 는 통째로, `folder` 는 앞부분만 바꾼다. 구분자(`\` · `/`)와
+/// 끝의 `/` 는 같은 것으로 본다 — 손으로 고친 설정이 남긴 차이로 기록이 숨지 않게. 다른 Vault 의 줄은 그대로 둔다.
+/// 바뀐 기록 줄 수를 돌려준다.
+pub(crate) fn rebase_vault(conn: &Connection, old: &str, new: &str) -> Result<u64> {
+    let norm = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_lowercase();
+    let want = norm(old);
+    let mut roots: Vec<String> = Vec::new();
+    {
+        let mut stmt =
+            conn.prepare("SELECT DISTINCT vault_root FROM entries UNION SELECT DISTINCT vault_root FROM inline_templates")?;
+        for root in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            roots.push(root?);
+        }
+    }
+    let tx = conn.unchecked_transaction()?;
+    let mut n = 0u64;
+    for root in roots.iter().filter(|r| norm(r) == want && r.as_str() != new) {
+        // `folder` 먼저 — 옛 `vault_root` 로 골라야 한다. `OR REPLACE` 는 새 자리에 같은 날 같은 업무 줄이 이미
+        // 있을 때(`relocate_day_entries` 와 같은 이유)다.
+        tx.execute(
+            "UPDATE OR REPLACE entries SET folder = ?2 || substr(folder, length(?1) + 1)
+             WHERE vault_root = ?1 AND folder IS NOT NULL AND substr(folder, 1, length(?1)) = ?1",
+            (root, new),
+        )?;
+        n += tx.execute("UPDATE OR REPLACE entries SET vault_root = ?2 WHERE vault_root = ?1", (root, new))? as u64;
+        tx.execute("UPDATE inline_templates SET vault_root = ?2 WHERE vault_root = ?1", (root, new))?;
+    }
+    tx.commit()?;
+    Ok(n)
 }
 
 /// `localStorage` 에 있던 옛 목록을 옮긴다. 부팅 때 한 번만 부른다.
@@ -1034,5 +1089,31 @@ mod tests {
         let t = tpl(&conn, "DNS 매핑");
         insert_inline(&conn, V, DAY, "10:00", &t.id, "새 줄", &serde_json::json!({})).unwrap();
         assert_eq!(titles(&conn, DAY), ["새 줄", "예전 줄"]);
+    }
+
+    #[test]
+    fn rebase_vault_moves_only_the_old_vaults_rows_and_their_folder_prefix() {
+        let conn = db();
+        let old = "C:/Users/a/Vault";
+        insert_entry(&conn, old, DAY, "09:00", Some("C:/Users/a/Vault\\Tasks\\알파"), "알파", None).unwrap();
+        insert_entry(&conn, old, DAY, "10:00", None, "자유", None).unwrap();
+        // 끝의 `/` · 역슬래시로 적힌 같은 Vault 도 같은 것으로 본다.
+        insert_entry(&conn, "C:\\Users\\a\\Vault\\", DAY, "11:00", None, "옛 설정", None).unwrap();
+        insert_entry(&conn, "D:/Other", DAY, "12:00", Some("D:/Other\\Tasks\\베타"), "베타", None).unwrap();
+        let new = "E:/새 Vault";
+        assert_eq!(rebase_vault(&conn, old, new).unwrap(), 3);
+        let rows: Vec<(String, Option<String>)> = conn
+            .prepare("SELECT vault_root, folder FROM entries ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(rows[0], (new.into(), Some("E:/새 Vault\\Tasks\\알파".into())));
+        assert_eq!(rows[1], (new.into(), None));
+        assert_eq!(rows[2], (new.into(), None));
+        assert_eq!(rows[3], ("D:/Other".into(), Some("D:/Other\\Tasks\\베타".into())));
+        // 같은 자리로는 아무것도 하지 않는다.
+        assert_eq!(rebase_vault(&conn, new, new).unwrap(), 0);
     }
 }

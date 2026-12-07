@@ -53,4 +53,14 @@ impl From<rusqlite::Error> for AppError {
     }
 }
 
+/// 백업 · 복원(`backup.rs`). zip 을 읽고 쓰다 난 오류 — 파일이 깨졌거나 디스크가 찼다.
+impl From<zip::result::ZipError> for AppError {
+    fn from(e: zip::result::ZipError) -> Self {
+        match e {
+            zip::result::ZipError::Io(io) => io.into(),
+            other => Self::new("invalid", format!("백업 파일을 처리하지 못했습니다: {other}")),
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, AppError>;

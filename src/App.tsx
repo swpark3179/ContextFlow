@@ -14,6 +14,7 @@ import Templates from "./screens/Templates";
 import Archive from "./screens/Archive";
 import Settings from "./screens/Settings";
 import Wiki from "./screens/Wiki";
+import Board from "./screens/Board";
 import NewTaskModal from "./modals/NewTaskModal";
 import MergeModal from "./modals/MergeModal";
 import DayLogModal from "./modals/DayLogModal";
@@ -288,8 +289,11 @@ export default function App() {
       <MenuBar />
 
       <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
-        <Sidebar />
-        {!s.sidebarMin && (
+        {/* 업무 보드는 화면 전체를 쓴다. 사이드바는 감추기만 한다 — 도크의 타이머 · 펼침 상태가 그대로 남게. */}
+        <div style={{ display: s.screen === "board" ? "none" : "contents" }}>
+          <Sidebar />
+        </div>
+        {!s.sidebarMin && s.screen !== "board" && (
           <Box
             onMouseDown={startSidebarDrag}
             style={{
@@ -382,6 +386,7 @@ export default function App() {
               {s.screen === "archive" && <Archive />}
               {s.screen === "settings" && <Settings />}
               {s.screen === "wiki" && <Wiki />}
+              {s.screen === "board" && <Board />}
             </div>
           )}
         </div>

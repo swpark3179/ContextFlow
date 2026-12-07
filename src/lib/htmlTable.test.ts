@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { htmlInlineToMd, mdInlineToHtml, parseHtmlTable } from "./htmlTable";
+import { htmlInlineToMd, mdInlineToHtml, parseHtmlTable, pxOf } from "./htmlTable";
 
 describe("mdInlineToHtml", () => {
   it("converts the inline marks a table cell can carry", () => {
@@ -85,5 +85,32 @@ describe("parseHtmlTable", () => {
     const g = parseHtmlTable("<table><caption>제목</caption><tr><td>a</td></tr></table>")!;
     expect(g.rows).toHaveLength(1);
     expect(g.rows[0][0]?.html).toBe("a");
+  });
+});
+
+describe("parseHtmlTable — 크기", () => {
+  it("<col> 의 width · style · span 을 열 너비로 읽는다", () => {
+    const g = parseHtmlTable(
+      '<table><colgroup><col width="80"><col span="2" style="width: 120px"><col></colgroup><tr><th>a</th><th>b</th><th>c</th><th>d</th></tr></table>',
+    )!;
+    expect(g.widths).toEqual([80, 120, 120, null]);
+  });
+
+  it("<tr> 의 height 를 행 높이로 읽는다", () => {
+    const g = parseHtmlTable('<table><tr height="30"><th>a</th></tr><tr style="height:44px"><td>b</td></tr><tr><td>c</td></tr></table>')!;
+    expect(g.heights).toEqual([30, 44, null]);
+  });
+
+  it("크기가 없는 표는 전부 null 이다", () => {
+    const g = parseHtmlTable("<table><tr><th>a</th><th>b</th></tr></table>")!;
+    expect(g.widths).toEqual([null, null]);
+    expect(g.heights).toEqual([null]);
+  });
+
+  it("퍼센트 · em 은 px 가 아니라 읽지 않는다 · min-height 는 높이가 아니다", () => {
+    expect(pxOf('width="50%"', "width")).toBeNull();
+    expect(pxOf('style="width: 3em"', "width")).toBeNull();
+    expect(pxOf('style="min-height: 40px"', "height")).toBeNull();
+    expect(pxOf('style="color: red; height: 32px"', "height")).toBe(32);
   });
 });

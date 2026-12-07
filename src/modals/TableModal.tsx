@@ -23,8 +23,12 @@ import {
   parseClipboardGrid,
   pasteCells,
   rectOf,
+  clearSizes,
+  hasSizes,
   setAlign,
   setCell,
+  setHeights,
+  setWidths,
   tableSize,
   tableToMarkdown,
   unmergeCells,
@@ -197,7 +201,9 @@ export default function TableModal({
   const { rows, cols } = tableSize(t);
   const cover = useMemo(() => coverMap(t), [t]);
   const md = useMemo(() => tableToMarkdown(t), [t]);
-  const html = t.merges.length > 0;
+  const merged = t.merges.length > 0;
+  const sized = hasSizes(t);
+  const html = merged || sized;
   const dirty = useMemo(() => JSON.stringify(t) !== JSON.stringify(initial), [t, initial]);
 
   const clamp = (p: Pos): Pos => ({
@@ -429,6 +435,60 @@ export default function TableModal({
   const canUnmerge = hasMergeIn(t, sel);
   const allRows = sel.r0 === 0 && sel.r1 === rows - 1;
   const allCols = sel.c0 === 0 && sel.c1 === cols - 1;
+
+  // --- 열 너비 · 행 높이 ------------------------------------------------------
+
+  /** 손잡이로 바꿀 열들 — 열 이름을 눌러 **열째로** 고른 안의 손잡이면 고른 열 모두, 아니면 그 열 하나. */
+  const colTargets = (c: number) =>
+    allRows && c >= sel.c0 && c <= sel.c1 ? Array.from({ length: sel.c1 - sel.c0 + 1 }, (_, i) => sel.c0 + i) : [c];
+  const rowTargets = (r: number) =>
+    allCols && r >= sel.r0 && r <= sel.r1 ? Array.from({ length: sel.r1 - sel.r0 + 1 }, (_, i) => sel.r0 + i) : [r];
+
+  /**
+   * 열 머리의 오른쪽 끝 · 행 번호의 아래 끝을 끌어 크기를 정한다. 사이드바 분할선과 같은 손동작이다(window 의
+   * mousemove/mouseup, 끄는 동안 커서 고정). 정하지 않은 열은 지금 그려진 폭에서 시작한다 — 손잡이를 잡는 순간
+   * 표가 튀지 않게. 더블클릭은 자동으로 되돌린다.
+   */
+  const startResize = (e: React.MouseEvent, kind: "col" | "row", i: number) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const grid = gridEl.current;
+    if (!grid) return;
+    const targets = kind === "col" ? colTargets(i) : rowTargets(i);
+    const drawn =
+      kind === "col"
+        ? (grid.querySelectorAll<HTMLElement>("thead th")[i + 1]?.offsetWidth ?? 120) - 1
+        : (grid.querySelectorAll<HTMLElement>("tbody tr")[i]?.offsetHeight ?? 30);
+    const base = (kind === "col" ? t.widths?.[i] : t.heights?.[i]) ?? drawn;
+    const from = kind === "col" ? e.clientX : e.clientY;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.cursor = kind === "col" ? "col-resize" : "row-resize";
+    const move = (ev: MouseEvent) => {
+      const v = base + ((kind === "col" ? ev.clientX : ev.clientY) - from);
+      setT((x) => (kind === "col" ? setWidths(x, targets, v) : setHeights(x, targets, v)));
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      document.body.style.cursor = prevCursor;
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
+  const autoSize = (kind: "col" | "row", i: number) =>
+    setT((x) => (kind === "col" ? setWidths(x, colTargets(i), null) : setHeights(x, rowTargets(i), null)));
+
+  /** 합친 칸까지 셈한 칸의 너비 — 걸친 열이 모두 너비를 가졌을 때만(사이 테두리 1px 씩 더한다). */
+  const spanWidth = (c: number, cs: number): number | null => {
+    let sum = 0;
+    for (let k = c; k < c + cs; k++) {
+      const w = t.widths?.[k];
+      if (w === null || w === undefined) return null;
+      sum += w;
+    }
+    return sum + (cs - 1);
+  };
   const alignNow = t.align[active.c] ?? "";
 
   const wrap = (pre: string, suf: string) => {
@@ -631,12 +691,37 @@ export default function TableModal({
                       key={c}
                       onMouseDown={(e) => pick(e, "col", c)}
                       title={`${colName(c)}열 전체를 고릅니다 (Shift+클릭으로 여러 열)`}
-                      style={{ ...stripBase, height: 20, padding: "0 6px", ...(on && stripOn) }}
+                      style={{ ...stripBase, height: 20, padding: "0 6px", position: "relative", ...(on && stripOn) }}
                     >
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
                         {colName(c)}
                         {t.align[c] && <AlignIcon a={t.align[c]} />}
+                        {t.widths?.[c] ? (
+                          <span style={{ fontSize: 10, color: on ? "#2f5cbb" : TEXT.hint }}>{t.widths[c]}</span>
+                        ) : null}
                       </span>
+                      <Box
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label={`${colName(c)}열 너비`}
+                        title="끌어서 열 너비 · 더블클릭은 자동"
+                        onMouseDown={(e) => startResize(e, "col", c)}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          autoSize("col", c);
+                        }}
+                        style={{
+                          position: "absolute",
+                          top: 0,
+                          right: -4,
+                          width: 7,
+                          height: "100%",
+                          cursor: "col-resize",
+                          zIndex: 2,
+                          borderRadius: 2,
+                        }}
+                        hover={{ background: "#9db8ee" }}
+                      />
                     </th>
                   );
                 })}
@@ -646,7 +731,7 @@ export default function TableModal({
               {t.cells.map((row, r) => {
                 const rowOn = r >= sel.r0 && r <= sel.r1 && (multi || allCols);
                 return (
-                  <tr key={r}>
+                  <tr key={r} style={t.heights?.[r] ? { height: t.heights[r]! } : undefined}>
                     <td
                       onMouseDown={(e) => pick(e, "row", r)}
                       title={r === 0 ? "머리 행 — 마크다운 표의 첫 줄은 언제나 머리 행입니다" : `${r}행 전체를 고릅니다 (Shift+클릭으로 여러 행)`}
@@ -655,11 +740,34 @@ export default function TableModal({
                         width: 34,
                         textAlign: "center",
                         verticalAlign: "middle",
+                        position: "relative",
                         ...(r === 0 && { fontFamily: "inherit", fontWeight: 600 }),
                         ...(rowOn && stripOn),
                       }}
                     >
                       {r === 0 ? "머리" : r}
+                      <Box
+                        role="separator"
+                        aria-orientation="horizontal"
+                        aria-label={`${r === 0 ? "머리" : r}행 높이`}
+                        title="끌어서 행 높이 · 더블클릭은 자동"
+                        onMouseDown={(e) => startResize(e, "row", r)}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          autoSize("row", r);
+                        }}
+                        style={{
+                          position: "absolute",
+                          left: 0,
+                          bottom: -4,
+                          width: "100%",
+                          height: 7,
+                          cursor: "row-resize",
+                          zIndex: 2,
+                          borderRadius: 2,
+                        }}
+                        hover={{ background: "#9db8ee" }}
+                      />
                     </td>
                     {row.map((text, c) => {
                       const m = cover[r][c];
@@ -705,7 +813,17 @@ export default function TableModal({
                             않는 span 을 같은 자리에 겹쳐 그 크기를 빌린다 — `field-sizing` 은 모든
                             웹뷰에 있지 않다.
                           */}
-                          <div style={{ display: "grid", minWidth: 88, maxWidth: 300 }}>
+                          <div
+                            style={{
+                              display: "grid",
+                              // 정한 너비가 있으면 그 너비로 선다(합친 칸은 걸친 열의 합). 없으면 글에 맞춰 88–300px.
+                              ...(() => {
+                                const w = spanWidth(c, m?.cs ?? 1);
+                                return w !== null ? { width: w, minWidth: w, maxWidth: w } : { minWidth: 88, maxWidth: 300 };
+                              })(),
+                              ...(t.heights?.[r] && (m?.rs ?? 1) === 1 ? { minHeight: t.heights[r]! - 1 } : {}),
+                            }}
+                          >
                             <span aria-hidden style={{ ...font, visibility: "hidden" }}>
                               {`${text} `}
                             </span>
@@ -755,8 +873,8 @@ export default function TableModal({
             </tbody>
           </table>
           <div style={{ marginTop: 8, fontSize: 11, color: TEXT.hint, lineHeight: 1.6 }}>
-            칸을 끌거나 Shift+클릭으로 여러 칸을 고릅니다 · 엑셀 · 구글 시트에서 복사한 칸이나 마크다운 표를
-            붙여넣으면 그 칸부터 채웁니다
+            칸을 끌거나 Shift+클릭으로 여러 칸을 고릅니다 · 열 이름 오른쪽 끝 · 행 번호 아래 끝을 끌면 너비 · 높이(더블클릭은
+            자동) · 엑셀 · 구글 시트에서 복사한 칸이나 마크다운 표를 붙여넣으면 그 칸부터 채웁니다
           </div>
         </div>
 
@@ -794,7 +912,7 @@ export default function TableModal({
             <>
               {html && (
                 <span
-                  title="마크다운 표에는 칸을 합치는 문법이 없어 HTML <table> 로 적습니다. Obsidian · GitHub 와 이 뷰어에서 그대로 보입니다."
+                  title="마크다운 표에는 칸을 합치거나 크기를 적는 문법이 없어 HTML <table> 로 적습니다. Obsidian · GitHub 와 이 뷰어에서 그대로 보입니다."
                   style={{
                     fontSize: 11,
                     fontWeight: 600,
@@ -805,8 +923,20 @@ export default function TableModal({
                     padding: "1px 6px",
                   }}
                 >
-                  병합한 칸이 있어 HTML 표로 저장됩니다
+                  {merged && sized ? "병합 · 크기가 있어" : merged ? "병합한 칸이 있어" : "열 너비 · 행 높이가 있어"} HTML 표로
+                  저장됩니다
                 </span>
+              )}
+              {sized && (
+                <Box
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setT((x) => clearSizes(x))}
+                  title="정한 열 너비 · 행 높이를 모두 자동으로 되돌립니다 — 병합이 없으면 다시 마크다운 표로 적힙니다"
+                  style={{ fontSize: 11.5, color: "#3a6fd8", cursor: "pointer", userSelect: "none", whiteSpace: "nowrap" }}
+                  hover={{ textDecoration: "underline" }}
+                >
+                  크기 초기화
+                </Box>
               )}
               <Box
                 onMouseDown={(e) => e.preventDefault()}

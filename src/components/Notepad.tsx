@@ -15,6 +15,8 @@ export const NOTE_MS = 200;
 export default function Notepad() {
   const s = useStore();
   const { ui } = s;
+  // 업무마다 기억하고, 기본은 숨김이다(`TaskUi.noteOpen`).
+  const noteMin = !ui.noteOpen;
   const peek = (ui.notepad || "").split("\n")[0] || "비어 있음";
   /**
    * 메모를 **실제로 고쳤는지** 는 포커스가 떠날 때 들어온 값과 비교해서 안다.
@@ -26,16 +28,16 @@ export default function Notepad() {
    * 본문을 그리는가. 접을 때는 편집기가 내려오는 동안(`NOTE_MS`) 남겨 둔다 — 곧바로 빼면 아직 넓은
    * 자리가 빈 칸으로 비친다. 펼 때는 곧바로 그린다.
    */
-  const [show, setShow] = useState(!s.noteMin);
+  const [show, setShow] = useState(!noteMin);
   useLayoutEffect(() => {
-    if (!s.noteMin || reducedMotion()) {
-      setShow(!s.noteMin);
+    if (!noteMin || reducedMotion()) {
+      setShow(!noteMin);
       return;
     }
     const t = window.setTimeout(() => setShow(false), NOTE_MS);
     return () => window.clearTimeout(t);
-  }, [s.noteMin]);
-  const toggle = () => s.set({ noteMin: !s.noteMin });
+  }, [noteMin]);
+  const toggle = () => s.toggleNote();
 
   return (
     <div
@@ -51,7 +53,8 @@ export default function Notepad() {
         onClick={toggle}
         role="button"
         tabIndex={0}
-        aria-expanded={!s.noteMin}
+        aria-expanded={!noteMin}
+        title={noteMin ? "메모장 올리기 — 이 업무에서만 올라온 채 기억합니다" : "메모장 내리기"}
         onKeyDown={(e) => {
           if (e.key !== "Enter" && e.key !== " ") return;
           e.preventDefault();
@@ -82,7 +85,7 @@ export default function Notepad() {
         </span>
         {/* 접혔을 때만 첫 줄을 엿보인다. 자리는 늘 두고 투명도로만 드나든다. */}
         <span
-          aria-hidden={!s.noteMin}
+          aria-hidden={!noteMin}
           style={{
             fontSize: 11,
             color: "#6a665e",
@@ -91,7 +94,7 @@ export default function Notepad() {
             textOverflow: "ellipsis",
             flex: "1 1 auto",
             minWidth: 0,
-            opacity: s.noteMin ? 1 : 0,
+            opacity: noteMin ? 1 : 0,
             transition: "opacity 140ms",
           }}
         >
@@ -125,7 +128,7 @@ export default function Notepad() {
           }}
           hover={{ background: "#e6e2da", color: "#3a3630" }}
         >
-          {s.noteMin ? "▲" : "–"}
+          {noteMin ? "▲" : "–"}
         </Box>
       </div>
       {show && (

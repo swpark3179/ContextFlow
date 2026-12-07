@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   blankTable,
+  clearSizes,
   deleteCols,
+  hasSizes,
+  isHtmlTable,
   deleteRows,
   displayWidth,
   insertCol,
@@ -17,6 +20,8 @@ import {
   replaceTableLines,
   setAlign,
   setCell,
+  setHeights,
+  setWidths,
   spliceBlock,
   tableFromGrid,
   tableToMarkdown,
@@ -395,5 +400,82 @@ describe("displayWidth", () => {
     expect(displayWidth("abc")).toBe(3);
     expect(displayWidth("한글")).toBe(4);
     expect(displayWidth("漢字a")).toBe(5);
+  });
+});
+
+describe("열 너비 · 행 높이", () => {
+  const base = () => grid([["항목", "담당", "비고"], ["배포", "박", "금요일"], ["점검", "김", "긴 비고"]]);
+
+  it("정하지 않으면 GFM 그대로다", () => {
+    expect(hasSizes(base())).toBe(false);
+    expect(tableToMarkdown(base())).toMatch(/^\| 항목/);
+  });
+
+  it("너비를 정하면 HTML 표가 되고 <col width> 로 적힌다", () => {
+    const t = setWidths(base(), [1], 120);
+    expect(isHtmlTable(t)).toBe(true);
+    const md = tableToMarkdown(t);
+    expect(md).toContain('<colgroup><col><col width="120"><col></colgroup>');
+    expect(md.split("\n").every((l) => l.trim())).toBe(true); // HTML 블록 안에 빈 줄이 없다
+  });
+
+  it("높이는 <tr height> 로 적힌다 — 머리 줄도", () => {
+    const md = tableToMarkdown(setHeights(base(), [0, 2], 40));
+    expect(md).toContain('<tr height="40"><th>항목</th>');
+    expect(md).toContain('<tr height="40"><td>점검</td>');
+    expect(md).not.toContain("<colgroup>");
+  });
+
+  it("범위 밖의 값은 잘린다", () => {
+    expect(setWidths(base(), [0], 5).widths?.[0]).toBe(40);
+    expect(setWidths(base(), [0], 5000).widths?.[0]).toBe(800);
+    expect(setHeights(base(), [1], 1).heights?.[1]).toBe(20);
+  });
+
+  it("읽고 다시 써도 같은 크기다(왕복)", () => {
+    const t = setHeights(setWidths(base(), [0, 2], 90), [1], 36);
+    const back = parseTableSource(tableToMarkdown(t).split("\n"))!;
+    expect(back.widths).toEqual([90, null, 90]);
+    expect(back.heights).toEqual([null, 36, null]);
+    expect(back.cells).toEqual(t.cells);
+    expect(tableToMarkdown(back)).toBe(tableToMarkdown(t));
+  });
+
+  it("모두 자동으로 되돌리면 다시 GFM 이다", () => {
+    const t = clearSizes(setHeights(setWidths(base(), [1], 120), [1], 40));
+    expect(hasSizes(t)).toBe(false);
+    expect(tableToMarkdown(t)).toBe(tableToMarkdown(base()));
+  });
+
+  it("병합이 있으면 크기를 지워도 HTML 이다", () => {
+    const t = clearSizes(setWidths(mergeCells(base(), { r0: 1, c0: 0, r1: 2, c1: 0 }), [1], 120));
+    expect(tableToMarkdown(t)).toMatch(/^<table>/);
+  });
+
+  it("열을 넣고 지우면 너비가 제 열을 따라간다", () => {
+    const t = setWidths(base(), [1], 120);
+    expect(insertCol(t, 1).widths).toEqual([null, null, 120, null]);
+    expect(insertCol(t, 3).widths).toEqual([null, 120, null, null]);
+    expect(deleteCols(t, 0, 0)!.widths).toEqual([120, null]);
+    expect(deleteCols(t, 1, 1)!.widths).toEqual([null, null]);
+  });
+
+  it("행을 넣고 지우면 높이가 제 행을 따라간다", () => {
+    const t = setHeights(base(), [2], 50);
+    expect(insertRow(t, 1).heights).toEqual([null, null, null, 50]);
+    expect(deleteRows(t, 1, 1)!.heights).toEqual([null, 50]);
+  });
+
+  it("붙여넣어 늘어도 정한 크기는 남는다", () => {
+    const t = pasteCells(setWidths(base(), [0], 70), 2, 2, [["a", "b"], ["c", "d"]]);
+    expect(t.widths).toEqual([70, null, null, null]);
+    expect(t.heights).toHaveLength(4);
+  });
+
+  it("뷰어도 같은 크기를 읽는다", () => {
+    const md = tableToMarkdown(setHeights(setWidths(base(), [2], 200), [1], 44));
+    const b = mdParse(md).find((x) => x.isTable)!;
+    expect(b.colW).toEqual([null, null, 200]);
+    expect(b.rowH).toEqual([null, 44, null]);
   });
 });

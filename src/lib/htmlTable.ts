@@ -30,6 +30,25 @@ export interface HtmlGrid {
   rows: (HtmlCell | null)[][];
   /** `<thead>` 안의 줄 수. `<thead>` 가 없으면 첫 줄이 전부 `<th>` 일 때 1. */
   headRows: number;
+  /**
+   * 열 너비(px) — `<colgroup><col width>` 에서 읽는다(`span` 은 그만큼 같은 너비). 정하지 않은 열은 `null`.
+   * 표 편집기에서 열 너비를 정하면 이 자리에 적힌다.
+   */
+  widths: (number | null)[];
+  /** 행 높이(px) — `<tr height>`(또는 `style="height:…px"`). 정하지 않은 행은 `null`. */
+  heights: (number | null)[];
+}
+
+/** `width="120"` · `style="width:120px"` 같은 px 크기. 퍼센트 · em 은 읽지 않는다(`null`). */
+export function pxOf(attrs: string, name: "width" | "height"): number | null {
+  const direct = attr(attrs, name);
+  const styled = new RegExp(`(?:^|;)\\s*${name}\\s*:\\s*([\\d.]+)\\s*(px)?\\s*(?:;|$)`, "i").exec(attr(attrs, "style") ?? "");
+  const raw = direct ?? (styled ? styled[1] : null);
+  if (raw === null) return null;
+  const m = /^\s*([\d.]+)\s*(px)?\s*$/i.exec(raw);
+  if (!m) return null;
+  const n = Math.round(parseFloat(m[1]));
+  return Number.isFinite(n) && n > 0 ? n : null;
 }
 
 const STRUCT = /<(\/?)(table|thead|tbody|tfoot|tr|th|td|caption|colgroup|col)\b([^<>]*)>/gi;
@@ -79,12 +98,17 @@ export function parseHtmlTable(src: string): HtmlGrid | null {
   let cell: { at: number; head: boolean; attrs: string } | null = null;
   /** `<caption>` · `<colgroup>` 안은 칸이 아니다. */
   let skip = false;
+  /** `<col>` 이 적은 열 너비 — `span` 만큼 펼친다. */
+  const colW: (number | null)[] = [];
+  /** 줄마다 `<tr>` 이 적은 높이(`raw` 와 같은 순서). */
+  const rowH: (number | null)[] = [];
 
   const closeCell = (end: number) => {
     if (!cell) return;
     if (!row) {
       row = [];
       raw.push(row);
+      rowH.push(null);
       if (section === "thead") headRows++;
     }
     row.push({
@@ -107,7 +131,14 @@ export function parseHtmlTable(src: string): HtmlGrid | null {
       skip = !closing;
       continue;
     }
-    if (skip || tag === "col") continue;
+    if (tag === "col") {
+      if (!closing && !raw.length) {
+        const w = pxOf(m[3], "width");
+        for (let n = span(m[3], "span"); n > 0; n--) colW.push(w);
+      }
+      continue;
+    }
+    if (skip) continue;
     // 칸은 닫는 태그가 없어도 다음 구조 태그에서 닫힌다(HTML 의 생략 규칙).
     closeCell(m.index);
     if (tag === "td" || tag === "th") {
@@ -118,6 +149,7 @@ export function parseHtmlTable(src: string): HtmlGrid | null {
       if (!closing) {
         row = [];
         raw.push(row);
+        rowH.push(pxOf(m[3], "height"));
         if (section === "thead") headRows++;
       } else row = null;
       continue;
@@ -153,7 +185,8 @@ export function parseHtmlTable(src: string): HtmlGrid | null {
       r[c] === undefined ? { html: "", head: false, rs: 1, cs: 1, align: "" } : (r[c] as HtmlCell | null),
     ),
   );
-  return { rows, headRows };
+  const widths = Array.from({ length: width }, (_, c) => colW[c] ?? null);
+  return { rows, headRows, widths, heights: rowH.slice(0, height) };
 }
 
 // ---------------------------------------------------------------------------

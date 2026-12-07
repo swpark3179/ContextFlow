@@ -729,6 +729,11 @@ function ImageCard({
  * 칸 안의 줄바꿈(`<br>`)은 줄을 바꿔 그린다. `onMenu` 가 있으면 우클릭이 표 메뉴를 연다.
  */
 function TableCard({ b, onMenu }: { b: Block; onMenu?: (x: number, y: number) => void }) {
+  // 표 편집기에서 정한 열 너비(`<col width>`) · 행 높이(`<tr height>`). 모든 열에 너비가 있으면 그 합으로 고정한다 —
+  // 자동 배치는 긴 글이 든 열을 넓히므로 정한 너비가 지켜지지 않는다. 일부만 정했으면 그 열은 최소 너비로 선다.
+  const sized = b.colW.some((w) => w !== null);
+  const fixed = sized && b.colW.length > 0 && b.colW.every((w) => w !== null);
+  const rowH = (r: number) => (b.rowH[r] ? { height: b.rowH[r]! } : {});
   const cell = (a: TableAlign, head: boolean) => ({
     padding: "5px 10px",
     border: "1px solid #e6e2da",
@@ -738,6 +743,7 @@ function TableCard({ b, onMenu }: { b: Block; onMenu?: (x: number, y: number) =>
     color: head ? "#23211e" : "#3a3630",
     minWidth: 40,
     whiteSpace: "pre-line" as const,
+    ...(sized ? { overflowWrap: "anywhere" as const } : {}),
   });
   /** `r` 은 머리 줄을 0 으로 센다. 덮인 칸이면 `null`. */
   const span = (r: number, c: number) => {
@@ -765,10 +771,18 @@ function TableCard({ b, onMenu }: { b: Block; onMenu?: (x: number, y: number) =>
           lineHeight: 1.65,
           wordBreak: "keep-all",
           overflowWrap: "break-word",
+          ...(fixed ? { tableLayout: "fixed" as const, width: b.colW.reduce<number>((a, w) => a + (w ?? 0), 0) } : {}),
         }}
       >
+        {sized && (
+          <colgroup>
+            {b.colW.map((w, c) => (
+              <col key={c} style={w !== null ? { width: w, minWidth: w } : undefined} />
+            ))}
+          </colgroup>
+        )}
         <thead>
-          <tr style={{ background: "#f4f2ed" }}>
+          <tr style={{ background: "#f4f2ed", ...rowH(0) }}>
             {b.head.map((segs, c) => {
               const sp = span(0, c);
               if (!sp) return null;
@@ -784,7 +798,7 @@ function TableCard({ b, onMenu }: { b: Block; onMenu?: (x: number, y: number) =>
           <tbody>
             {b.rows.map((row, r) => (
               // 줄무늬는 넓은 표에서 눈이 옆 줄로 미끄러지지 않게 하는 정도로만 옅게 둔다.
-              <tr key={r} style={{ background: r % 2 ? "#fbfaf7" : "#fff" }}>
+              <tr key={r} style={{ background: r % 2 ? "#fbfaf7" : "#fff", ...rowH(r + 1) }}>
                 {row.map((segs, c) => {
                   const sp = span(r + 1, c);
                   if (!sp) return null;
