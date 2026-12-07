@@ -1348,7 +1348,7 @@ export default function Explorer() {
             </span>
           </div>
           <div style={{ fontSize: 11, color: TEXT.sub, marginTop: -1, lineHeight: 1.6 }}>
-            더블클릭 = 열기 · <span style={MONO}>F2</span> = 이름 바꾸기 · 우클릭 = 열기 방식
+            {tabFor(ui.openTabs, ui.sel) ? "열려 있음 — 클릭 = 그 탭으로" : "더블클릭 = 열기"} · <span style={MONO}>F2</span> = 이름 바꾸기 · 우클릭 = 열기 방식
             <br />
             1초 길게 눌러 옮기기 · 창 밖으로 = 바탕화면 (<span style={MONO}>Alt</span> = 링크)
           </div>
