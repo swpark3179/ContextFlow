@@ -3,8 +3,14 @@
  *
  * * 업무 카드: 열기 · 강조 · 진행 ↔ 보류 · 카테고리 · **서브업무 만들기**(새 md) · **서브업무 보이기 · 숨기기**(폴더의 md 목록)
  * * 서브업무 카드: 열기(업무와 그 파일) · 보드에서 숨기기(파일은 그대로)
- * * 메모: 고치기 · 지우기. 선: 이름 · 끝 모양 · 방향 바꾸기 · 지우기. 사용자 영역 이름표: 이름 고치기 · 지우기
- * * 카테고리 영역 안 · 빈 곳: **이 카테고리로 새 업무**(그 자리에 놓인다) · 여기에 메모 · 여기에 영역 · 전체 보기
+ * * 메모: 고치기 · **오늘의 한일에 한 줄로** · 지우기. 선: 이름 · 끝 모양 · 방향 바꾸기 · 지우기. 사용자 영역 이름표: 이름
+ *   고치기 · 지우기
+ * * 인라인 템플릿 카드: **상세 입력 · 상세 수정**(오늘의 한일 기록) · 보드에서 지우기(기록은 그대로)
+ * * 자유선: 굵기 · 색 · 지우기
+ * * 카테고리 영역 안 · 빈 곳: **이 카테고리로 새 업무**(그 자리에 놓인다) · **인라인 템플릿 업무** · 여기에 메모 ·
+ *   여기에 영역 · 전체 보기
+ * * 여럿을 고른 채: 겹침 순서(일괄) · **격자로 정돈**(고른 것만) · 지우기 · 선택 해제
+ * * 노드마다 **겹침 순서** — 맨 앞으로 · 앞으로 · 뒤로 · 맨 뒤로(메뉴는 닫지 않는다 — 몇 번이고 누른다)
  *
  * 껍데기는 `CategoryMenu` 와 같은 모양이다(연 자리에서 자라나고 화면 안으로 되접힌다). 다만 덮개를 깔지 않는다 —
  * 메뉴 밖을 누르면 닫히고(왼쪽 버튼은 그 누름을 먹는다), 오른쪽 버튼은 그대로 지나가 그 자리의 새 메뉴를 연다.
@@ -16,20 +22,35 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import * as api from "../lib/api";
 import type { TaskMeta } from "../lib/api";
 import {
+  INK_COLOR,
+  INK_WIDTHS,
+  PRESETS,
   catKeyOf,
+  inkWidthOf,
+  inlineOf,
+  isInk,
+  isInlineNode,
+  isSubNode,
+  isTaskNode,
+  memoLine,
+  movingSet,
   parseSubId,
+  restackable,
   subCandidates,
   subFileName,
   subTitle,
   subsOf,
   type CanvasDoc,
   type CanvasNode,
+  type StackOp,
 } from "../lib/board";
 import { label as catLabel } from "../lib/category";
 import { MARK, normalizeStatus, statusOf, TEXT } from "../lib/design";
+import { render, type InlineTemplate } from "../lib/inline";
 import type { FileEntry } from "../lib/tree";
 import { Box, useExitSnapshot } from "../lib/ui";
 import type { MenuTarget } from "./BoardCanvas";
+import { shortDay, type InlineState } from "./BoardCards";
 import { highlightAction } from "./TaskMenu";
 
 type Pt = { x: number; y: number };
@@ -64,12 +85,31 @@ export interface BoardMenuActions {
   addNote: (at: Pt) => void;
   addArea: (at: Pt) => void;
   fitAll: () => void;
+  /** 겹침 순서 — 여럿이면 함께(고른 것끼리의 순서는 그대로). */
+  restack: (ids: string[], op: StackOp) => void;
+  /** [격자로 정돈] — 고른 것만. */
+  arrange: (ids: string[]) => void;
+  /** 그 자리에 인라인 템플릿 카드를 놓는다(칸은 비고 기록 전). */
+  addInline: (at: Pt, tplId: string) => void;
+  /** 템플릿 화면의 인라인 탭으로. */
+  openInlineTemplates: () => void;
+  /** 인라인 카드의 상세 입력 · 수정 대화상자. */
+  inlineDetail: (nodeId: string) => void;
+  /** 메모를 오늘의 한일 한 줄로. */
+  memoToToday: (nodeId: string) => void;
+  setInkWidth: (ids: string[], width: number) => void;
+  paintNodes: (ids: string[], color: string | undefined) => void;
+  /** 여럿을 지운다 — 업무 카드는 빼고(완료하면 빠진다), 서브업무는 보드에서만. */
+  removeMany: (ids: string[]) => void;
+  clearSel: () => void;
 }
 
 export default function BoardMenu({
   menu,
   doc,
   tasks,
+  templates,
+  inlineInfo,
   broken,
   onClose,
   act,
@@ -78,6 +118,10 @@ export default function BoardMenu({
   doc: CanvasDoc;
   /** 노드 id → 살아 있는 업무. */
   tasks: Map<string, TaskMeta>;
+  /** 인라인 템플릿(보관한 것까지 — 카드가 가리킬 수 있다). 새로 놓는 목록에는 보관하지 않은 것만. */
+  templates: InlineTemplate[];
+  /** 인라인 카드 → 기록 상태. */
+  inlineInfo: Map<string, InlineState>;
   broken: boolean;
   onClose: () => void;
   act: BoardMenuActions;
@@ -106,6 +150,15 @@ export default function BoardMenu({
     const origin = `${flip ? "bottom" : "top"} ${ox}`;
     if (!pos || pos.x !== x || pos.y !== y || pos.origin !== origin) setPos({ x, y, origin });
   });
+  // 안쪽에서만 바뀌어 커져도(인라인 템플릿 목록으로 바뀜) 다시 재도록 — 그때는 이 컴포넌트가 다시 그려지지 않는다.
+  const [, setResized] = useState(0);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setResized((n) => n + 1));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // 닫기 — 메뉴 밖 누름 · Esc · 휠 · 창 크기 · 포커스 잃음.
   useEffect(() => {
@@ -154,7 +207,8 @@ export default function BoardMenu({
   }, []);
 
   const t = menu.target;
-  const node = t.kind !== "edge" && t.kind !== "space" ? doc.nodes.find((n) => n.id === t.id) : undefined;
+  const node = t.kind !== "edge" && t.kind !== "space" && t.kind !== "multi" ? doc.nodes.find((n) => n.id === t.id) : undefined;
+  const order = (ids: string[]) => <OrderGrid ids={ids} doc={doc} broken={broken} act={act} />;
   const run = (f: () => void) => () => {
     close.current();
     f();
@@ -167,7 +221,7 @@ export default function BoardMenu({
     const task = tasks.get(t.id);
     if (!task) return null;
     head = <Head badge={<StatusBadge status={task.status} />} title={task.title} />;
-    body = <TaskItems task={task} doc={doc} broken={broken} act={act} run={run} at={{ x: menu.x, y: menu.y }} />;
+    body = <TaskItems task={task} taskId={t.id} doc={doc} broken={broken} act={act} run={run} at={{ x: menu.x, y: menu.y }} />;
   } else if (t.kind === "sub") {
     const sub = parseSubId(t.id);
     const parent = sub ? tasks.get(`cf-task-${sub.taskId}`) : undefined;
@@ -176,16 +230,115 @@ export default function BoardMenu({
     body = (
       <>
         <Item badge="↗" tone="blue" label="열기" hint="업무와 이 파일" off={!parent} onClick={run(() => act.openSub(t.id))} />
+        <Sep />
+        {order([t.id])}
+        <Sep />
         <Item badge="−" label="보드에서 숨기기" hint="파일은 그대로" off={broken} onClick={run(() => act.hideSub(t.id))} />
       </>
     );
   } else if (t.kind === "note") {
     if (!node) return null;
     head = <Head badge={<Tag text="메모" fg="#8f6d12" bg="#fbf3d6" />} title={firstLine(node.text) || "빈 메모"} />;
+    const line = memoLine(node.text);
     body = (
       <>
         <Item badge="✎" label="고치기" off={broken} onClick={run(() => act.edit(t.id))} />
+        <Item
+          badge="✓"
+          tone="blue"
+          label="오늘의 한일에 한 줄로"
+          hint="i-WMS 입력 대상"
+          title={line.title ? `「${line.title}」${line.body ? " — 나머지 줄은 내용으로" : ""}` : undefined}
+          off={!line.title}
+          why="빈 메모입니다"
+          onClick={run(() => act.memoToToday(t.id))}
+        />
+        <Sep />
+        {order([t.id])}
+        <Sep />
         <Item badge="×" tone="red" label="지우기" hint="이은 선도 함께" off={broken} onClick={run(() => act.removeNode(t.id))} />
+      </>
+    );
+  } else if (t.kind === "inline") {
+    const data = node && inlineOf(node);
+    if (!node || !data) return null;
+    const tpl = templates.find((x) => x.id === data.tpl);
+    const st = inlineInfo.get(t.id) ?? "draft";
+    const recorded = st === "ok" || (st === "loading" && data.entry !== null);
+    head = (
+      <Head
+        badge={<Tag text="⚡" fg="#2f5cbb" bg="#eef3fd" />}
+        title={tpl?.name ?? "없는 템플릿"}
+        sub={tpl ? render(tpl.pattern, data.vals) : "템플릿이 지워졌습니다"}
+      />
+    );
+    body = (
+      <>
+        <Item
+          badge="✎"
+          tone="blue"
+          label={recorded ? "상세 수정…" : "상세 입력…"}
+          hint={
+            st === "ok" ? `${shortDay(data.day)} 기록` : st === "gone" ? "기록이 지워짐 · 다시 남김" : recorded ? "기록됨" : "오늘의 한일에 남김"
+          }
+          off={broken || !tpl}
+          why={!tpl ? "템플릿이 지워져 상세 입력을 할 수 없습니다" : undefined}
+          onClick={run(() => act.inlineDetail(t.id))}
+        />
+        <Sep />
+        {order([t.id])}
+        <Sep />
+        <Item badge="×" tone="red" label="보드에서 지우기" hint="오늘의 한일 기록은 그대로" off={broken} onClick={run(() => act.removeNode(t.id))} />
+      </>
+    );
+  } else if (t.kind === "ink") {
+    if (!node) return null;
+    head = <Head badge={<Tag text="선" />} title="자유선" />;
+    body = (
+      <>
+        <InkRows ids={[t.id]} width={inkWidthOf(node)} color={node.color} broken={broken} act={act} />
+        <Sep />
+        {order([t.id])}
+        <Sep />
+        <Item badge="×" tone="red" label="지우기" off={broken} onClick={run(() => act.removeNode(t.id))} />
+      </>
+    );
+  } else if (t.kind === "multi") {
+    const have = new Set(doc.nodes.map((n) => n.id));
+    const ids = t.ids.filter((id) => have.has(id));
+    if (ids.length < 2) return null;
+    const picked = doc.nodes.filter((n) => ids.includes(n.id));
+    const removable = picked.filter((n) => !isTaskNode(n)).length;
+    const inks = picked.filter(isInk);
+    // 정돈할 단위 — 고른 영역에 든 것 · 고른 업무의 서브카드는 따로 놓이지 않는다.
+    const followers = new Set(picked.flatMap((n) => [...movingSet(doc, [n.id])].filter((x) => x !== n.id)));
+    const units = picked.filter((n) => !followers.has(n.id)).length;
+    head = <Head badge={<Tag text={String(ids.length)} fg="#2f5cbb" bg="#eef3fd" />} title={`${ids.length}개 선택`} sub={kinds(picked, tasks)} />;
+    body = (
+      <>
+        {order(ids)}
+        <Item
+          badge="▦"
+          label="격자로 정돈"
+          hint="선택한 것만"
+          off={broken || units < 2}
+          why={units < 2 ? "따로 놓을 것이 하나뿐입니다 — 영역에 든 것은 영역을 따라갑니다" : undefined}
+          onClick={run(() => act.arrange(ids))}
+        />
+        {inks.length > 0 && inks.length === picked.length && (
+          <InkRows ids={ids} width={inkWidthOf(inks[0])} color={inks[0].color} broken={broken} act={act} />
+        )}
+        <Sep />
+        <Item
+          badge="×"
+          tone="red"
+          label="선택한 것 지우기"
+          hint={removable < ids.length ? "업무 카드는 빼고" : undefined}
+          off={broken || !removable}
+          why={!removable ? "업무 카드는 지우지 않습니다 — 완료하면 빠집니다" : undefined}
+          onClick={run(() => act.removeMany(ids))}
+        />
+        <Item badge="∅" label="선택 해제" onClick={run(act.clearSel)} />
       </>
     );
   } else if (t.kind === "group") {
@@ -193,13 +346,21 @@ export default function BoardMenu({
     const key = catKeyOf(node);
     if (key !== null) {
       head = <Head badge={<Tag text="CAT" />} title={key ? (node.label ?? key) : catLabel(null)} />;
-      body = <SpaceItems at={menu.at} group={node} broken={broken} act={act} run={run} />;
+      body = (
+        <>
+          <SpaceItems at={menu.at} group={node} templates={templates} broken={broken} act={act} run={run} />
+          <Sep />
+          {order([t.id])}
+        </>
+      );
     } else {
       head = <Head badge={<Tag text="영역" />} title={node.label || "영역"} />;
       body = (
         <>
           <Item badge="✎" label="이름 고치기" off={broken} onClick={run(() => act.edit(t.id))} />
           <Item badge="+" tone="blue" label="여기에 메모" off={broken} onClick={run(() => act.addNote(menu.at))} />
+          <Sep />
+          {order([t.id])}
           <Sep />
           <Item badge="×" tone="red" label="영역 지우기" hint="안에 든 것은 그대로" off={broken} onClick={run(() => act.removeNode(t.id))} />
         </>
@@ -208,7 +369,13 @@ export default function BoardMenu({
   } else if (t.kind === "other") {
     if (!node) return null;
     head = <Head badge={<Tag text={node.type === "link" ? "링크" : "노드"} />} title={nodeName(node)} />;
-    body = <Item badge="×" tone="red" label="보드에서 지우기" hint="파일은 그대로" off={broken} onClick={run(() => act.removeNode(t.id))} />;
+    body = (
+      <>
+        {order([t.id])}
+        <Sep />
+        <Item badge="×" tone="red" label="보드에서 지우기" hint="파일은 그대로" off={broken} onClick={run(() => act.removeNode(t.id))} />
+      </>
+    );
   } else if (t.kind === "edge") {
     const ed = doc.edges.find((x) => x.id === t.id);
     if (!ed) return null;
@@ -232,7 +399,7 @@ export default function BoardMenu({
     const g = t.cat ? doc.nodes.find((n) => n.id === t.cat) : undefined;
     const key = g ? catKeyOf(g) : null;
     head = g && key !== null ? <Head badge={<Tag text="CAT" />} title={key ? (g.label ?? key) : catLabel(null)} /> : null;
-    body = <SpaceItems at={menu.at} group={g} broken={broken} act={act} run={run} area={!g} />;
+    body = <SpaceItems at={menu.at} group={g} templates={templates} broken={broken} act={act} run={run} area={!g} />;
   }
 
   return (
@@ -271,6 +438,7 @@ type Files = { state: "loading" } | { state: "error" } | { state: "ok"; files: F
 
 function TaskItems({
   task,
+  taskId,
   doc,
   broken,
   act,
@@ -278,6 +446,8 @@ function TaskItems({
   at,
 }: {
   task: TaskMeta;
+  /** 업무 카드의 노드 id. */
+  taskId: string;
   doc: CanvasDoc;
   broken: boolean;
   act: BoardMenuActions;
@@ -319,6 +489,8 @@ function TaskItems({
         onClick={run(() => act.setStatus(task, running ? "on-hold" : "in-progress"))}
       />
       <Item badge="#" label="카테고리 바꾸기…" hint={catLabel(task.category)} onClick={run(() => act.changeCategory(task, at))} />
+      <Sep />
+      <OrderGrid ids={[taskId]} doc={doc} broken={broken} act={act} />
       <Sep />
       {naming ? (
         <NameRow
@@ -434,6 +606,7 @@ function NameRow({ files, onCancel, onSubmit }: { files: FileEntry[]; onCancel: 
 function SpaceItems({
   at,
   group,
+  templates,
   broken,
   act,
   run,
@@ -441,6 +614,7 @@ function SpaceItems({
 }: {
   at: Pt;
   group: CanvasNode | undefined;
+  templates: InlineTemplate[];
   broken: boolean;
   act: BoardMenuActions;
   run: (f: () => void) => () => void;
@@ -448,6 +622,36 @@ function SpaceItems({
   area?: boolean;
 }) {
   const key = group ? catKeyOf(group) : null;
+  const [picking, setPicking] = useState(false);
+  const live = templates.filter((x) => !x.archived);
+  if (picking) {
+    return (
+      <>
+        <Item badge="‹" label="인라인 템플릿 업무" hint="이 자리에 놓습니다" onClick={() => setPicking(false)} />
+        <div style={{ maxHeight: 240, overflowY: "auto" }}>
+          {live.length ? (
+            live.map((x) => (
+              <Item
+                key={x.id}
+                badge="⚡"
+                tone="blue"
+                label={x.name}
+                hint={render(x.pattern, {})}
+                title={x.pattern}
+                off={broken}
+                onClick={run(() => act.addInline(at, x.id))}
+              />
+            ))
+          ) : (
+            <>
+              <Note>인라인 템플릿이 없습니다 — 값만 바뀌는 짧은 일을 문장 패턴으로 만들어 두면 여기서 카드로 놓습니다.</Note>
+              <Item badge="+" tone="blue" label="인라인 템플릿 만들기 →" onClick={run(act.openInlineTemplates)} />
+            </>
+          )}
+        </div>
+      </>
+    );
+  }
   return (
     <>
       <Item
@@ -457,12 +661,174 @@ function SpaceItems({
         hint={key === "" ? "미분류" : "이 자리에 놓입니다"}
         onClick={run(() => act.newTask(at, group?.id ?? null))}
       />
+      <Item
+        badge="⚡"
+        tone="blue"
+        label="인라인 템플릿 업무"
+        hint={live.length ? `${live.length}개 ›` : "›"}
+        off={broken}
+        onClick={() => setPicking(true)}
+      />
       <Item badge="✎" label="여기에 메모" off={broken} onClick={run(() => act.addNote(at))} />
       {area && <Item badge="▭" label="여기에 영역" off={broken} onClick={run(() => act.addArea(at))} />}
       <Sep />
       <Item badge="⤢" label="전체 보기" onClick={run(act.fitAll)} />
     </>
   );
+}
+
+// ---- 겹침 순서 · 자유선 ----------------------------------------------------------------
+
+const ORDER: { op: StackOp; label: string; keys: string; up: boolean }[] = [
+  { op: "front", label: "맨 앞으로", keys: "Ctrl+Shift+]", up: true },
+  { op: "forward", label: "앞으로", keys: "Ctrl+]", up: true },
+  { op: "backward", label: "뒤로", keys: "Ctrl+[", up: false },
+  { op: "back", label: "맨 뒤로", keys: "Ctrl+Shift+[", up: false },
+];
+
+/** 겹침 순서 네 단추(2 × 2) — 누르고도 메뉴는 남는다(몇 번이고 누른다). 더 갈 곳이 없으면 끈다. */
+function OrderGrid({ ids, doc, broken, act }: { ids: string[]; doc: CanvasDoc; broken: boolean; act: BoardMenuActions }) {
+  const can = restackable(doc, ids);
+  return (
+    <div role="group" aria-label="겹침 순서" style={{ padding: "3px 6px 4px" }}>
+      <div style={{ padding: "0 2px 4px", fontSize: 10.5, fontWeight: 600, color: TEXT.sub, letterSpacing: 0.2 }}>겹침 순서</div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 3 }}>
+        {ORDER.map((o) => {
+          const on = !broken && (o.up ? can.up : can.down);
+          return (
+            <Box
+              key={o.op}
+              role="menuitem"
+              aria-disabled={!on || undefined}
+              title={`${o.label} (${o.keys})${on ? "" : o.up ? " — 이미 맨 앞입니다" : " — 이미 맨 뒤입니다"}`}
+              onClick={() => {
+                if (on) act.restack(ids, o.op);
+              }}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 4,
+                height: 24,
+                borderRadius: 4,
+                border: "1px solid #ece8e0",
+                fontSize: 11.5,
+                color: on ? "#3a3630" : "#b5afa2",
+                cursor: on ? "pointer" : "default",
+              }}
+              hover={on ? { background: "#eef3fd", border: "1px solid #c9d7f2" } : undefined}
+            >
+              <span aria-hidden style={{ fontSize: 10, color: on ? "#2f5cbb" : "#c9c4ba" }}>
+                {o.op === "front" ? "⤒" : o.op === "forward" ? "↑" : o.op === "backward" ? "↓" : "⤓"}
+              </span>
+              {o.label}
+            </Box>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** 자유선의 굵기 · 색 — 고른 자유선에 곧바로. 메뉴는 남는다. */
+function InkRows({
+  ids,
+  width,
+  color,
+  broken,
+  act,
+}: {
+  ids: string[];
+  width: number;
+  color: string | undefined;
+  broken: boolean;
+  act: BoardMenuActions;
+}) {
+  const names: Record<number, string> = { 2: "가늘게", 4: "보통", 8: "굵게" };
+  return (
+    <div style={{ padding: "3px 8px 4px", display: "flex", flexDirection: "column", gap: 6 }}>
+      <div role="radiogroup" aria-label="굵기" style={{ display: "flex", alignItems: "center", gap: 4 }}>
+        <span style={{ fontSize: 12, color: "#3a3630", width: 34 }}>굵기</span>
+        {INK_WIDTHS.map((w) => {
+          const on = width === w;
+          return (
+            <Box
+              key={w}
+              role="radio"
+              aria-checked={on}
+              aria-disabled={broken || undefined}
+              title={`${names[w]} (${w}px)`}
+              onClick={() => {
+                if (!broken && !on) act.setInkWidth(ids, w);
+              }}
+              style={{
+                flex: 1,
+                height: 24,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 5,
+                borderRadius: 4,
+                border: `1px solid ${on ? "#3a6fd8" : "#ece8e0"}`,
+                background: on ? "#eef3fd" : "#fff",
+                fontSize: 11,
+                color: on ? "#2f5cbb" : "#4e4a43",
+                cursor: broken ? "default" : "pointer",
+              }}
+              hover={broken || on ? undefined : { background: "#f4f1ec" }}
+            >
+              <span aria-hidden style={{ width: 14, height: Math.max(1, w / 2), borderRadius: 2, background: "currentColor" }} />
+              {names[w]}
+            </Box>
+          );
+        })}
+      </div>
+      <div role="radiogroup" aria-label="색" style={{ display: "flex", alignItems: "center", gap: 5 }}>
+        <span style={{ fontSize: 12, color: "#3a3630", width: 34 }}>색</span>
+        {[undefined, ...Object.keys(PRESETS)].map((k) => {
+          const on = (color ?? undefined) === k;
+          const c = k ? PRESETS[k].bd : INK_COLOR;
+          return (
+            <Box
+              key={k ?? "base"}
+              role="radio"
+              aria-checked={on}
+              aria-label={k ? PRESETS[k].name : "기본 색"}
+              title={k ? PRESETS[k].name : "기본 색"}
+              onClick={() => {
+                if (!broken && !on) act.paintNodes(ids, k);
+              }}
+              style={{
+                width: 16,
+                height: 16,
+                borderRadius: "50%",
+                background: c,
+                boxShadow: on ? "0 0 0 2px #fff, 0 0 0 3.5px #3a6fd8" : undefined,
+                cursor: broken ? "default" : "pointer",
+              }}
+              hover={broken ? undefined : { transform: "scale(1.12)" }}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** 여럿을 고른 메뉴의 머리 — 무엇이 몇 개인지. */
+function kinds(nodes: CanvasNode[], tasks: Map<string, TaskMeta>): string {
+  const count = new Map<string, number>();
+  const add = (k: string) => count.set(k, (count.get(k) ?? 0) + 1);
+  for (const n of nodes) {
+    if (tasks.has(n.id)) add("업무");
+    else if (isSubNode(n)) add("서브업무");
+    else if (isInk(n)) add("자유선");
+    else if (isInlineNode(n)) add("인라인");
+    else if (n.type === "text") add("메모");
+    else if (n.type === "group") add("영역");
+    else add("기타");
+  }
+  return [...count].map(([k, v]) => `${k} ${v}`).join(" · ");
 }
 
 // ---- 부품 -------------------------------------------------------------------------
@@ -473,6 +839,8 @@ function firstLine(text: string | undefined): string {
 }
 
 function nodeName(n: CanvasNode): string {
+  if (isInk(n)) return "자유선";
+  if (isInlineNode(n)) return `⚡ ${firstLine(n.text).replace(/^⚡\s*/, "") || "인라인 템플릿"}`;
   if (n.type === "text") return firstLine(n.text) || "메모";
   if (n.type === "group") return n.label || "영역";
   if (n.type === "link") return n.url ?? "링크";
@@ -543,6 +911,7 @@ function Item({
   hint,
   title,
   off,
+  why,
   checked,
   role = "menuitem",
   onClick,
@@ -553,6 +922,8 @@ function Item({
   hint?: string;
   title?: string;
   off?: boolean;
+  /** 꺼진 까닭 — 없으면 보드 파일이 깨졌다는 뜻이다. */
+  why?: string;
   checked?: boolean;
   role?: string;
   onClick: () => void;
@@ -564,7 +935,7 @@ function Item({
       role={role}
       aria-disabled={off || undefined}
       aria-checked={check ? checked : undefined}
-      title={off ? "보드 파일이 깨져 있어 바꾸지 않습니다" : title}
+      title={off ? (why ?? "보드 파일이 깨져 있어 바꾸지 않습니다") : title}
       onClick={() => {
         if (!off) onClick();
       }}

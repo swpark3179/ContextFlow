@@ -70,6 +70,9 @@ function screenMotion(from: Screen, to: Screen): string | undefined {
   return "cf-screen-f";
 }
 
+/** 기본 우클릭 메뉴를 그대로 두는 글 칸. */
+const EDITABLE = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
+
 export default function App() {
   const s = useStore();
   // 직전 화면 — 전환 방향을 정한다. 렌더 중에 갱신하지만 같은 화면으로 다시 그리면 그대로라 멱등이다.
@@ -98,6 +101,19 @@ export default function App() {
   const { aiSignal, motion } = s.settings;
   useEffect(() => setAiSignalKind(aiSignal), [aiSignal]);
   useEffect(() => applyMotion(motion), [motion]);
+
+  // 브라우저(WebView) 기본 우클릭 메뉴는 앱 어디에서도 띄우지 않는다 — 제 메뉴가 있는 곳(탐색기 · 탭 · 업무 · 보드 ·
+  // 표)은 각자 연다. 글 칸(입력 · 편집기)만 예외: 잘라내기 · 붙여넣기 · 맞춤법이 거기 있다. 버블 단계의 맨 끝(window)
+  // 에서 막는다 — 앞서 막으면 "행이 이미 처리했다" 를 `defaultPrevented` 로 보는 곳(탐색기 빈 곳)이 제 메뉴를 못 연다.
+  useEffect(() => {
+    const block = (e: MouseEvent) => {
+      const t = e.target;
+      if (t instanceof Element && t.closest(EDITABLE)) return;
+      e.preventDefault();
+    };
+    window.addEventListener("contextmenu", block);
+    return () => window.removeEventListener("contextmenu", block);
+  }, []);
 
   // Obsidian 색인 노트(보관함 MOC · 카테고리 허브)의 자동 갱신. boot 와 따로 둔다 — StrictMode 의
   // 두 번 도는 effect 에서도 정리 함수(stop)가 앞의 구독을 끊어 하나만 남는다.

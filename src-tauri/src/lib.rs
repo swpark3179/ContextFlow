@@ -859,6 +859,7 @@ pub fn run() {
             daylog::save_inline_template,
             daylog::delete_inline_template,
             daylog::record_inline,
+            daylog::edit_inline_entry,
             daylog::inline_counts,
             daylog::inline_records,
             daylog::sync_inline_ledgers,

@@ -32,6 +32,7 @@ import {
   restoreEntry,
   rollDay,
   upsertEntry,
+  type DayEntry,
   type DayLog,
 } from "../lib/daylog";
 import { BSTORM_EXT, seedBstorm } from "../lib/bstorm";
@@ -970,6 +971,11 @@ interface Actions {
    * 넣었으면 참.
    */
   addTodayNote: (title: string) => Promise<boolean>;
+  /**
+   * 자유 항목 한 줄을 오늘 날짜에 남기고 그 줄을 돌려준다(`body` = 내용) — 업무 보드의 메모 [오늘의 한일에 한 줄로].
+   * 실패는 알리고 `null`.
+   */
+  recordTodayLine: (title: string, body?: string) => Promise<DayEntry | null>;
   /** 오늘 목록에서 이 업무의 줄을 지운다. 병합으로 접힌 업무에 쓴다. */
   dropToday: (folder: string) => void;
   /** 업무 폴더 경로가 바뀐 것을 오늘의 한일에도 반영한다(과거 날짜까지). */
@@ -3576,18 +3582,20 @@ export const useStore = create<State & Actions>((set, get) => ({
     });
   },
 
-  addTodayNote: async (title) => {
+  addTodayNote: async (title) => (await get().recordTodayLine(title)) !== null,
+
+  recordTodayLine: async (title, body) => {
     const name = title.trim();
-    if (!name) return false;
+    if (!name) return null;
     const day = today();
     try {
-      // `folder` 는 `null` — 자유 항목이다(`DayLogModal` 의 손으로 넣기와 같다).
-      const row = await api.noteDayEntry(get().settings.vault, day, hhmm(), null, name, null);
+      // `folder` 는 `null` — 자유 항목이다(`DayLogModal` 의 손으로 넣기와 같다). 업무 줄처럼 접히지 않는다.
+      const row = await api.noteDayEntry(get().settings.vault, day, hhmm(), null, name, body?.trim() ? body.trim() : null);
       set({ dayLog: upsertEntry(get().dayLog, day, row) });
-      return true;
+      return row;
     } catch (e) {
       get().fail(e, "기록을 남기지 못했습니다");
-      return false;
+      return null;
     }
   },
 

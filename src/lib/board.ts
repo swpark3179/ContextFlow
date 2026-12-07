@@ -14,6 +14,7 @@
 import type { TaskMeta } from "./api";
 import { normalizeStatus } from "./design";
 import { normalizeName, renameProblem } from "./explorerTree";
+import { render } from "./inline";
 import type { FileEntry } from "./tree";
 
 export const BOARD_FILE = "업무 보드.canvas";
@@ -200,8 +201,11 @@ export function parseSubId(id: string): { taskId: string; rel: string } | null {
 
 export const isSubNode = (n: Pick<CanvasNode, "id">) => parseSubId(n.id) !== null;
 
-/** 선을 이을 수 있는 노드인가 — 서브업무 카드는 선을 갖지 않는다(부모와는 점선 끈으로만 보인다). */
-export const canLink = (n: Pick<CanvasNode, "id">) => !isSubNode(n);
+/**
+ * 선을 이을 수 있는 노드인가 — 서브업무 카드는 선을 갖지 않는다(부모와는 점선 끈으로만 보인다). 자유선도 잇지 않는다
+ * (그림일 뿐 카드가 아니다).
+ */
+export const canLink = (n: Pick<CanvasNode, "id" | "type">) => !isSubNode(n) && n.type !== INK_TYPE;
 
 /** 업무 카드에 딸린 서브업무 카드들(보드에 있는 것). */
 export function subsOf(nodes: CanvasNode[], taskId: string): CanvasNode[] {
@@ -509,19 +513,7 @@ export function syncTasks(
           width: CARD_W,
           height: CARD_H,
         };
-        if (group) {
-          card.x = Math.max(card.x, group.x + PAD);
-          card.y = Math.max(card.y, group.y + HEAD);
-        }
-        // 다른 카드와 겹치면 그 아래로 내린다 — 카드 사이에 우클릭해도 위 카드를 덮지 않게(몇 번이면 빈 줄에 닿는다).
-        for (let i = 0; i < 50; i++) {
-          const r = grow(rectOf(card), GAP / 2 - 0.5);
-          const hit = nodes.find((n) => n.type !== "group" && overlaps(r, rectOf(n)));
-          if (!hit) break;
-          card.y = Math.round(hit.y + hit.height + GAP);
-        }
-        if (group) nodes = nodes.map((n) => (n.id === group.id ? fitGroup(n, rectOf(card)) : n));
-        nodes.push(card);
+        nodes = settle(nodes, card, group);
       } else if (group) {
         const inGroup = contained({ nodes, edges }, group);
         const bottom = inGroup.length ? Math.max(...inGroup.map((n) => n.y + n.height)) + GAP : group.y + HEAD;
@@ -563,6 +555,34 @@ export function relayout(doc: CanvasDoc, live: TaskMeta[]): CanvasDoc {
   const moved = keep.map((n) => (shift ? { ...n, x: n.x + shift } : n));
   const ids = new Set([...laid, ...moved].map((n) => n.id));
   return { ...doc, nodes: [...laid, ...moved], edges: doc.edges.filter((e) => ids.has(e.fromNode) && ids.has(e.toNode)) };
+}
+
+/**
+ * 카드를 그 자리에 놓는다(`card` 를 고쳐 쓴다). 영역 안이면 이름표 아래로 넣고, 다른 카드와 겹치면 그 아래로 내린
+ * 뒤(카드 사이에 우클릭해도 위 카드를 덮지 않게 — 몇 번이면 빈 줄에 닿는다) 영역을 늘려 계속 그 안에 들게 한다.
+ * 자유선은 그림이라 피하지 않는다.
+ */
+function settle(nodes: CanvasNode[], card: CanvasNode, group: CanvasNode | undefined): CanvasNode[] {
+  if (group) {
+    card.x = Math.max(card.x, group.x + PAD);
+    card.y = Math.max(card.y, group.y + HEAD);
+  }
+  for (let i = 0; i < 50; i++) {
+    const r = grow(rectOf(card), GAP / 2 - 0.5);
+    const hit = nodes.find((n) => n.type !== "group" && n.type !== INK_TYPE && overlaps(r, rectOf(n)));
+    if (!hit) break;
+    card.y = Math.round(hit.y + hit.height + GAP);
+  }
+  const out = group ? nodes.map((n) => (n.id === group.id ? fitGroup(n, rectOf(card)) : n)) : nodes;
+  return [...out, card];
+}
+
+/**
+ * 우클릭한 자리(`at`)에 카드를 놓는다 — 그 점을 품은 카테고리 영역이 있으면 그 안에(영역을 늘려 열과 함께 움직이게).
+ * 보드에서 만든 새 업무 카드와 같은 규칙이다.
+ */
+export function dropCard(doc: CanvasDoc, card: CanvasNode, at: { x: number; y: number }): CanvasDoc {
+  return { ...doc, nodes: settle(doc.nodes, { ...card }, categoryAt(doc.nodes, at)) };
 }
 
 // ---- 자리 찾기 --------------------------------------------------------------------
@@ -776,7 +796,9 @@ export function linkedMemos(doc: CanvasDoc, taskId: string): LinkedMemo[] {
     const next = new Map<string, { from: string; via: string[] }>();
     for (const cur of frontier) {
       for (const { to, label } of adj.get(cur) ?? []) {
-        if (seen.has(to) || byId.get(to)?.type !== "text") continue;
+        const node = byId.get(to);
+        // 인라인 템플릿 카드는 텍스트 노드지만 메모가 아니다 — 오늘의 한일 기록이다.
+        if (seen.has(to) || !node || node.type !== "text" || isInlineNode(node)) continue;
         const ent = next.get(to) ?? { from: cur, via: [] };
         if (label && ent.from === cur && !ent.via.includes(label)) ent.via.push(label);
         next.set(to, ent);
@@ -814,6 +836,410 @@ export function memoMarkdown(title: string, memos: LinkedMemo[], stamp: string):
     parts.push("", `## 메모 ${i + 1}${via}${from}`, "", m.text);
   });
   return `${parts.join("\n")}\n`;
+}
+
+// ---- 겹침 순서 ----------------------------------------------------------------------
+
+/** 맨 앞으로 · 맨 뒤로 · 앞으로(한 칸) · 뒤로(한 칸). */
+export type StackOp = "front" | "back" | "forward" | "backward";
+
+/**
+ * 그리기 층 — 영역은 늘 카드 밑에 깔린다(캔버스가 영역을 먼저, 카드를 위에 그린다). 순서는 같은 층 안에서만 바꾼다.
+ * 메모 · 인라인 카드 · 자유선 · 업무 카드는 한 층이다.
+ */
+const layerOf = (n: Pick<CanvasNode, "type">) => (n.type === "group" ? 0 : 1);
+
+function reorderLayer(seq: CanvasNode[], pick: Set<string>, op: StackOp): CanvasNode[] {
+  if (!seq.some((n) => pick.has(n.id))) return seq;
+  let arr: CanvasNode[];
+  if (op === "front" || op === "back") {
+    const mine = seq.filter((n) => pick.has(n.id));
+    const rest = seq.filter((n) => !pick.has(n.id));
+    arr = op === "front" ? [...rest, ...mine] : [...mine, ...rest];
+  } else {
+    arr = [...seq];
+    const up = op === "forward";
+    // 앞으로는 위에서부터, 뒤로는 아래에서부터 — 고른 것끼리의 순서를 지킨다.
+    const order = up ? [...arr.keys()].reverse() : [...arr.keys()];
+    for (const start of order) {
+      const n = seq[start];
+      if (!pick.has(n.id)) continue;
+      const i = arr.indexOf(n);
+      const step = up ? 1 : -1;
+      // 겹치는 첫 노드 너머로 — 겹치는 것이 없으면 바로 다음 것 너머로(어쨌든 한 칸은 간다).
+      let first = -1;
+      let hit = -1;
+      for (let j = i + step; j >= 0 && j < arr.length; j += step) {
+        if (pick.has(arr[j].id)) continue;
+        if (first < 0) first = j;
+        if (overlaps(rectOf(arr[j]), rectOf(n))) {
+          hit = j;
+          break;
+        }
+      }
+      const j = hit >= 0 ? hit : first;
+      if (j < 0) continue;
+      arr.splice(i, 1);
+      // 같은 j 에 끼우면 된다 — 위로 가면 뺀 자리만큼 그 노드가 당겨져 j 는 그 바로 위, 아래로 가면 그 바로 밑이다.
+      arr.splice(j, 0, n);
+    }
+  }
+  return arr.every((n, i) => n === seq[i]) ? seq : arr;
+}
+
+/**
+ * 고른 노드들의 겹침 순서를 바꾼다 — JSON Canvas 는 노드 배열의 순서가 곧 쌓는 순서라 Obsidian 에서도 같게 보인다.
+ * 층(영역 · 그 밖)마다 따로, 층끼리 섞인 배열의 자리는 그대로 둔 채 그 층의 자리 안에서만 돌린다(파일의 변화를 줄인다).
+ * 바뀐 것이 없으면 같은 문서를 돌려준다.
+ */
+export function restack(doc: CanvasDoc, ids: string[], op: StackOp): CanvasDoc {
+  const pick = new Set(ids);
+  const out = [...doc.nodes];
+  let changed = false;
+  for (const layer of [0, 1]) {
+    const slots: number[] = [];
+    out.forEach((n, i) => {
+      if (layerOf(n) === layer) slots.push(i);
+    });
+    const seq = slots.map((i) => out[i]);
+    const next = reorderLayer(seq, pick, op);
+    if (next === seq) continue;
+    changed = true;
+    slots.forEach((i, k) => {
+      out[i] = next[k];
+    });
+  }
+  return changed ? { ...doc, nodes: out } : doc;
+}
+
+/** 더 올릴(내릴) 수 있는가 — 같은 층에서 고른 것 위(아래)에 고르지 않은 것이 하나라도 있으면. 메뉴 항목을 끈다. */
+export function restackable(doc: CanvasDoc, ids: string[]): { up: boolean; down: boolean } {
+  const pick = new Set(ids);
+  let up = false;
+  let down = false;
+  for (const layer of [0, 1]) {
+    const seq = doc.nodes.filter((n) => layerOf(n) === layer);
+    const at = seq.map((n, i) => (pick.has(n.id) ? i : -1)).filter((i) => i >= 0);
+    if (!at.length) continue;
+    const others = seq.map((n, i) => (pick.has(n.id) ? -1 : i)).filter((i) => i >= 0);
+    if (others.some((i) => i > Math.min(...at))) up = true;
+    if (others.some((i) => i < Math.max(...at))) down = true;
+  }
+  return { up, down };
+}
+
+// ---- 선택 · 옮기기 · 정돈 ----------------------------------------------------------------
+
+/**
+ * 범위 선택 — 영역은 범위 안에 통째로 들어와야 고른다(카테고리 영역 안에서 끌어 카드를 고를 때 그 영역까지 딸려
+ * 오지 않게). 그 밖의 노드는 겹치기만 해도 고른다.
+ */
+export function marqueeHits(nodes: CanvasNode[], r: Rect): string[] {
+  return nodes.filter((n) => (n.type === "group" ? inside(rectOf(n), r) : overlaps(rectOf(n), r))).map((n) => n.id);
+}
+
+/** 고른 것을 옮길 때 함께 가는 것 — 영역은 안에 든 것과, 업무 카드는 그 서브업무 카드와. */
+export function movingSet(doc: CanvasDoc, ids: string[]): Set<string> {
+  const moving = new Set(ids);
+  for (const id of ids) {
+    const g = doc.nodes.find((x) => x.id === id);
+    if (g?.type === "group") for (const c of contained(doc, g)) moving.add(c.id);
+  }
+  for (const id of [...moving]) {
+    const tid = taskIdOf({ id });
+    if (tid) for (const s of subsOf(doc.nodes, tid)) moving.add(s.id);
+  }
+  return moving;
+}
+
+/** 노드들을 (dx, dy) 만큼 — 좌표는 정수로. */
+export function translate(doc: CanvasDoc, ids: Iterable<string>, dx: number, dy: number): CanvasDoc {
+  const set = new Set(ids);
+  if (!set.size || (!dx && !dy)) return doc;
+  return {
+    ...doc,
+    nodes: doc.nodes.map((n) => (set.has(n.id) ? { ...n, x: Math.round(n.x + dx), y: Math.round(n.y + dy) } : n)),
+  };
+}
+
+/**
+ * [격자로 정돈] — 고른 것만 고른 범위의 왼쪽 위에서부터 격자로 늘어놓는다. 고르지 않은 것은 움직이지 않는다.
+ *
+ * * 단위: 고른 영역에 든 것 · 고른 업무 카드의 서브카드는 따로 놓지 않고 그 부모를 따라간다(`movingSet`). 단위의 자리는
+ *   따라가는 것까지 품은 바깥 사각형이다.
+ * * 순서: 지금 보이는 대로 — 위 → 아래로 줄을 묶고(윗변이 그 줄 첫 단위의 가운데보다 위면 같은 줄), 줄 안에서 왼쪽 → 오른쪽.
+ * * 열 수는 `ceil(√n)`, 열 너비 · 줄 높이는 그 열 · 줄에서 가장 큰 것, 사이는 `gap`.
+ */
+export function arrangeGrid(doc: CanvasDoc, ids: string[], gap = 24): CanvasDoc {
+  const have = new Set(doc.nodes.map((n) => n.id));
+  const picked = doc.nodes.filter((n) => ids.includes(n.id) && have.has(n.id));
+  const units: { id: string; members: string[]; r: Rect }[] = [];
+  const taken = new Set<string>();
+  const foot = (m: Iterable<string>) => {
+    const set = new Set(m);
+    return bounds(doc.nodes.filter((n) => set.has(n.id)))!;
+  };
+  // 큰 것부터 — 안에 든 것을 먼저 거둬 간다.
+  const sized = picked
+    .map((n) => ({ n, m: movingSet(doc, [n.id]) }))
+    .sort((a, b) => {
+      const ra = foot(a.m);
+      const rb = foot(b.m);
+      return rb.w * rb.h - ra.w * ra.h;
+    });
+  for (const { n, m } of sized) {
+    if (taken.has(n.id)) continue;
+    const members = [...m].filter((x) => x === n.id || !taken.has(x));
+    for (const x of members) taken.add(x);
+    units.push({ id: n.id, members, r: foot(members) });
+  }
+  if (units.length < 2) return doc;
+
+  const byY = [...units].sort((a, b) => a.r.y - b.r.y || a.r.x - b.r.x);
+  const rows: { top: number; h: number; items: typeof units }[] = [];
+  for (const u of byY) {
+    const row = rows[rows.length - 1];
+    if (row && u.r.y < row.top + row.h / 2) row.items.push(u);
+    else rows.push({ top: u.r.y, h: u.r.h, items: [u] });
+  }
+  const order = rows.flatMap((row) => row.items.sort((a, b) => a.r.x - b.r.x));
+
+  const cols = Math.ceil(Math.sqrt(order.length));
+  const nrows = Math.ceil(order.length / cols);
+  const colW = Array.from({ length: cols }, () => 0);
+  const rowH = Array.from({ length: nrows }, () => 0);
+  order.forEach((u, k) => {
+    colW[k % cols] = Math.max(colW[k % cols], u.r.w);
+    rowH[Math.floor(k / cols)] = Math.max(rowH[Math.floor(k / cols)], u.r.h);
+  });
+  const x0 = Math.min(...order.map((u) => u.r.x));
+  const y0 = Math.min(...order.map((u) => u.r.y));
+  const colX = colW.map((_, c) => x0 + colW.slice(0, c).reduce((a, b) => a + b, 0) + gap * c);
+  const rowY = rowH.map((_, r) => y0 + rowH.slice(0, r).reduce((a, b) => a + b, 0) + gap * r);
+
+  const shift = new Map<string, { dx: number; dy: number }>();
+  order.forEach((u, k) => {
+    const dx = colX[k % cols] - u.r.x;
+    const dy = rowY[Math.floor(k / cols)] - u.r.y;
+    for (const id of u.members) shift.set(id, { dx, dy });
+  });
+  let changed = false;
+  const nodes = doc.nodes.map((n) => {
+    const d = shift.get(n.id);
+    if (!d) return n;
+    const x = Math.round(n.x + d.dx);
+    const y = Math.round(n.y + d.dy);
+    if (x === n.x && y === n.y) return n;
+    changed = true;
+    return { ...n, x, y };
+  });
+  return changed ? { ...doc, nodes } : doc;
+}
+
+// ---- 자유선 ------------------------------------------------------------------------
+
+/**
+ * 자유선 노드의 type — JSON Canvas 에 없는 앱 전용 노드다. Obsidian 은 모르는 노드를 그리지 않으므로 거기서는 보이지
+ * 않는다(앱은 모르는 키처럼 지켜서 다시 쓴다). 점은 노드 왼쪽 위 기준 상대 좌표를 `"x,y x,y …"` 한 줄로 —
+ * 숫자 배열이면 탭 들여쓰기 JSON 에서 숫자마다 한 줄이 되어 파일이 부푼다.
+ */
+export const INK_TYPE = "cf-ink";
+export const isInk = (n: Pick<CanvasNode, "type">) => n.type === INK_TYPE;
+/** 굵기 — 가늘게 · 보통 · 굵게. */
+export const INK_WIDTHS = [2, 4, 8] as const;
+export const INK_WIDTH = 4;
+/** 색을 고르지 않은 자유선의 색. */
+export const INK_COLOR = "#3a3630";
+/** 획 둘레의 여유 — 테두리에 걸린 획 끝이 잘리지 않고, 눌러 고르기 쉽게. */
+const INK_PAD = 4;
+
+const r1 = (n: number) => Math.round(n * 10) / 10;
+
+/** Ramer–Douglas–Peucker — `eps` 안쪽으로 휜 점을 걷는다(손떨림 · 촘촘한 mousemove). 처음 · 끝 점은 남긴다. */
+export function simplifyStroke(points: Pt[], eps: number): Pt[] {
+  if (points.length <= 2) return points.slice();
+  const keep = new Uint8Array(points.length);
+  keep[0] = 1;
+  keep[points.length - 1] = 1;
+  const stack: [number, number][] = [[0, points.length - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop()!;
+    const pa = points[a];
+    const pb = points[b];
+    const len = Math.hypot(pb.x - pa.x, pb.y - pa.y);
+    let far = -1;
+    let dist = eps;
+    for (let i = a + 1; i < b; i++) {
+      const p = points[i];
+      const d = len
+        ? Math.abs((pb.y - pa.y) * p.x - (pb.x - pa.x) * p.y + pb.x * pa.y - pb.y * pa.x) / len
+        : Math.hypot(p.x - pa.x, p.y - pa.y);
+      if (d > dist) {
+        dist = d;
+        far = i;
+      }
+    }
+    if (far >= 0) {
+      keep[far] = 1;
+      stack.push([a, far], [far, b]);
+    }
+  }
+  return points.filter((_, i) => keep[i]);
+}
+
+/** 점들(캔버스 좌표)로 자유선 노드를 만든다 — 테두리는 점의 범위에 굵기 반 + 여유. x · y 는 정수(파일이 반올림한다). */
+export function inkNode(points: Pt[], width: number, color?: string, id = newId()): CanvasNode {
+  const pad = width / 2 + INK_PAD;
+  const xs = points.map((p) => p.x);
+  const ys = points.map((p) => p.y);
+  const x = Math.floor(Math.min(...xs) - pad);
+  const y = Math.floor(Math.min(...ys) - pad);
+  const x1 = Math.ceil(Math.max(...xs) + pad);
+  const y1 = Math.ceil(Math.max(...ys) + pad);
+  return {
+    id,
+    type: INK_TYPE,
+    x,
+    y,
+    width: Math.max(1, x1 - x),
+    height: Math.max(1, y1 - y),
+    inkPoints: points.map((p) => `${r1(p.x - x)},${r1(p.y - y)}`).join(" "),
+    inkWidth: width,
+    ...(color ? { color } : {}),
+  };
+}
+
+/** 노드에 적힌 점(노드 기준 상대 좌표). 모양이 틀린 쌍은 건너뛴다. */
+export function inkPoints(n: CanvasNode): Pt[] {
+  if (typeof n.inkPoints !== "string") return [];
+  const out: Pt[] = [];
+  for (const pair of n.inkPoints.trim().split(/\s+/)) {
+    const [a, b] = pair.split(",").map(Number);
+    if (Number.isFinite(a) && Number.isFinite(b)) out.push({ x: a, y: b });
+  }
+  return out;
+}
+
+export function inkWidthOf(n: CanvasNode): number {
+  return typeof n.inkWidth === "number" && n.inkWidth > 0 ? n.inkWidth : INK_WIDTH;
+}
+
+/** 굵기를 바꾼다 — 점의 자리(캔버스 좌표)는 그대로, 여유만 다시. 색 · 모르는 키는 지킨다. */
+export function restrokeInk(n: CanvasNode, width: number): CanvasNode {
+  const abs = inkPoints(n).map((p) => ({ x: p.x + n.x, y: p.y + n.y }));
+  if (!abs.length) return { ...n, inkWidth: width };
+  const m = inkNode(abs, width, undefined, n.id);
+  return { ...n, x: m.x, y: m.y, width: m.width, height: m.height, inkPoints: m.inkPoints, inkWidth: width };
+}
+
+/** 점을 잇는 부드러운 SVG 경로 — 점과 점의 가운데를 지나는 2차 곡선. 점 하나면 제자리 선(둥근 끝으로 점이 된다). */
+export function inkPath(points: Pt[]): string {
+  if (!points.length) return "";
+  const f = (p: Pt) => `${r1(p.x)},${r1(p.y)}`;
+  if (points.length === 1) return `M${f(points[0])} L${f(points[0])}`;
+  if (points.length === 2) return `M${f(points[0])} L${f(points[1])}`;
+  let d = `M${f(points[0])}`;
+  for (let i = 1; i < points.length - 1; i++) {
+    const mid = { x: (points[i].x + points[i + 1].x) / 2, y: (points[i].y + points[i + 1].y) / 2 };
+    d += ` Q${f(points[i])} ${f(mid)}`;
+  }
+  return `${d} L${f(points[points.length - 1])}`;
+}
+
+// ---- 인라인 템플릿 카드 --------------------------------------------------------------
+
+/**
+ * 인라인 템플릿 업무 카드의 id 접두사. 카드는 텍스트 노드라 Obsidian 에서도 문장으로 보이고, 앱은 `cfInline`
+ * (템플릿 · 칸 값 · 상세 내용 · 오늘의 한일 기록)을 읽는다. 키를 잃으면(Obsidian 이 버렸다) 평범한 메모로 돌아간다.
+ */
+export const INLINE_PREFIX = "cf-inl-";
+export const INLINE_W = 240;
+export const INLINE_H = 110;
+
+export interface InlineData {
+  /** 인라인 템플릿 id. */
+  tpl: string;
+  vals: Record<string, string>;
+  /** 상세 내용 — 오늘의 한일 줄의 본문. */
+  note: string;
+  /** 오늘의 한일 줄 id — 아직 남기지 않았으면 `null`. */
+  entry: number | null;
+  /** 남긴 날짜(`YYYY-MM-DD`). */
+  day: string | null;
+}
+
+/** 인라인 카드의 값. 인라인 카드가 아니면 `null`. */
+export function inlineOf(n: { id: string; type: string; cfInline?: unknown }): InlineData | null {
+  if (!n.id.startsWith(INLINE_PREFIX) || n.type !== "text") return null;
+  const raw = n.cfInline;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  if (typeof o.tpl !== "string" || !o.tpl) return null;
+  const vals: Record<string, string> = {};
+  if (o.vals && typeof o.vals === "object" && !Array.isArray(o.vals))
+    for (const [k, v] of Object.entries(o.vals as Record<string, unknown>)) if (typeof v === "string") vals[k] = v;
+  return {
+    tpl: o.tpl,
+    vals,
+    note: typeof o.note === "string" ? o.note : "",
+    entry: typeof o.entry === "number" && Number.isFinite(o.entry) ? o.entry : null,
+    day: typeof o.day === "string" && o.day ? o.day : null,
+  };
+}
+
+export const isInlineNode = (n: { id: string; type: string; cfInline?: unknown }) => inlineOf(n) !== null;
+
+/** Obsidian 에서 보일 카드의 글 — 템플릿 이름, 채운 문장, 상세 내용. 상세 입력을 저장할 때마다 다시 쓴다. */
+export function inlineCardText(name: string, sentence: string, note: string): string {
+  const tail = note.trim() ? `\n\n${note.trim()}` : "";
+  return `⚡ ${name}\n\n${sentence}${tail}`;
+}
+
+type TplLike = { id: string; name: string; pattern: string };
+
+/** 새 인라인 카드 — 칸은 비어 있고 아직 기록 전. 우클릭한 점이 카드의 가운데 위쪽에 오게. */
+export function inlineNode(tpl: TplLike, at: Pt): CanvasNode {
+  const data: InlineData = { tpl: tpl.id, vals: {}, note: "", entry: null, day: null };
+  return {
+    id: `${INLINE_PREFIX}${newId()}`,
+    type: "text",
+    text: inlineCardText(tpl.name, render(tpl.pattern, {}), ""),
+    x: Math.round(at.x - INLINE_W / 2),
+    y: Math.round(at.y - 20),
+    width: INLINE_W,
+    height: INLINE_H,
+    cfInline: data,
+  };
+}
+
+/** 카드의 값을 바꾼다 — 글도 다시 쓴다(템플릿을 모르면 글은 그대로). */
+export function withInline(n: CanvasNode, data: InlineData, tpl?: TplLike): CanvasNode {
+  const next: CanvasNode = { ...n, cfInline: { ...data, vals: { ...data.vals } } };
+  if (tpl) next.text = inlineCardText(tpl.name, render(tpl.pattern, data.vals), data.note);
+  return next;
+}
+
+// ---- 메모 → 오늘의 한일 --------------------------------------------------------------
+
+/**
+ * 메모를 오늘의 한일 한 줄로 — 첫 줄(제목 표시 · 목록 기호를 걷은 것)이 제목, 나머지 줄이 내용. 빈 메모면 제목이 빈다.
+ */
+export function memoLine(text: string | undefined): { title: string; body: string } {
+  const raw = (text ?? "").replace(/^﻿/, "").replace(/\r\n?/g, "\n").split("\n");
+  const i = raw.findIndex((l) => l.trim());
+  if (i < 0) return { title: "", body: "" };
+  const first = raw[i].trim();
+  const title =
+    first
+      .replace(/^#{1,6}\s+/, "")
+      .replace(/^(?:[-*+]|\d+\.)\s+(?:\[[ xX]\]\s+)?/, "")
+      .trim() || first;
+  const body = raw
+    .slice(i + 1)
+    .join("\n")
+    .replace(/^\s*\n/, "")
+    .trimEnd();
+  return { title, body };
 }
 
 // ---- 카메라 ----------------------------------------------------------------------

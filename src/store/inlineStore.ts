@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import * as api from "../lib/api";
 import { TOAST } from "../lib/design";
-import { upsertEntry, type DayEntry } from "../lib/daylog";
+import { replaceEntry, upsertEntry, type DayEntry } from "../lib/daylog";
 import { hhmm, today } from "../lib/format";
 import { render, statsOf, type InlineCount, type InlineTemplate } from "../lib/inline";
 import { useStore } from "./useStore";
@@ -33,8 +33,13 @@ interface InlineState {
   save: (t: InlineTemplate) => Promise<InlineTemplate | null>;
   archive: (id: string, archived: boolean) => Promise<void>;
   remove: (id: string) => Promise<boolean>;
-  /** 칸을 채워 한 줄 남긴다. 성공하면 그 줄. */
-  record: (tplId: string, vals: Record<string, string>) => Promise<DayEntry | null>;
+  /** 칸을 채워 한 줄 남긴다(`body` = 상세 내용, 업무 보드의 인라인 카드). 성공하면 그 줄. */
+  record: (tplId: string, vals: Record<string, string>, opts?: { body?: string }) => Promise<DayEntry | null>;
+  /**
+   * 남긴 줄의 칸 값 · 상세 내용을 고친다(날짜 · 순서는 그대로) — 업무 보드의 인라인 카드 [상세 수정]. 줄이 지워져
+   * 있으면 `"gone"`(부르는 쪽이 새로 남긴다), 그 밖의 실패는 알리고 `null`.
+   */
+  edit: (entryId: number, tplId: string, vals: Record<string, string>, body: string) => Promise<DayEntry | "gone" | null>;
 }
 
 let ledgerTimer: ReturnType<typeof setTimeout> | undefined;
@@ -132,14 +137,14 @@ export const useInline = create<InlineState>((set, get) => ({
     }
   },
 
-  record: async (tplId, vals) => {
+  record: async (tplId, vals, opts) => {
     const st = useStore.getState();
     const tpl = get().templates.find((t) => t.id === tplId);
     if (!tpl) return null;
     const title = render(tpl.pattern, vals);
     const day = today();
     try {
-      const row = await api.recordInline(st.settings.vault, day, hhmm(), tplId, title, vals);
+      const row = await api.recordInline(st.settings.vault, day, hhmm(), tplId, title, vals, opts?.body);
       useStore.setState({ dayLog: upsertEntry(useStore.getState().dayLog, day, row) });
       await get().refreshCounts();
       const n = statsOf(get().counts, tplId, day).today;
@@ -157,6 +162,24 @@ export const useInline = create<InlineState>((set, get) => ({
       return row;
     } catch (e) {
       st.fail(e, "기록을 남기지 못했습니다");
+      return null;
+    }
+  },
+
+  edit: async (entryId, tplId, vals, body) => {
+    const st = useStore.getState();
+    const tpl = get().templates.find((t) => t.id === tplId);
+    if (!tpl) return null;
+    const title = render(tpl.pattern, vals);
+    try {
+      const row = await api.editInlineEntry(entryId, title, vals, body);
+      useStore.setState({ dayLog: replaceEntry(useStore.getState().dayLog, row) });
+      scheduleLedgers();
+      st.toast(`${tpl.name} · 기록을 고쳤습니다`, title, TOAST.info);
+      return row;
+    } catch (e) {
+      if (api.errKind(e) === "not_found") return "gone";
+      st.fail(e, "기록을 고치지 못했습니다");
       return null;
     }
   },

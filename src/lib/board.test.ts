@@ -5,7 +5,27 @@ import {
   BOARD_MEMO_MARK,
   CARD_H,
   CAT_PREFIX,
+  INK_TYPE,
+  arrangeGrid,
   autoSides,
+  canLink,
+  dropCard,
+  inkNode,
+  inkPath,
+  inkPoints,
+  inlineCardText,
+  inlineNode,
+  inlineOf,
+  isInlineNode,
+  marqueeHits,
+  memoLine,
+  movingSet,
+  restack,
+  restackable,
+  restrokeInk,
+  simplifyStroke,
+  translate,
+  withInline,
   catKeyOf,
   categoryAt,
   contained,
@@ -492,5 +512,241 @@ describe("이은 메모", () => {
     expect(text).toContain("「배포 정리」");
     expect(text).toContain("## 메모 1 — 근거");
     expect(text).toContain("## 메모 2 (메모 1에서 이어짐)");
+  });
+});
+
+// ---- 겹침 순서 · 선택 · 정돈 ---------------------------------------------------------------
+
+const box = (id: string, x: number, y: number, w = 100, h = 60, type = "text"): CanvasNode => ({ id, type, x, y, width: w, height: h });
+
+describe("겹침 순서", () => {
+  // a · b · c 는 서로 겹치고, far 는 멀리 떨어져 있다. g1 · g2 는 영역.
+  const doc: CanvasDoc = {
+    nodes: [
+      box("g1", 0, 0, 400, 400, "group"),
+      box("a", 10, 10),
+      box("g2", 500, 0, 300, 300, "group"),
+      box("b", 30, 30),
+      box("far", 900, 900),
+      box("c", 50, 50),
+    ],
+    edges: [],
+  };
+
+  it("맨 앞으로 · 맨 뒤로 — 같은 층 안에서만, 영역 자리는 그대로", () => {
+    expect(ids(restack(doc, ["a"], "front"))).toEqual(["g1", "b", "g2", "far", "c", "a"]);
+    expect(ids(restack(doc, ["c"], "back"))).toEqual(["g1", "c", "g2", "a", "b", "far"]);
+    // 영역은 영역끼리 — 카드 사이로 끼어들지 않는다.
+    expect(ids(restack(doc, ["g1"], "front"))).toEqual(["g2", "a", "g1", "b", "far", "c"]);
+  });
+
+  it("여러 개 — 고른 것끼리의 순서를 지킨다", () => {
+    expect(ids(restack(doc, ["c", "a"], "front"))).toEqual(["g1", "b", "g2", "far", "a", "c"]);
+    expect(ids(restack(doc, ["c", "a"], "back"))).toEqual(["g1", "a", "g2", "c", "b", "far"]);
+  });
+
+  it("앞으로 · 뒤로 — 겹치는 첫 노드 너머로 한 칸(겹치지 않는 것은 건너뛴다)", () => {
+    // b 위에는 far(겹치지 않음) · c(겹침) — c 너머로.
+    expect(ids(restack(doc, ["b"], "forward"))).toEqual(["g1", "a", "g2", "far", "c", "b"]);
+    // c 아래에는 far(겹치지 않음) · b(겹침) — b 밑으로.
+    expect(ids(restack(doc, ["c"], "backward"))).toEqual(["g1", "a", "g2", "c", "b", "far"]);
+    // far 는 아무와도 겹치지 않는다 — 그래도 바로 다음 것 너머로 한 칸은 간다.
+    expect(ids(restack(doc, ["far"], "forward"))).toEqual(["g1", "a", "g2", "b", "c", "far"]);
+  });
+
+  it("이미 맨 위(아래)면 같은 문서 · 메뉴를 끌 수 있게 알린다", () => {
+    expect(restack(doc, ["c"], "front")).toBe(doc);
+    expect(restack(doc, ["c"], "forward")).toBe(doc);
+    expect(restack(doc, ["a"], "back")).toBe(doc);
+    expect(restackable(doc, ["c"])).toEqual({ up: false, down: true });
+    expect(restackable(doc, ["a"])).toEqual({ up: true, down: false });
+    expect(restackable(doc, ["g2"])).toEqual({ up: false, down: true });
+    expect(restackable(doc, ["a", "b", "far", "c"])).toEqual({ up: false, down: false });
+  });
+});
+
+describe("범위 선택 · 옮기기", () => {
+  it("영역은 통째로 들어와야, 나머지는 겹치기만 해도", () => {
+    const nodes = [box("g", 0, 0, 400, 300, "group"), box("a", 20, 40), box("b", 300, 200)];
+    // 영역 안에서 a 만 걸치게 끌었다 — 영역은 안 골라진다.
+    expect(marqueeHits(nodes, { x: 50, y: 50, w: 100, h: 100 })).toEqual(["a"]);
+    expect(marqueeHits(nodes, { x: -10, y: -10, w: 500, h: 400 })).toEqual(["g", "a", "b"]);
+  });
+
+  it("영역은 안에 든 것과, 업무 카드는 서브카드와 함께 간다", () => {
+    const t = task(1);
+    const doc: CanvasDoc = {
+      nodes: [
+        box("g", 0, 0, 400, 300, "group"),
+        box("in", 20, 40),
+        { ...box(taskNodeId(t), 600, 0, 260, 104, "file") },
+        { ...box(subNodeId(t, "a.md"), 624, 120, 236, 76, "file") },
+      ],
+      edges: [],
+    };
+    expect([...movingSet(doc, ["g"])].sort()).toEqual(["g", "in"]);
+    expect([...movingSet(doc, [taskNodeId(t)])].sort()).toEqual([subNodeId(t, "a.md"), taskNodeId(t)].sort());
+    const moved = translate(doc, movingSet(doc, ["g"]), 10.4, -5);
+    expect(moved.nodes.find((n) => n.id === "in")).toMatchObject({ x: 30, y: 35 });
+    expect(moved.nodes.find((n) => n.id === taskNodeId(t))).toMatchObject({ x: 600, y: 0 });
+    expect(translate(doc, [], 5, 5)).toBe(doc);
+  });
+});
+
+describe("격자로 정돈", () => {
+  it("보이는 순서(위 → 아래 줄, 줄 안에서 왼쪽 → 오른쪽)로 √n 열, 고른 범위의 왼쪽 위에서", () => {
+    const doc: CanvasDoc = {
+      nodes: [box("c", 400, 210), box("a", 300, 100), box("b", 520, 120), box("d", 100, 400, 50, 40), box("stay", 0, 0)],
+      edges: [],
+    };
+    const out = arrangeGrid(doc, ["a", "b", "c", "d"], 10);
+    const at = (id: string) => out.nodes.find((n) => n.id === id)!;
+    // 줄: [a, b](a 의 가운데 130 보다 위에서 시작) · [c] · [d] → a b / c d
+    expect(at("a")).toMatchObject({ x: 100, y: 100 });
+    expect(at("b")).toMatchObject({ x: 210, y: 100 });
+    expect(at("c")).toMatchObject({ x: 100, y: 170 });
+    expect(at("d")).toMatchObject({ x: 210, y: 170 });
+    expect(at("stay")).toMatchObject({ x: 0, y: 0 });
+  });
+
+  it("고른 영역에 든 것은 영역을 따라가고 따로 놓이지 않는다 · 하나면 그대로", () => {
+    const doc: CanvasDoc = {
+      nodes: [box("g", 500, 500, 200, 200, "group"), box("in", 520, 540), box("m", 0, 0)],
+      edges: [],
+    };
+    const out = arrangeGrid(doc, ["g", "in", "m"], 10);
+    const at = (id: string) => out.nodes.find((n) => n.id === id)!;
+    // 단위는 m · g(안의 in 과 함께) 둘 — 2열 한 줄, 왼쪽 위(0,0)에서.
+    expect(at("m")).toMatchObject({ x: 0, y: 0 });
+    expect(at("g")).toMatchObject({ x: 110, y: 0 });
+    expect(at("in")).toMatchObject({ x: 130, y: 40 });
+    expect(arrangeGrid(doc, ["m"])).toBe(doc);
+  });
+});
+
+// ---- 자유선 --------------------------------------------------------------------------
+
+describe("자유선", () => {
+  it("단순화 — 곧은 줄의 가운데 점은 걷고 꺾인 점 · 양 끝은 남긴다", () => {
+    const line = [0, 1, 2, 3, 4].map((i) => ({ x: i * 10, y: 0.2 * (i % 2) }));
+    expect(simplifyStroke(line, 1)).toEqual([line[0], line[4]]);
+    const bent = [
+      { x: 0, y: 0 },
+      { x: 5, y: 0.1 },
+      { x: 10, y: 0 },
+      { x: 10, y: 10 },
+    ];
+    expect(simplifyStroke(bent, 1)).toEqual([bent[0], bent[2], bent[3]]);
+  });
+
+  it("노드 — 테두리는 점의 범위 + 굵기 반 + 여유, 점은 정수 왼쪽 위 기준 한 줄 글", () => {
+    const n = inkNode(
+      [
+        { x: 10.25, y: 20 },
+        { x: 50, y: 60.5 },
+      ],
+      4,
+      "2",
+      "ink1",
+    );
+    expect(n).toMatchObject({ id: "ink1", type: INK_TYPE, x: 4, y: 14, width: 52, height: 53, inkWidth: 4, color: "2" });
+    expect(n.inkPoints).toBe("6.3,6 46,46.5");
+    expect(inkPoints(n)).toEqual([
+      { x: 6.3, y: 6 },
+      { x: 46, y: 46.5 },
+    ]);
+    // 파일에 쓰고 다시 읽어도 그대로 — 좌표가 정수라 반올림에 어긋나지 않는다.
+    const back = parseCanvas(serializeCanvas({ nodes: [n], edges: [] }))!;
+    expect(back.nodes[0]).toEqual(n);
+    expect(canLink(n)).toBe(false);
+  });
+
+  it("굵기를 바꿔도 점의 자리는 그대로 · 여유만 다시", () => {
+    const n = inkNode(
+      [
+        { x: 100, y: 100 },
+        { x: 140, y: 120 },
+      ],
+      2,
+      undefined,
+      "ink2",
+    );
+    const abs = (m: CanvasNode) => inkPoints(m).map((p) => ({ x: p.x + m.x, y: p.y + m.y }));
+    const thick = restrokeInk({ ...n, keep: 1 }, 8);
+    expect(thick).toMatchObject({ id: "ink2", inkWidth: 8, keep: 1 });
+    expect(thick.width).toBeGreaterThan(n.width);
+    expect(abs(thick)).toEqual(abs(n));
+  });
+
+  it("경로 — 점 둘은 직선, 셋부터 가운데를 지나는 곡선", () => {
+    expect(inkPath([])).toBe("");
+    expect(inkPath([{ x: 1, y: 2 }])).toBe("M1,2 L1,2");
+    expect(
+      inkPath([
+        { x: 0, y: 0 },
+        { x: 10, y: 0 },
+        { x: 10, y: 10 },
+      ]),
+    ).toBe("M0,0 Q10,0 10,5 L10,10");
+  });
+});
+
+// ---- 인라인 템플릿 카드 · 메모 한 줄 ------------------------------------------------------------
+
+describe("인라인 템플릿 카드", () => {
+  const tpl = { id: "tpl-1", name: "DNS 매핑", pattern: "DNS 서버에 {도메인} 을 {IP:ip} 에 맵핑" };
+
+  it("새 카드 — 텍스트 노드(Obsidian 에서도 문장), 칸은 비고 기록 전", () => {
+    const n = inlineNode(tpl, { x: 300, y: 200 });
+    expect(n.type).toBe("text");
+    expect(isInlineNode(n)).toBe(true);
+    expect(inlineOf(n)).toEqual({ tpl: "tpl-1", vals: {}, note: "", entry: null, day: null });
+    expect(n.text).toBe("⚡ DNS 매핑\n\nDNS 서버에 {도메인} 을 {IP} 에 맵핑");
+    expect(n).toMatchObject({ x: 180, y: 180 });
+  });
+
+  it("값을 채우면 글도 다시 — 키를 잃은 카드 · 모양이 틀린 값은 메모로 돌아간다", () => {
+    const n = inlineNode(tpl, { x: 0, y: 0 });
+    const done = withInline(n, { tpl: "tpl-1", vals: { 도메인: "a.com", IP: "1.2.3.4" }, note: "요청: 김", entry: 7, day: "2026-12-07" }, tpl);
+    expect(done.text).toBe(inlineCardText("DNS 매핑", "DNS 서버에 a.com 을 1.2.3.4 에 맵핑", "요청: 김"));
+    expect(inlineOf(done)).toMatchObject({ entry: 7, day: "2026-12-07", vals: { 도메인: "a.com" } });
+    const lost = { ...done };
+    delete lost.cfInline;
+    expect(isInlineNode(lost)).toBe(false);
+    expect(isInlineNode({ ...done, cfInline: { vals: {} } })).toBe(false);
+    expect(isInlineNode({ ...done, id: "plain" })).toBe(false);
+  });
+
+  it("카테고리 영역 안에 놓으면 이름표 아래로, 영역을 늘려 그 열과 함께 간다", () => {
+    const g: CanvasNode = { id: `${CAT_PREFIX}infra`, type: "group", label: "infra", x: 0, y: 0, width: 300, height: 200 };
+    const doc: CanvasDoc = { nodes: [g], edges: [] };
+    const out = dropCard(doc, inlineNode(tpl, { x: 100, y: 150 }), { x: 100, y: 150 });
+    const card = out.nodes[1];
+    const grown = out.nodes.find((n) => n.id === g.id)!;
+    expect(card.x).toBeGreaterThanOrEqual(20);
+    expect(grown.width * grown.height).toBeGreaterThan(300 * 200);
+    expect(contained(out, grown).map((n) => n.id)).toContain(card.id);
+  });
+
+  it("업무에 이어도 이은 메모로 싣지 않는다 — 오늘의 한일 기록이다", () => {
+    const t = task(1);
+    const card = withInline(inlineNode(tpl, { x: 0, y: 300 }), { tpl: "tpl-1", vals: {}, note: "", entry: null, day: null }, tpl);
+    const doc: CanvasDoc = {
+      nodes: [{ ...box(taskNodeId(t), 0, 0, 260, 104, "file") }, card, { ...box("memo", 400, 300), text: "메모" }],
+      edges: [
+        { id: "e1", fromNode: taskNodeId(t), toNode: card.id },
+        { id: "e2", fromNode: card.id, toNode: "memo" },
+      ],
+    };
+    expect(linkedMemos(doc, t.id)).toEqual([]);
+  });
+});
+
+describe("메모 → 오늘의 한일 한 줄", () => {
+  it("첫 줄이 제목(제목 표시 · 목록 기호를 걷고), 나머지가 내용", () => {
+    expect(memoLine("## 장애 공유\n\n- 원인: DNS\n- 조치: 재시작\n")).toEqual({ title: "장애 공유", body: "- 원인: DNS\n- 조치: 재시작" });
+    expect(memoLine("\n  - [ ] 회의록 정리  ")).toEqual({ title: "회의록 정리", body: "" });
+    expect(memoLine("   \n")).toEqual({ title: "", body: "" });
+    expect(memoLine(undefined)).toEqual({ title: "", body: "" });
   });
 });
