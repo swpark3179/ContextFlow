@@ -7,6 +7,8 @@
  *   표로 읽힌다(한글은 두 칸으로 센다).
  * * 병합이 있으면 **HTML 표**다. GFM 에는 칸을 합치는 문법이 없고, 마크다운이 허락하는 길은
  *   HTML 뿐이다 — Obsidian 과 GitHub 가 그대로 그리고, 이 앱의 뷰어도 읽는다(`mdParse`).
+ * * **열 너비 · 행 높이**를 정해도 HTML 표다(`<col width>` · `<tr height>`). GFM 에는 크기를 적을 자리가 없다.
+ *   크기를 모두 지우면(자동) 병합이 없는 한 다시 GFM 으로 적힌다.
  *
  * 첫 줄은 언제나 **머리 행**이다. GFM 표는 머리 행 없이 쓸 수 없어서다. 병합은 머리 행과 본문
  * 행을 걸칠 수 없다 — HTML 에서도 `<thead>` 와 `<tbody>` 를 넘는 `rowspan` 은 잘린다.
@@ -37,6 +39,24 @@ export interface TableModel {
   cells: string[][];
   align: TableAlign[];
   merges: Merge[];
+  /**
+   * 열 너비(px). `null` 은 자동(글에 맞춘다). 없으면 전부 자동 — `normalize` 가 열 수만큼 채운다.
+   * 하나라도 정하면 HTML 표로 적힌다.
+   */
+  widths?: (number | null)[];
+  /** 행 최소 높이(px). `null` 은 자동. 글이 넘치면 칸은 그래도 자란다. */
+  heights?: (number | null)[];
+}
+
+/** 열 너비의 범위(px). 손잡이로 끌어도, 손으로 적은 값을 읽어도 이 안으로 자른다. */
+export const COL_MIN = 40;
+export const COL_MAX = 800;
+export const ROW_MIN = 20;
+export const ROW_MAX = 400;
+
+function clampSize(v: number | null | undefined, lo: number, hi: number): number | null {
+  if (v === null || v === undefined || !Number.isFinite(v)) return null;
+  return Math.round(Math.min(hi, Math.max(lo, v)));
 }
 
 /** 고른 구간 — 양 끝을 포함한다. */
@@ -52,6 +72,8 @@ export function blankTable(rows = 3, cols = 3): TableModel {
     cells: Array.from({ length: rows }, () => Array<string>(cols).fill("")),
     align: Array<TableAlign>(cols).fill(""),
     merges: [],
+    widths: Array<number | null>(cols).fill(null),
+    heights: Array<number | null>(rows).fill(null),
   };
 }
 
@@ -117,6 +139,8 @@ export function normalize(t: TableModel): TableModel {
     Array.from({ length: cols }, (_, c) => t.cells[r]?.[c] ?? ""),
   );
   const align = Array.from({ length: cols }, (_, c) => t.align[c] ?? "");
+  const widths = Array.from({ length: cols }, (_, c) => clampSize(t.widths?.[c], COL_MIN, COL_MAX));
+  const heights = Array.from({ length: rows }, (_, r) => clampSize(t.heights?.[r], ROW_MIN, ROW_MAX));
   const merges: Merge[] = [];
   for (const raw of t.merges) {
     if (raw.r < 0 || raw.c < 0 || raw.r >= rows || raw.c >= cols) continue;
@@ -132,7 +156,32 @@ export function normalize(t: TableModel): TableModel {
     for (let r = m.r; r < m.r + m.rs; r++)
       for (let c = m.c; c < m.c + m.cs; c++) if (r !== m.r || c !== m.c) cells[r][c] = "";
   merges.sort((a, b) => a.r - b.r || a.c - b.c);
-  return { cells, align, merges };
+  return { cells, align, merges, widths, heights };
+}
+
+/** 열 `cols` 의 너비를 정한다. `null` 은 자동으로 되돌리기. */
+export function setWidths(t: TableModel, cols: number[], w: number | null): TableModel {
+  const n = normalize(t);
+  const v = clampSize(w, COL_MIN, COL_MAX);
+  return { ...n, widths: n.widths!.map((x, c) => (cols.includes(c) ? v : x)) };
+}
+
+/** 행 `rows` 의 최소 높이를 정한다. `null` 은 자동으로 되돌리기. */
+export function setHeights(t: TableModel, rows: number[], h: number | null): TableModel {
+  const n = normalize(t);
+  const v = clampSize(h, ROW_MIN, ROW_MAX);
+  return { ...n, heights: n.heights!.map((x, r) => (rows.includes(r) ? v : x)) };
+}
+
+/** 정한 너비 · 높이가 하나라도 있는가 — 있으면 HTML 표로 적힌다. */
+export function hasSizes(t: TableModel): boolean {
+  return !!t.widths?.some((w) => w !== null && w !== undefined) || !!t.heights?.some((h) => h !== null && h !== undefined);
+}
+
+/** 너비 · 높이를 모두 자동으로. */
+export function clearSizes(t: TableModel): TableModel {
+  const n = normalize(t);
+  return { ...n, widths: n.widths!.map(() => null), heights: n.heights!.map(() => null) };
 }
 
 export function setCell(t: TableModel, r: number, c: number, text: string): TableModel {
@@ -150,10 +199,12 @@ export function insertRow(t: TableModel, at: number): TableModel {
   const { cols } = tableSize(t);
   const cells = [...t.cells];
   cells.splice(at, 0, Array<string>(cols).fill(""));
+  const heights = t.cells.map((_, r) => t.heights?.[r] ?? null);
+  heights.splice(at, 0, null);
   const merges = t.merges.map((m) =>
     at <= m.r ? { ...m, r: m.r + 1 } : at < m.r + m.rs ? { ...m, rs: m.rs + 1 } : m,
   );
-  return normalize({ ...t, cells, merges });
+  return normalize({ ...t, cells, merges, heights });
 }
 
 export function insertCol(t: TableModel, at: number): TableModel {
@@ -164,10 +215,12 @@ export function insertCol(t: TableModel, at: number): TableModel {
   });
   const align = [...t.align];
   align.splice(at, 0, "");
+  const widths = t.align.map((_, c) => t.widths?.[c] ?? null);
+  widths.splice(at, 0, null);
   const merges = t.merges.map((m) =>
     at <= m.c ? { ...m, c: m.c + 1 } : at < m.c + m.cs ? { ...m, cs: m.cs + 1 } : m,
   );
-  return normalize({ cells, align, merges });
+  return normalize({ cells, align, merges, widths, heights: t.heights });
 }
 
 /**
@@ -196,7 +249,8 @@ export function deleteRows(t: TableModel, r0: number, r1: number): TableModel | 
     merges.push({ ...m, r: s.start, rs: s.len });
   }
   cells.splice(r0, r1 - r0 + 1);
-  return normalize({ ...t, cells, merges });
+  const heights = t.cells.map((_, r) => t.heights?.[r] ?? null).filter((_, r) => r < r0 || r > r1);
+  return normalize({ ...t, cells, merges, heights });
 }
 
 export function deleteCols(t: TableModel, c0: number, c1: number): TableModel | null {
@@ -212,7 +266,8 @@ export function deleteCols(t: TableModel, c0: number, c1: number): TableModel | 
   }
   for (const row of cells) row.splice(c0, c1 - c0 + 1);
   const align = t.align.filter((_, c) => c < c0 || c > c1);
-  return normalize({ cells, align, merges });
+  const widths = t.align.map((_, c) => t.widths?.[c] ?? null).filter((_, c) => c < c0 || c > c1);
+  return normalize({ cells, align, merges, widths, heights: t.heights });
 }
 
 /** 합칠 수 없는 까닭. 합칠 수 있으면 `null`. */
@@ -268,6 +323,8 @@ export function pasteCells(t: TableModel, r: number, c: number, grid: string[][]
     cells,
     align: Array.from({ length: C }, (_, j) => t.align[j] ?? ""),
     merges: t.merges.filter((m) => !overlaps(m, box)),
+    widths: t.widths,
+    heights: t.heights,
   });
 }
 
@@ -410,12 +467,18 @@ function toGfm(t: TableModel): string {
 
 /**
  * HTML 표. 마크다운의 HTML 블록은 **빈 줄에서 끝나므로** 안에 빈 줄을 두지 않는다. 정렬은
- * `align` 속성으로 적는다 — GitHub 는 `style` 을 걷어내지만 `align` 은 남긴다.
+ * `align` 속성으로 적는다 — GitHub 는 `style` 을 걷어내지만 `align` 은 남긴다. 같은 까닭으로 열 너비는
+ * `<col width>`, 행 높이는 `<tr height>` 속성이다(Obsidian · 이 뷰어 · 브라우저가 그대로 따른다).
  */
 function toHtml(t: TableModel): string {
   const cover = coverMap(t);
+  const widths = t.widths ?? [];
+  const heights = t.heights ?? [];
+  const cols = widths.some((w) => w !== null)
+    ? ["<colgroup>", widths.map((w) => (w !== null ? `<col width="${w}">` : "<col>")).join(""), "</colgroup>"].join("")
+    : null;
   const row = (r: number, tag: "th" | "td") => {
-    let out = "<tr>";
+    let out = heights[r] ? `<tr height="${heights[r]}">` : "<tr>";
     t.cells[r].forEach((text, c) => {
       const m = cover[r][c];
       if (m && (m.r !== r || m.c !== c)) return;
@@ -430,6 +493,7 @@ function toHtml(t: TableModel): string {
   const body = t.cells.slice(1).map((_, i) => row(i + 1, "td"));
   return [
     "<table>",
+    ...(cols ? [cols] : []),
     "<thead>",
     row(0, "th"),
     "</thead>",
@@ -439,13 +503,14 @@ function toHtml(t: TableModel): string {
 }
 
 export function isHtmlTable(t: TableModel): boolean {
-  return normalize(t).merges.length > 0;
+  const n = normalize(t);
+  return n.merges.length > 0 || hasSizes(n);
 }
 
 /** 문서에 쓸 표. 앞뒤 줄바꿈은 붙이지 않는다(`spliceBlock` 이 붙인다). */
 export function tableToMarkdown(t: TableModel): string {
   const n = normalize(t);
-  return n.merges.length ? toHtml(n) : toGfm(n);
+  return n.merges.length || hasSizes(n) ? toHtml(n) : toGfm(n);
 }
 
 // ---------------------------------------------------------------------------
@@ -474,7 +539,7 @@ export function parseTableSource(lines: string[]): TableModel | null {
         return htmlInlineToMd(x.html);
       }),
     );
-    return normalize({ cells, align, merges });
+    return normalize({ cells, align, merges, widths: grid.widths, heights: grid.heights });
   }
 
   if (src.length < 2) return null;
