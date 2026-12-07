@@ -17,6 +17,14 @@ export function tabKey(tab: TabLike): string {
 }
 
 /**
+ * 이 경로가 열려 있는 탭. 한 파일은 탭 하나다(`openFile` 이 모드를 바꿀 때 그 자리에서 바꾼다) — 그래서
+ * 경로만으로 찾는다. 탐색기에서 한 번 클릭한 파일이 이미 열려 있으면 이 탭으로 옮겨 간다.
+ */
+export function tabFor<T extends TabLike>(openTabs: T[], path: string): T | undefined {
+  return openTabs.find((t) => t.path === path);
+}
+
+/**
  * `keep` 이 참인 탭만 남기고, 활성 탭을 다시 고른다.
  *
  * 활성 탭이 살아 있으면 그대로 둔다. 닫혔으면 **남은 것 중 마지막**이 활성이 된다 —

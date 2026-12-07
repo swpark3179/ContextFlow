@@ -16,6 +16,7 @@ import { useDropGuard, useLongPress } from "../lib/longPress";
 import { dirname } from "../lib/format";
 import { useStore, type FileDrag, type MkState, type TabMode } from "../store/useStore";
 import { BSTORM_EXT } from "../lib/bstorm";
+import { tabFor, tabKey } from "../lib/tabs";
 import {
   ancestorsOf,
   dirPaths,
@@ -977,10 +978,19 @@ export default function Explorer() {
         onPointerDown={(e) => startPress(e, { path: r.path, name: r.name, isDir: false })}
         onClick={() => {
           if (justDropped()) return;
-          s.setUi({ sel: r.path });
+          // 이미 탭으로 열린 파일이면 한 번 클릭으로 그 탭으로 간다 — 안 열린 파일은 여전히 더블클릭으로 연다.
+          // 탭의 모드(뷰어 · 텍스트)는 그대로 둔다: 사용자가 골라 둔 보기다.
+          const open = tabFor(ui.openTabs, r.path);
+          s.setUi(open ? { sel: r.path, activeTab: tabKey(open) } : { sel: r.path });
           s.set({ ctx: null, fileRen: null });
         }}
-        onDoubleClick={() => void s.defaultOpen(r.path, r.bin)}
+        onDoubleClick={() => {
+          if (justDropped()) return;
+          // 열린 파일의 더블클릭은 첫 클릭이 이미 그 탭으로 옮겼다. 여기서 `defaultOpen` 을 부르면 텍스트로 보던
+          // `.md` 가 뷰어로 뒤집혀 깜빡인다 — 열린 파일은 그대로 두고, 안 열린 파일만 기본 모드로 연다.
+          if (tabFor(s.ui.openTabs, r.path)) return;
+          void s.defaultOpen(r.path, r.bin);
+        }}
         onContextMenu={(e) => {
           e.preventDefault();
           s.setUi({ sel: r.path });
