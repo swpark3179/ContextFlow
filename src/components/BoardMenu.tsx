@@ -5,14 +5,15 @@
  *   · **보드에서 숨기기**(숨긴 목록으로 — 서브업무 · 이은 것과 함께)
  * * 서브업무 카드: 열기(업무와 그 파일) · 보드에서 숨기기(파일은 그대로)
  * * 메모: 고치기 · **글자 크기 · 색** · 지우기. 체크리스트: 고치기 · 지우기. 그림: 원래 비율로 · 보드에서 지우기(파일은 그대로)
- * * 업무 · 서브업무 · 메모 · 체크리스트 · 인라인 카드: **오늘의 한일로 등록 · 오늘의 한일에서 제거**(오늘 줄만 — 지난 날의
- *   줄은 그대로). 보드는 저절로 기록하지 않는다. 그림까지 더해 **예정일**(자유 글 — 카드 오른쪽 위 빨간 상자)
+ * * 업무 · 서브업무 · 메모 · 체크리스트 · 인라인 카드: **완료 표시**(사선 — 업무의 진행 상태는 그대로) · **오늘의 한일로
+ *   등록 · 오늘의 한일에서 제거**(오늘 줄만 — 지난 날의 줄은 그대로). 보드는 저절로 기록하지 않는다. 그림까지 더해
+ *   **예정일**(자유 글 — 카드 오른쪽 위 빨간 상자)
  * * 선: 이름 · 끝 모양 · 방향 바꾸기 · 지우기. 사용자 영역 이름표: 이름 고치기 · 지우기
  * * 인라인 템플릿 카드: **상세 입력 · 상세 수정**(카드에 적는다 — 오늘 등록한 카드면 그 줄도) · 보드에서 지우기(기록은 그대로)
  * * 자유선: 굵기 · 색 · 지우기
  * * 카테고리 영역 안 · 빈 곳: **이 카테고리로 새 업무**(그 자리에 놓인다) · **인라인 템플릿 업무** · **체크리스트**(한 건 ·
  *   여러 건) · 여기에 메모 · 여기에 영역 · 전체 보기. 카테고리 영역은 **이 카테고리 숨기기** 도
- * * 여럿을 고른 채: 겹침 순서(일괄) · **격자로 정돈**(고른 것만) · 지우기 · 선택 해제
+ * * 여럿을 고른 채: 겹침 순서(일괄) · **격자로 정돈**(고른 것만) · **완료 표시**(고른 카드 모두) · 지우기 · 선택 해제
  * * 노드마다 **겹침 순서** — 맨 앞으로 · 앞으로 · 뒤로 · 맨 뒤로(메뉴는 닫지 않는다 — 몇 번이고 누른다)
  *
  * 껍데기는 `CategoryMenu` 와 같은 모양이다(연 자리에서 자라나고 화면 안으로 되접힌다). 다만 덮개를 깔지 않는다 —
@@ -33,6 +34,7 @@ import {
   TEXT_SIZES,
   catKeyOf,
   checkOf,
+  doneOf,
   dueOf,
   inkWidthOf,
   inlineOf,
@@ -42,6 +44,7 @@ import {
   isInlineNode,
   isSubNode,
   isTaskNode,
+  markable,
   memoLine,
   movingSet,
   parseSubId,
@@ -114,6 +117,8 @@ export interface BoardMenuActions {
   unregToday: (nodeId: string) => void;
   /** 예정일 — `null` 이면 뗀다. */
   setDue: (nodeId: string, due: string | null) => void;
+  /** 완료 표시(사선)를 붙이거나 뗀다 — 표시할 수 있는 카드만. 업무의 진행 상태는 그대로다. */
+  setDone: (nodeIds: string[], on: boolean) => void;
   /** 메모 전체의 글자 크기 · 색. */
   setTextStyle: (ids: string[], patch: Partial<TextStyle>) => void;
   /** 그 자리에 체크리스트 카드를 놓고 곧바로 적는다. */
@@ -260,6 +265,7 @@ export default function BoardMenu({
       <>
         <Item badge="↗" tone="blue" label="열기" hint="업무와 이 파일" off={!parent} onClick={run(() => act.openSub(t.id))} />
         <Sep />
+        <DoneItem ids={[t.id]} on={doneOf(node)} broken={broken} act={act} run={run} />
         <RegItems id={t.id} reg={reg} off={!parent} why="부모 업무가 목록에 없습니다" act={act} run={run} />
         <DueItems node={node} broken={broken} act={act} run={run} />
         <Sep />
@@ -276,6 +282,7 @@ export default function BoardMenu({
       <>
         <Item badge="✎" label="고치기" off={broken} onClick={run(() => act.edit(t.id))} />
         <Sep />
+        <DoneItem ids={[t.id]} on={doneOf(node)} broken={broken} act={act} run={run} />
         <RegItems
           id={t.id}
           reg={reg}
@@ -309,6 +316,7 @@ export default function BoardMenu({
       <>
         <Item badge="✎" label="고치기" hint={data.mode === "many" ? "Enter 로 다음 항목" : undefined} off={broken} onClick={run(() => act.edit(t.id))} />
         <Sep />
+        <DoneItem ids={[t.id]} on={doneOf(node)} broken={broken} act={act} run={run} />
         <RegItems
           id={t.id}
           reg={reg}
@@ -363,6 +371,7 @@ export default function BoardMenu({
           onClick={run(() => act.inlineDetail(t.id))}
         />
         <Sep />
+        <DoneItem ids={[t.id]} on={doneOf(node)} broken={broken} act={act} run={run} />
         <RegItems
           id={t.id}
           reg={reg}
@@ -400,6 +409,7 @@ export default function BoardMenu({
     // 정돈할 단위 — 고른 영역에 든 것 · 고른 업무의 서브카드는 따로 놓이지 않는다.
     const followers = new Set(picked.flatMap((n) => [...movingSet(doc, [n.id])].filter((x) => x !== n.id)));
     const units = picked.filter((n) => !followers.has(n.id)).length;
+    const marks = picked.filter(markable);
     head = <Head badge={<Tag text={String(ids.length)} fg="#2f5cbb" bg="#eef3fd" />} title={`${ids.length}개 선택`} sub={kinds(picked, tasks)} />;
     body = (
       <>
@@ -412,6 +422,16 @@ export default function BoardMenu({
           why={units < 2 ? "따로 놓을 것이 하나뿐입니다 — 영역에 든 것은 영역을 따라갑니다" : undefined}
           onClick={run(() => act.arrange(ids))}
         />
+        {marks.length > 0 && (
+          <DoneItem
+            ids={marks.map((n) => n.id)}
+            on={marks.every(doneOf)}
+            hint={`${marks.length}개${marks.length < ids.length ? " — 카드만" : ""}`}
+            broken={broken}
+            act={act}
+            run={run}
+          />
+        )}
         {inks.length > 0 && inks.length === picked.length && (
           <InkRows ids={ids} width={inkWidthOf(inks[0])} color={inks[0].color} broken={broken} act={act} />
         )}
@@ -590,6 +610,7 @@ function TaskItems({
       />
       <Item badge="#" label="카테고리 바꾸기…" hint={catLabel(task.category)} onClick={run(() => act.changeCategory(task, at))} />
       <Sep />
+      {node && <DoneItem ids={[taskId]} on={doneOf(node)} broken={broken} act={act} run={run} task />}
       <RegItems id={taskId} reg={reg} act={act} run={run} />
       {node && <DueItems node={node} broken={broken} act={act} run={run} />}
       <Sep />
@@ -840,7 +861,47 @@ function CheckAdd({ at, broken, act, run }: { at: Pt; broken: boolean; act: Boar
   );
 }
 
-// ---- 오늘의 한일 · 예정일 · 글자 --------------------------------------------------------
+// ---- 완료 표시 · 오늘의 한일 · 예정일 · 글자 ----------------------------------------------
+
+/**
+ * [완료 표시] — 켜면 카드에 사선 · 흐리게, 다시 누르면 뗀다. 업무를 완료하는 것(보드에서 빠진다)과 다르다 — 아직 이어지는
+ * 흐름에서 끝난 단계를 보려는 표시일 뿐, 진행 상태 · 오늘의 한일은 그대로다. 여럿이면 모두 표시돼 있을 때만 켜져 보이고,
+ * 누르면 모두 뗀다(아니면 모두 붙인다).
+ */
+function DoneItem({
+  ids,
+  on,
+  hint,
+  task,
+  broken,
+  act,
+  run,
+}: {
+  ids: string[];
+  on: boolean;
+  hint?: string;
+  /** 업무 카드 — 진행 상태의 완료와 헷갈리지 않게 까닭을 적는다. */
+  task?: boolean;
+  broken: boolean;
+  act: BoardMenuActions;
+  run: (f: () => void) => () => void;
+}) {
+  return (
+    <Item
+      role="menuitemcheckbox"
+      checked={on}
+      label="완료 표시"
+      hint={hint ?? "사선 · 상태는 그대로"}
+      title={
+        task
+          ? "카드에 사선만 긋습니다. 업무의 진행 상태는 바뀌지 않습니다 — 보드에서 빼려면 업무를 열어 완료하세요."
+          : "카드에 사선을 긋고 흐리게 합니다 — 다시 누르면 뗍니다. 오늘의 한일에는 남지 않습니다."
+      }
+      off={broken}
+      onClick={run(() => act.setDone(ids, !on))}
+    />
+  );
+}
 
 /**
  * [오늘의 한일로 등록] 또는 [오늘의 한일에서 제거] — 오늘 줄이 있는가로 정한다. 지난 날의 줄은 지우지 않는다(힌트로만

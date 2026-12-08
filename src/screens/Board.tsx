@@ -10,7 +10,10 @@
  * **보드는 오늘의 한일에 저절로 기록하지 않는다** — 업무는 여러 날 · 단계마다 다른 날에 진행된다. 상태 바꾸기 · 서브업무
  * 만들기 · 새 업무 · 인라인 상세 저장 모두 그렇다. 업무 · 서브업무 · 메모 · 체크리스트 · 인라인 카드는 우클릭 →
  * [오늘의 한일로 등록] · [오늘의 한일에서 제거](오늘 줄만 — 지난 날의 줄은 지우지 않는다). 카드 위 테두리 왼쪽의 작은 표가
- * 오늘 등록 · 지난 한일 · 미등록을 가른다(`regInfo`). 오른쪽 위 빨간 상자는 예정일(자유 글).
+ * 오늘 등록 · 지난 한일을 가른다(`regInfo` — 등록한 적이 없는 카드에는 표가 없다). 오른쪽 위 빨간 상자는 예정일(자유 글).
+ *
+ * 같은 카드들은 우클릭 → [완료 표시] 로 사선을 긋고 흐리게 한다(`cfDone`). 업무를 완료하는 것과 다르다 — 완료하면 보드에서
+ * 빠지지만, 완료 표시는 아직 이어지는 흐름에서 끝난 단계를 보려는 것이라 진행 상태 · 오늘의 한일은 그대로다.
  *
  * 업무 · 카테고리는 숨길 수 있다(`cfHidden` — 머리띠의 [숨김] 패널에서 다시 가져온다). 숨긴 업무가 완료되면 목록에서 빠진다.
  * 클립보드의 그림은 Ctrl+V 로 붙는다(`업무 보드 이미지/`).
@@ -66,6 +69,7 @@ import {
   isTaskNode,
   logOf,
   loggable,
+  markable,
   memoLine,
   parseCanvas,
   parseSubId,
@@ -86,6 +90,7 @@ import {
   textStyleOf,
   topCategory,
   unhide,
+  withDone,
   withDue,
   withInline,
   withLog,
@@ -984,6 +989,16 @@ export default function Board() {
 
   const setDue = (id: string, due: string | null) => patchNodes([id], (n) => withDue(n, due));
 
+  /** 완료 표시(사선) — 표시할 수 있는 카드에만. 되돌리기 한 번으로 묶인다. 업무의 진행 상태는 건드리지 않는다. */
+  const setDone = (ids: string[], on: boolean) =>
+    patchNodes(
+      ids.filter((id) => {
+        const n = docRef.current?.nodes.find((x) => x.id === id);
+        return !!n && markable(n);
+      }),
+      (n) => withDone(n, on),
+    );
+
   /** 메모 글자 — 고른 것 중 메모에만. */
   const setTextStyle = (ids: string[], patch: Partial<TextStyle>) =>
     patchNodes(
@@ -1129,6 +1144,7 @@ export default function Board() {
     regToday: (id) => void regToday(id),
     unregToday,
     setDue,
+    setDone,
     setTextStyle,
     addCheck: (at, mode) => handle.current?.addCheckAt(at, mode),
     hideTask: hideTaskNow,

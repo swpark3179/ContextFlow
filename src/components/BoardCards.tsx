@@ -1,7 +1,7 @@
 /**
  * 업무 보드 카드의 내용 — 업무 카드 · 메모 · 체크리스트 · 그림 · 서브업무 · 인라인 템플릿 카드 · 그 밖의 노드 · 선 이름
- * 칸, 그리고 카드 위 테두리에 걸치는 작은 표(오늘의 한일 등록 · 예정일). 껍데기(자리 · 선택 · 크기 손잡이)와 조작은
- * `BoardCanvas.tsx` 가 든다.
+ * 칸, 그리고 카드 위 테두리에 걸치는 작은 표(오늘의 한일 등록 · 예정일)와 완료 표시의 사선. 껍데기(자리 · 선택 ·
+ * 크기 손잡이)와 조작은 `BoardCanvas.tsx` 가 든다.
  */
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as RME } from "react";
 import type { TaskMeta } from "../lib/api";
@@ -326,28 +326,30 @@ export type RegState =
   | { kind: "none" }
   | { kind: "loading" };
 
-const REG_LOOK: Record<"today" | "past" | "none", CSSProperties> = {
+/** 표가 그려지는 상태 — 남긴 적이 없거나 확인 중이면 표를 두지 않는다. */
+type ShownReg = Extract<RegState, { kind: "today" | "past" }>;
+
+const REG_LOOK: Record<ShownReg["kind"], CSSProperties> = {
   today: { color: "#22764b", background: "#e3f4ea", border: "1px solid #b7e0c8", fontWeight: 600 },
   past: { color: "#56657a", background: "#eef1f5", border: "1px solid #d3dae4", fontWeight: 600 },
-  none: { color: "#a8a29a", background: "#fff", border: "1px dashed #d6d1c7", fontWeight: 400 },
 };
 
-export function regText(r: RegState): string {
-  if (r.kind === "today") return "✓ 오늘 한일";
-  if (r.kind === "past") return `지난 한일 ${shortDay(r.day)}`;
-  return "미등록";
+export function regText(r: ShownReg): string {
+  return r.kind === "today" ? "✓ 오늘 한일" : `지난 한일 ${shortDay(r.day)}`;
 }
 
-export function regTitle(r: RegState): string {
+export function regTitle(r: ShownReg): string {
   if (r.kind === "today")
     return `오늘의 한일에 등록됨 · ${r.at}${r.past ? ` — 지난 기록 ${shortDay(r.past)} 도 있다` : ""} · 우클릭 → 제거`;
-  if (r.kind === "past") return `오늘은 등록하지 않았다 — 지난 기록 ${shortDay(r.day)} · 우클릭 → 오늘의 한일로 등록`;
-  return "오늘의 한일에 등록하지 않았다 · 우클릭 → 오늘의 한일로 등록";
+  return `오늘은 등록하지 않았다 — 지난 기록 ${shortDay(r.day)} · 우클릭 → 오늘의 한일로 등록`;
 }
 
-/** 카드 위 테두리 왼쪽에 걸치는 작은 표. 확인 중에는 그리지 않는다. */
+/**
+ * 카드 위 테두리 왼쪽에 걸치는 작은 표 — 오늘 한일 · 지난 한일만. 등록한 적이 없는 카드(대부분)에는 아무것도 두지
+ * 않는다(카드마다 "미등록" 이 붙으면 시끄럽다). 확인 중에도 그리지 않는다.
+ */
 export function RegTab({ reg }: { reg: RegState }) {
-  if (reg.kind === "loading") return null;
+  if (reg.kind !== "today" && reg.kind !== "past") return null;
   return (
     <span
       title={regTitle(reg)}
@@ -372,11 +374,14 @@ export function RegTab({ reg }: { reg: RegState }) {
   );
 }
 
-/** 카드 위 테두리 오른쪽에 걸치는 빨간 예정일 상자 — 고른 카드의 모서리 손잡이와 겹치지 않게 조금 안쪽. */
-export function DueBox({ due }: { due: string }) {
+/**
+ * 카드 위 테두리 오른쪽에 걸치는 빨간 예정일 상자 — 고른 카드의 모서리 손잡이와 겹치지 않게 조금 안쪽. 완료 표시한
+ * 카드(`done`)에서는 급해 보이지 않게 회색으로 가라앉힌다.
+ */
+export function DueBox({ due, done = false }: { due: string; done?: boolean }) {
   return (
     <span
-      title={`예정일 — ${due} · 우클릭 → 예정일 고치기 · 지우기`}
+      title={`예정일 — ${due}${done ? " · 완료 표시함" : ""} · 우클릭 → 예정일 고치기 · 지우기`}
       style={{
         position: "absolute",
         right: 14,
@@ -386,20 +391,37 @@ export function DueBox({ due }: { due: string }) {
         lineHeight: "17px",
         padding: "0 6px",
         borderRadius: 4,
-        background: "#d9452f",
+        background: done ? "#b5afa2" : "#d9452f",
         color: "#fff",
         fontSize: 10.5,
         fontWeight: 600,
         whiteSpace: "nowrap",
         overflow: "hidden",
         textOverflow: "ellipsis",
-        boxShadow: "0 1px 3px rgba(150,40,20,.3)",
+        boxShadow: done ? undefined : "0 1px 3px rgba(150,40,20,.3)",
         boxSizing: "border-box",
         userSelect: "none",
       }}
     >
       {due}
     </span>
+  );
+}
+
+/**
+ * 완료 표시의 사선 — 카드 왼쪽 위 모서리에서 오른쪽 아래 모서리로 한 줄. 카드 크기를 따라 늘어나도 굵기는 그대로다.
+ * 눌리지 않는다(아래의 배지 · 체크 단추가 그대로 눌린다).
+ */
+export function DoneSlash() {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 100 100"
+      preserveAspectRatio="none"
+      style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", borderRadius: 6 }}
+    >
+      <line x1="0" y1="0" x2="100" y2="100" stroke="#9a948a" strokeWidth={1.6} strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+    </svg>
   );
 }
 

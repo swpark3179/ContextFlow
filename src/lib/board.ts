@@ -563,7 +563,12 @@ export function relayout(doc: CanvasDoc, live: TaskMeta[]): CanvasDoc {
     const sub = parseSubId(n.id);
     return !(sub && liveIds.has(sub.taskId));
   });
-  const laid = layoutColumns(live, { x: 0, y: 0 }, subs);
+  // 업무 카드는 자리 · 크기만 새로 — 색 · 예정일 · 완료 표시 같은 나머지 키는 그대로 둔다.
+  const old = new Map(doc.nodes.filter(isTaskNode).map((n) => [n.id, n]));
+  const laid = layoutColumns(live, { x: 0, y: 0 }, subs).map((n) => {
+    const o = old.get(n.id);
+    return o ? { ...o, ...n } : n;
+  });
   const box = bounds(laid);
   const other = bounds(keep);
   let shift = 0;
@@ -1475,6 +1480,23 @@ export function withDue(n: CanvasNode, due: string | null): CanvasNode {
   return next;
 }
 
+// ---- 완료 표시 -----------------------------------------------------------------------
+
+/**
+ * 보드의 완료 표시(`cfDone`) — 카드에 사선을 긋고 내용을 흐리게 한다. 업무의 진행 상태와는 따로다: 업무를 완료하면
+ * 보드에서 빠지지만, 이것은 아직 이어지는 흐름에서 끝난 단계가 얼마나 되는지 보려는 표시일 뿐이다. 오늘의 한일 ·
+ * 위키에는 아무것도 남기지 않는다.
+ */
+export const doneOf = (n: Readonly<Record<string, unknown>>) => n.cfDone === true;
+
+/** 완료 표시를 붙이거나 뗀다(뗄 때는 키를 두지 않는다). */
+export function withDone(n: CanvasNode, on: boolean): CanvasNode {
+  const next: CanvasNode = { ...n };
+  if (on) next.cfDone = true;
+  else delete next.cfDone;
+  return next;
+}
+
 // ---- 메모 글자 -----------------------------------------------------------------------
 
 /** 메모 하나 전체의 글자 크기. 보통(`m`)은 키를 두지 않는다. */
@@ -1572,6 +1594,9 @@ export function loggable(n: CanvasNode): "task" | "sub" | "memo" | "check" | "in
   if (isInlineNode(n)) return "inline";
   return "memo";
 }
+
+/** 완료 표시를 할 수 있는 카드 — 등록할 수 있는 카드와 같다(업무 · 서브업무 · 메모 · 체크리스트 · 인라인). */
+export const markable = (n: CanvasNode) => loggable(n) !== null;
 
 // ---- 그림 -----------------------------------------------------------------------------
 
