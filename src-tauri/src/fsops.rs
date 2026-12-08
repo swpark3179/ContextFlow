@@ -323,7 +323,11 @@ const IMAGE_DIR: &str = "images";
 /// 경로에 그대로 들어가므로, 인코딩 없이 Obsidian 과 이 뷰어 양쪽에서 똑같이 읽혀야 한다.
 /// 같은 초에 두 장을 붙이면 `-2`, `-3` 을 붙인다(`unique_dest` 의 ` (2)` 는 공백이 든다).
 /// 이미 있는 파일은 절대 덮어쓰지 않는다(`create_new`).
-pub fn save_image(folder: &Path, note_rel: &str, ext: &str, bytes: &[u8]) -> Result<String> {
+///
+/// `dir` 은 저장할 하위 폴더 이름이다(없으면 `images`). 업무 보드는 Vault 최상위의 `업무 보드 이미지` 에 둔다.
+/// **한 단계 이름만** 받는다 — 구분자 · `.` 로 시작하는 이름 · 빈 이름은 거절한다.
+pub fn save_image(folder: &Path, note_rel: &str, ext: &str, bytes: &[u8], dir: Option<&str>) -> Result<String> {
+    let sub = image_dir(dir)?;
     let ext = ext.trim().trim_start_matches('.').to_ascii_lowercase();
     if !IMAGE_EXT.contains(&ext.as_str()) {
         return Err(AppError::new("invalid_image", format!("지원하지 않는 이미지 형식입니다: {}", ext)));
@@ -338,7 +342,7 @@ pub fn save_image(folder: &Path, note_rel: &str, ext: &str, bytes: &[u8]) -> Res
         ));
     }
     safe_join(folder, note_rel)?;
-    let dir = folder.join(IMAGE_DIR);
+    let dir = folder.join(sub);
     fs::create_dir_all(&dir)?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
     for n in 1..1000 {
@@ -358,9 +362,20 @@ pub fn save_image(folder: &Path, note_rel: &str, ext: &str, bytes: &[u8]) -> Res
             let _ = fs::remove_file(dir.join(&name));
             return Err(e.into());
         }
-        return Ok(format!("{}/{}", IMAGE_DIR, name));
+        return Ok(format!("{}/{}", sub, name));
     }
     Err(AppError::new("already_exists", "이미지 파일 이름을 정하지 못했습니다"))
+}
+
+/// `save_image` 의 하위 폴더 이름. 비었으면 기본값.
+fn image_dir(dir: Option<&str>) -> Result<&str> {
+    let Some(d) = dir.map(str::trim).filter(|d| !d.is_empty()) else {
+        return Ok(IMAGE_DIR);
+    };
+    if d.starts_with('.') || d.contains(['/', '\\', ':']) || d.chars().any(char::is_control) {
+        return Err(AppError::new("invalid_path", format!("이미지 폴더 이름으로 쓸 수 없습니다: {}", d)));
+    }
+    Ok(d)
 }
 
 /// First free `dir/name`, appending ` (2)`, ` (3)`… before the extension.
@@ -1048,23 +1063,34 @@ mod tests {
     fn pasted_images_land_in_top_level_images_without_clobbering() {
         let d = TempDir::new("img");
         assert!(!d.path().join("images").exists());
-        let a = save_image(d.path(), "refs/회의록.md", "PNG", b"one").unwrap();
-        let b = save_image(d.path(), "refs/회의록.md", ".png", b"two").unwrap();
+        let a = save_image(d.path(), "refs/회의록.md", "PNG", b"one", None).unwrap();
+        let b = save_image(d.path(), "refs/회의록.md", ".png", b"two", None).unwrap();
         assert!(a.starts_with("images/image-") && a.ends_with(".png") && !a.contains(' '));
         assert_ne!(a, b);
         assert_eq!(fs::read(d.path().join(&a)).unwrap(), b"one");
         assert_eq!(fs::read(d.path().join(&b)).unwrap(), b"two");
         assert!(!d.path().join("refs").exists());
-        let top = save_image(d.path(), "index.md", "jpg", b"x").unwrap();
+        let top = save_image(d.path(), "index.md", "jpg", b"x", None).unwrap();
         assert!(top.starts_with("images/") && d.path().join(&top).is_file());
     }
 
     #[test]
     fn pasted_images_refuse_odd_types_empty_data_and_escapes() {
         let d = TempDir::new("img-bad");
-        assert_eq!(save_image(d.path(), "a.md", "exe", b"x").unwrap_err().kind, "invalid_image");
-        assert_eq!(save_image(d.path(), "a.md", "png", b"").unwrap_err().kind, "invalid_image");
-        assert!(save_image(d.path(), "../a.md", "png", b"x").is_err());
+        assert_eq!(save_image(d.path(), "a.md", "exe", b"x", None).unwrap_err().kind, "invalid_image");
+        assert_eq!(save_image(d.path(), "a.md", "png", b"", None).unwrap_err().kind, "invalid_image");
+        assert!(save_image(d.path(), "../a.md", "png", b"x", None).is_err());
+    }
+
+    #[test]
+    fn pasted_images_can_go_to_a_named_single_level_folder() {
+        let d = TempDir::new("img-dir");
+        let a = save_image(d.path(), "업무 보드.canvas", "png", b"x", Some("업무 보드 이미지")).unwrap();
+        assert!(a.starts_with("업무 보드 이미지/image-") && d.path().join(&a).is_file());
+        assert!(save_image(d.path(), "a.md", "png", b"x", Some("  ")).unwrap().starts_with("images/"));
+        for bad in ["../x", "a/b", "a\\b", ".hidden", "..", "C:x"] {
+            assert_eq!(save_image(d.path(), "a.md", "png", b"x", Some(bad)).unwrap_err().kind, "invalid_path", "{bad}");
+        }
     }
 
     #[test]

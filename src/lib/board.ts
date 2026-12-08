@@ -12,8 +12,9 @@
  * 이 모듈은 순수 함수만 둔다(테스트 `board.test.ts`). 그리기 · 조작은 `components/BoardCanvas.tsx`.
  */
 import type { TaskMeta } from "./api";
-import { normalizeStatus } from "./design";
+import { isImagePath, normalizeStatus } from "./design";
 import { normalizeName, renameProblem } from "./explorerTree";
+import { imageMarkdown } from "./images";
 import { render } from "./inline";
 import type { FileEntry } from "./tree";
 
@@ -132,18 +133,8 @@ export function parseCanvas(text: string): CanvasDoc | null {
     return null;
   const nodes: CanvasNode[] = [];
   for (const n of (obj.nodes as unknown[] | undefined) ?? []) {
-    if (!n || typeof n !== "object") continue;
-    const o = n as Record<string, unknown>;
-    if (typeof o.id !== "string" || typeof o.type !== "string") continue;
-    nodes.push({
-      ...o,
-      id: o.id,
-      type: o.type,
-      x: num(o.x, 0),
-      y: num(o.y, 0),
-      width: Math.max(1, num(o.width, CARD_W)),
-      height: Math.max(1, num(o.height, CARD_H)),
-    });
+    const node = readNode(n);
+    if (node) nodes.push(node);
   }
   const ids = new Set(nodes.map((n) => n.id));
   const edges: CanvasEdge[] = [];
@@ -156,6 +147,29 @@ export function parseCanvas(text: string): CanvasDoc | null {
     edges.push({ ...o, id: o.id, fromNode: o.fromNode, toNode: o.toNode } as CanvasEdge);
   }
   return { ...obj, nodes, edges };
+}
+
+/** 노드 하나를 읽는다 — id · type 이 없으면 `null`, 좌표 · 크기가 틀리면 기본값. */
+function readNode(n: unknown): CanvasNode | null {
+  if (!n || typeof n !== "object" || Array.isArray(n)) return null;
+  const o = n as Record<string, unknown>;
+  if (typeof o.id !== "string" || typeof o.type !== "string") return null;
+  return {
+    ...o,
+    id: o.id,
+    type: o.type,
+    x: num(o.x, 0),
+    y: num(o.y, 0),
+    width: Math.max(1, num(o.width, CARD_W)),
+    height: Math.max(1, num(o.height, CARD_H)),
+  };
+}
+
+function readEdge(e: unknown): CanvasEdge | null {
+  if (!e || typeof e !== "object" || Array.isArray(e)) return null;
+  const o = e as Record<string, unknown>;
+  if (typeof o.id !== "string" || typeof o.fromNode !== "string" || typeof o.toNode !== "string") return null;
+  return { ...o, id: o.id, fromNode: o.fromNode, toNode: o.toNode } as CanvasEdge;
 }
 
 /** Obsidian 과 같은 탭 들여쓰기. 좌표는 정수로 — 끌기가 남긴 소수가 파일을 어지럽히지 않게. */
@@ -426,12 +440,13 @@ export interface Place {
  * * `prune` 이 허락한 업무(살아 있지 않은 업무)의 카드 · 서브업무 카드와 거기 붙은 선을 걷는다(완료 · 보관 ·
  *   삭제). 목록을 아직 못 읽었거나 디스크에 아직 있는지 모르면 부르는 쪽이 막는다 — 빈 목록 · 읽다 만 업무로
  *   보드를 비우지 않게.
+ * * `skip` 의 업무(숨긴 업무)에는 카드를 놓지 않는다.
  */
 export function syncTasks(
   doc: CanvasDoc,
   live: TaskMeta[],
   prune: boolean | ((taskId: string) => boolean),
-  opts: { place?: Place | null } = {},
+  opts: { place?: Place | null; skip?: ReadonlySet<string> } = {},
 ): SyncResult {
   const byId = new Map(live.map((t) => [taskNodeId(t), t]));
   const byTask = new Map(live.map((t) => [t.id, t]));
@@ -489,7 +504,8 @@ export function syncTasks(
   }
 
   const have = new Set(nodes.map((n) => n.id));
-  const missing = live.filter((t) => !have.has(taskNodeId(t)));
+  // 숨긴 업무(`hiddenTaskIds`)는 카드를 새로 놓지 않는다 — 카드는 숨긴 목록 안에 있다.
+  const missing = live.filter((t) => !have.has(taskNodeId(t)) && !opts.skip?.has(t.id));
   const added: string[] = [];
   if (missing.length) {
     changed = true;
@@ -710,9 +726,13 @@ export type Dir = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
 /**
  * 손잡이를 (dx, dy) 만큼 끈 사각형. 왼쪽 · 위쪽 손잡이는 반대 변을 붙박고 x · y 를 옮긴다. 최소 크기에서 멈춘다 —
  * 반대 변을 넘어 뒤집히지 않는다.
+ *
+ * `keepAspect`(끄는 동안 Shift)면 처음 비율을 지킨다. 모서리는 더 많이 끈 축을 따르고, 변을 끌면 다른 축이 비율대로
+ * 따라온다(가운데를 붙박고 양쪽으로). 최소 크기도 비율을 지키며 넘긴다.
  */
-export function resizeRect(r: Rect, dir: Dir, dx: number, dy: number, min: [number, number]): Rect {
+export function resizeRect(r: Rect, dir: Dir, dx: number, dy: number, min: [number, number], keepAspect = false): Rect {
   const [mw, mh] = min;
+  if (keepAspect && r.w > 0 && r.h > 0) return resizeKeep(r, dir, dx, dy, mw, mh);
   let { x, y, w, h } = r;
   if (dir.includes("e")) w = Math.max(mw, r.w + dx);
   if (dir.includes("w")) {
@@ -724,6 +744,30 @@ export function resizeRect(r: Rect, dir: Dir, dx: number, dy: number, min: [numb
     h = Math.max(mh, r.h - dy);
     y = r.y + r.h - h;
   }
+  return { x, y, w, h };
+}
+
+function resizeKeep(r: Rect, dir: Dir, dx: number, dy: number, mw: number, mh: number): Rect {
+  const ratio = r.w / r.h;
+  const hx = dir.includes("e") ? 1 : dir.includes("w") ? -1 : 0;
+  const hy = dir.includes("s") ? 1 : dir.includes("n") ? -1 : 0;
+  let w = r.w + hx * dx;
+  let h = r.h + hy * dy;
+  if (hx && hy) {
+    if (Math.abs(w / r.w - 1) >= Math.abs(h / r.h - 1)) h = w / ratio;
+    else w = h * ratio;
+  } else if (hx) h = w / ratio;
+  else w = h * ratio;
+  if (w < mw) {
+    w = mw;
+    h = w / ratio;
+  }
+  if (h < mh) {
+    h = mh;
+    w = h * ratio;
+  }
+  const x = hx < 0 ? r.x + r.w - w : hx > 0 ? r.x : r.x + (r.w - w) / 2;
+  const y = hy < 0 ? r.y + r.h - h : hy > 0 ? r.y : r.y + (r.h - h) / 2;
   return { x, y, w, h };
 }
 
@@ -754,25 +798,45 @@ export function snapTarget(
   return { id: n.id, side: nearestSide(rectOf(n), p) };
 }
 
-// ---- 이은 메모 -----------------------------------------------------------------------
+// ---- 이은 오브젝트 -------------------------------------------------------------------
 
-/** 업무에 선으로 이어진 메모 하나(사슬이면 앞 메모를 `from` 으로). */
-export interface LinkedMemo {
+/** 완료할 때 업무 폴더로 따라가는 오브젝트의 종류. */
+export type LinkedKind = "memo" | "check" | "inline" | "image";
+
+/** 업무에 선으로 이어진 오브젝트 하나(사슬이면 앞 오브젝트를 `from` 으로). */
+export interface LinkedObject {
   id: string;
-  text: string;
+  kind: LinkedKind;
+  node: CanvasNode;
   /** 이어 온 선의 이름들(없으면 빈 배열). */
   via: string[];
-  /** 앞 메모의 노드 id — 업무 카드에 바로 이어졌으면 `null`. */
+  /** 앞 오브젝트의 노드 id — 업무 카드에 바로 이어졌으면 `null`. */
   from: string | null;
   depth: number;
 }
 
 /**
- * 업무 카드에서 선(방향 무관)을 따라 닿는 메모(text 노드) — 메모끼리 이어진 사슬까지. 업무 카드 · 서브업무 · 영역 ·
- * 그 밖의 노드는 건너지 않는다(다른 업무의 메모를 끌어오지 않게). 너비 우선이고, 같은 깊이에서는 보드의 위 → 아래,
- * 왼쪽 → 오른쪽. 빈 메모는 싣지 않지만 그 너머의 사슬은 따라간다.
+ * 오브젝트의 종류 — 메모 · 체크리스트 · 인라인 카드 · 그림. 업무 · 서브업무 카드, 영역, 자유선, 링크 · 그림이 아닌 파일은
+ * `null` 이고 사슬은 거기서 멈춘다(다른 업무의 것을 끌어오지 않게).
  */
-export function linkedMemos(doc: CanvasDoc, taskId: string): LinkedMemo[] {
+export function linkedKind(n: CanvasNode): LinkedKind | null {
+  if (isTaskNode(n) || isSubNode(n)) return null;
+  if (n.type === "text") return checkOf(n) ? "check" : isInlineNode(n) ? "inline" : "memo";
+  return isImageNode(n) ? "image" : null;
+}
+
+/** 실을 것이 있는가 — 빈 메모 · 빈 체크리스트는 지나가되 싣지 않는다. */
+function hasContent(kind: LinkedKind, n: CanvasNode): boolean {
+  if (kind === "memo") return !!(n.text ?? "").trim();
+  if (kind === "check") {
+    const c = checkOf(n);
+    return !!c && (!!c.title || c.items.length > 0);
+  }
+  return true;
+}
+
+/** 업무 카드에서 선(방향 무관)을 따라 닿는 오브젝트 전부 — 빈 것까지. 너비 우선, 같은 깊이에서는 위 → 아래, 왼 → 오른. */
+function walkLinked(doc: CanvasDoc, taskId: string): LinkedObject[] {
   const start = `${TASK_PREFIX}${taskId}`;
   const byId = new Map(doc.nodes.map((n) => [n.id, n]));
   if (!byId.has(start)) return [];
@@ -788,18 +852,18 @@ export function linkedMemos(doc: CanvasDoc, taskId: string): LinkedMemo[] {
     link(e.toNode, e.fromNode, label);
   }
   const seen = new Set([start]);
-  const out: LinkedMemo[] = [];
+  const out: LinkedObject[] = [];
   let frontier = [start];
   let depth = 0;
   while (frontier.length) {
     depth++;
-    const next = new Map<string, { from: string; via: string[] }>();
+    const next = new Map<string, { from: string; via: string[]; kind: LinkedKind }>();
     for (const cur of frontier) {
       for (const { to, label } of adj.get(cur) ?? []) {
         const node = byId.get(to);
-        // 인라인 템플릿 카드는 텍스트 노드지만 메모가 아니다 — 오늘의 한일 기록이다.
-        if (seen.has(to) || !node || node.type !== "text" || isInlineNode(node)) continue;
-        const ent = next.get(to) ?? { from: cur, via: [] };
+        const kind = node ? linkedKind(node) : null;
+        if (seen.has(to) || !node || !kind) continue;
+        const ent = next.get(to) ?? { from: cur, via: [], kind };
         if (label && ent.from === cur && !ent.via.includes(label)) ent.via.push(label);
         next.set(to, ent);
       }
@@ -808,12 +872,20 @@ export function linkedMemos(doc: CanvasDoc, taskId: string): LinkedMemo[] {
     for (const n of level) {
       seen.add(n.id);
       const ent = next.get(n.id)!;
-      const text = (n.text ?? "").trim();
-      if (text) out.push({ id: n.id, text, via: ent.via, from: ent.from === start ? null : ent.from, depth });
+      out.push({ id: n.id, kind: ent.kind, node: n, via: ent.via, from: ent.from === start ? null : ent.from, depth });
     }
     frontier = level.map((n) => n.id);
   }
   return out;
+}
+
+/**
+ * 업무 카드에서 선(방향 무관)을 따라 닿는 오브젝트 — 메모 · 체크리스트 · 인라인 카드 · 그림과 그것들끼리 이어진 사슬까지.
+ * 업무 카드 · 서브업무 · 영역 · 자유선 · 그 밖의 노드는 건너지 않는다. 빈 메모 · 빈 체크리스트는 싣지 않지만 그 너머의
+ * 사슬은 따라간다. 완료할 때 이것들이 업무 폴더로 간다(`useStore.snapshotBoardObjects`).
+ */
+export function linkedObjects(doc: CanvasDoc, taskId: string): LinkedObject[] {
+  return walkLinked(doc, taskId).filter((o) => hasContent(o.kind, o.node));
 }
 
 /** 보드 메모 스냅샷의 첫 줄 — 이 표시가 있는 파일만 다시 덮어쓴다(사용자가 같은 이름으로 만든 파일은 건드리지 않는다). */
@@ -821,21 +893,46 @@ export const BOARD_MEMO_MARK = "<!-- contextflow:board-memos -->";
 
 export const isBoardMemoText = (text: string) => text.replace(/^﻿/, "").trimStart().startsWith(BOARD_MEMO_MARK);
 
-/** `BOARD_MEMO_FILE` 의 본문 — 위키 반영 · 보관함에서 읽힌다. */
-export function memoMarkdown(title: string, memos: LinkedMemo[], stamp: string): string {
-  const no = new Map(memos.map((m, i) => [m.id, i + 1]));
+const KIND_LABEL: Record<LinkedKind, string> = { memo: "메모", check: "체크리스트", inline: "인라인 기록", image: "이미지" };
+
+/**
+ * `BOARD_MEMO_FILE` 의 본문 — 위키 반영 · 보관함에서 읽힌다. 오브젝트마다 절이 하나다. `images` 는 그림 노드 id →
+ * 업무 폴더로 옮긴 파일의 업무 폴더 기준 경로(옮기지 못했으면 없다).
+ */
+export function boardNoteMarkdown(
+  title: string,
+  objs: LinkedObject[],
+  stamp: string,
+  images: ReadonlyMap<string, string> = new Map(),
+): string {
+  const count: Record<LinkedKind, number> = { memo: 0, check: 0, inline: 0, image: 0 };
+  const name = new Map<string, string>();
+  for (const o of objs) name.set(o.id, `${KIND_LABEL[o.kind]} ${++count[o.kind]}`);
+  const kinds = (Object.keys(count) as LinkedKind[]).filter((k) => count[k]).map((k) => `${KIND_LABEL[k]} ${count[k]}`);
   const parts = [
     BOARD_MEMO_MARK,
     "# 업무 보드 메모",
     "",
-    `업무 보드에서 「${title}」 업무 카드에 선으로 이어 둔 메모 ${memos.length}개 — 보관할 때 옮겨 적었다(${stamp}). 다시 완료하면 그때의 메모로 바뀐다.`,
+    `업무 보드에서 「${title}」 업무 카드에 선으로 이어 둔 것 ${objs.length}개${kinds.length ? `(${kinds.join(" · ")})` : ""} — 보관할 때 옮겨 적었다(${stamp}). 다시 완료하면 그때의 것으로 바뀐다.`,
   ];
-  memos.forEach((m, i) => {
-    const via = m.via.length ? ` — ${m.via.join(" · ")}` : "";
-    const from = m.from && no.has(m.from) ? ` (메모 ${no.get(m.from)}에서 이어짐)` : m.from ? " (다른 메모에서 이어짐)" : "";
-    parts.push("", `## 메모 ${i + 1}${via}${from}`, "", m.text);
-  });
+  for (const o of objs) {
+    const via = o.via.length ? ` — ${o.via.join(" · ")}` : "";
+    const from = o.from ? (name.has(o.from) ? ` (${name.get(o.from)}에서 이어짐)` : " (다른 오브젝트에서 이어짐)") : "";
+    parts.push("", `## ${name.get(o.id)}${via}${from}`);
+    const due = dueOf(o.node);
+    if (due) parts.push("", `예정일: ${due}`);
+    parts.push("", objectBody(o, images));
+  }
   return `${parts.join("\n")}\n`;
+}
+
+function objectBody(o: LinkedObject, images: ReadonlyMap<string, string>): string {
+  if (o.kind === "check") return checkText(checkOf(o.node)!);
+  if (o.kind === "image") {
+    const rel = images.get(o.id);
+    return rel ? imageMarkdown(rel) : `(그림 파일을 옮기지 못했다 — 보드의 \`${o.node.file ?? ""}\`)`;
+  }
+  return (o.node.text ?? "").trim();
 }
 
 // ---- 겹침 순서 ----------------------------------------------------------------------
@@ -1240,6 +1337,576 @@ export function memoLine(text: string | undefined): { title: string; body: strin
     .replace(/^\s*\n/, "")
     .trimEnd();
   return { title, body };
+}
+
+// ---- 체크리스트 ----------------------------------------------------------------------
+
+/**
+ * 체크리스트 카드의 id 접두사. 카드는 텍스트 노드이고 글은 마크다운 할 일 목록(`- [ ] 항목`)이라 Obsidian 캔버스에서도
+ * 체크박스로 보인다. 앱은 `cfCheck`(한 건 · 여러 건)를 읽는다 — 키를 잃으면 할 일 목록이 든 평범한 메모가 된다.
+ */
+export const CHECK_PREFIX = "cf-chk-";
+export const CHECK_W = 240;
+const CHECK_ROW = 24;
+
+export type CheckMode = "one" | "many";
+
+export interface CheckItem {
+  text: string;
+  done: boolean;
+}
+
+export interface CheckData {
+  mode: CheckMode;
+  /** 여러 건의 제목(선택). 한 건은 늘 빈다. */
+  title: string;
+  items: CheckItem[];
+}
+
+const CHECK_LINE = /^\s*(?:[-*+]|\d+\.)\s+\[([ xX])\]\s?(.*)$/;
+const LIST_LINE = /^\s*(?:[-*+]|\d+\.)\s+(.*)$/;
+
+/**
+ * 할 일 목록 글 → 제목 · 항목. 첫 항목 앞의 줄은 제목(제목 표시 `#` 는 걷는다), 첫 항목 뒤의 평범한 줄은 안 한 항목이다
+ * (Obsidian 에서 `- 항목` 으로 덧붙여도 잃지 않게). 빈 항목은 걷는다.
+ */
+export function parseChecklist(text: string): { title: string; items: CheckItem[] } {
+  const lines = (text ?? "").replace(/^﻿/, "").replace(/\r\n?/g, "\n").split("\n");
+  const head: string[] = [];
+  const items: CheckItem[] = [];
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    const m = CHECK_LINE.exec(raw);
+    if (m) {
+      if (m[2].trim()) items.push({ text: m[2].trim(), done: m[1] !== " " });
+      continue;
+    }
+    if (!items.length) {
+      head.push(line.replace(/^#{1,6}\s+/, ""));
+      continue;
+    }
+    const li = LIST_LINE.exec(raw);
+    const t = (li ? li[1] : line).trim();
+    if (t) items.push({ text: t, done: false });
+  }
+  return { title: head.join(" ").trim(), items };
+}
+
+/** 체크리스트 카드의 값. 체크리스트가 아니면 `null`. */
+export function checkOf(n: { id: string; type: string; text?: string; cfCheck?: unknown }): CheckData | null {
+  if (!n.id.startsWith(CHECK_PREFIX) || n.type !== "text") return null;
+  const mode = n.cfCheck === "one" || n.cfCheck === "many" ? n.cfCheck : null;
+  if (!mode) return null;
+  const p = parseChecklist(n.text ?? "");
+  if (mode === "one") {
+    const items = p.items.length ? p.items : p.title ? [{ text: p.title, done: false }] : [];
+    return { mode, title: "", items };
+  }
+  return { mode, title: p.title, items: p.items };
+}
+
+export const isCheckNode = (n: { id: string; type: string; text?: string; cfCheck?: unknown }) => checkOf(n) !== null;
+
+/** 체크리스트의 글 — 제목 줄(여러 건만), 빈 줄, `- [ ] 항목`. 빈 항목은 쓰지 않는다. */
+export function checkText(d: CheckData): string {
+  const items = d.items.filter((i) => i.text.trim()).map((i) => `- [${i.done ? "x" : " "}] ${i.text.trim()}`);
+  const title = d.mode === "many" ? d.title.trim() : "";
+  return [...(title ? [title] : []), ...(title && items.length ? [""] : []), ...items].join("\n");
+}
+
+/** 카드 높이 — 한 건은 한 줄, 여러 건은 머리(제목 · 진행) + 항목 줄. */
+export function checkHeight(d: Pick<CheckData, "mode" | "items">): number {
+  if (d.mode === "one") return 52;
+  return Math.min(640, 46 + CHECK_ROW * Math.max(1, d.items.length));
+}
+
+/** 새 체크리스트 카드 — 비어 있다(곧바로 입력 상태가 된다). 우클릭한 점이 카드의 가운데 위쪽에 오게. */
+export function checkNode(mode: CheckMode, at: Pt): CanvasNode {
+  return {
+    id: `${CHECK_PREFIX}${newId()}`,
+    type: "text",
+    text: "",
+    x: Math.round(at.x - CHECK_W / 2),
+    y: Math.round(at.y - 20),
+    width: CHECK_W,
+    height: checkHeight({ mode, items: [] }),
+    cfCheck: mode,
+  };
+}
+
+/** 값을 바꾼다 — 빈 항목은 걷고, 항목이 늘었으면 카드를 늘린다(줄이지는 않는다 — 손으로 키운 크기를 지킨다). */
+export function withCheck(n: CanvasNode, d: CheckData): CanvasNode {
+  const items = d.items.filter((i) => i.text.trim()).map((i) => ({ text: i.text.trim(), done: i.done }));
+  const data = { ...d, items };
+  return { ...n, cfCheck: d.mode, text: checkText(data), height: Math.max(n.height, checkHeight(data)) };
+}
+
+/** `i` 번째 항목의 완료를 뒤집는다. */
+export function toggleCheck(n: CanvasNode, i: number): CanvasNode {
+  const d = checkOf(n);
+  if (!d || !d.items[i]) return n;
+  const items = d.items.map((it, k) => (k === i ? { ...it, done: !it.done } : it));
+  return { ...n, text: checkText({ ...d, items }) };
+}
+
+/** 체크리스트를 오늘의 한일 한 줄로 — 제목(없으면 첫 항목)이 제목, 항목들이 내용(`[x]` · `[ ]`). */
+export function checkLine(d: CheckData): { title: string; body: string } {
+  const lines = d.items.map((i) => `[${i.done ? "x" : " "}] ${i.text}`);
+  if (d.mode === "one") return { title: d.items[0]?.text ?? "", body: d.items[0]?.done ? "[x] 완료" : "" };
+  return { title: d.title || d.items[0]?.text || "", body: lines.join("\n") };
+}
+
+// ---- 예정일 ------------------------------------------------------------------------
+
+/** 예정일 — 형식을 강제하지 않는 글(`12/10`, `다음 주 화`, `릴리스 전`). 카드 오른쪽 위 빨간 상자로 보인다. */
+export const DUE_MAX = 40;
+
+export function dueOf(n: Readonly<Record<string, unknown>>): string | null {
+  return typeof n.cfDue === "string" && n.cfDue.trim() ? n.cfDue.trim().slice(0, DUE_MAX) : null;
+}
+
+/** 예정일을 붙이거나(다듬어 40자까지) 뗀다(빈 글 · `null`). */
+export function withDue(n: CanvasNode, due: string | null): CanvasNode {
+  const v = (due ?? "").trim().slice(0, DUE_MAX);
+  const next: CanvasNode = { ...n };
+  if (v) next.cfDue = v;
+  else delete next.cfDue;
+  return next;
+}
+
+// ---- 메모 글자 -----------------------------------------------------------------------
+
+/** 메모 하나 전체의 글자 크기. 보통(`m`)은 키를 두지 않는다. */
+export type TextSize = "s" | "m" | "l" | "xl";
+
+export const TEXT_SIZES: { key: TextSize; label: string; px: number }[] = [
+  { key: "s", label: "작게", px: 11 },
+  { key: "m", label: "보통", px: 12.5 },
+  { key: "l", label: "크게", px: 15 },
+  { key: "xl", label: "아주 크게", px: 19 },
+];
+
+/** 메모 글자 색 프리셋. 키만 파일에 적는다. */
+export const TEXT_COLORS: Record<string, { name: string; fg: string }> = {
+  red: { name: "빨강", fg: "#c8412e" },
+  orange: { name: "주황", fg: "#c26a10" },
+  green: { name: "초록", fg: "#2e8a57" },
+  blue: { name: "파랑", fg: "#2f68c8" },
+  purple: { name: "보라", fg: "#7b4fd6" },
+  gray: { name: "회색", fg: "#8a847a" },
+};
+
+export interface TextStyle {
+  size: TextSize;
+  /** `TEXT_COLORS` 의 키. 없으면 기본 글자색. */
+  color: string | null;
+}
+
+export function textStyleOf(n: Readonly<Record<string, unknown>>): TextStyle {
+  const size = n.cfTextSize === "s" || n.cfTextSize === "l" || n.cfTextSize === "xl" ? n.cfTextSize : "m";
+  const color = typeof n.cfTextColor === "string" && TEXT_COLORS[n.cfTextColor] ? n.cfTextColor : null;
+  return { size, color };
+}
+
+export const textPx = (size: TextSize) => TEXT_SIZES.find((t) => t.key === size)?.px ?? 12.5;
+
+export function withTextStyle(n: CanvasNode, patch: Partial<TextStyle>): CanvasNode {
+  const cur = textStyleOf(n);
+  const size = patch.size ?? cur.size;
+  const color = patch.color !== undefined ? patch.color : cur.color;
+  const next: CanvasNode = { ...n };
+  if (size === "m") delete next.cfTextSize;
+  else next.cfTextSize = size;
+  if (color && TEXT_COLORS[color]) next.cfTextColor = color;
+  else delete next.cfTextColor;
+  return next;
+}
+
+// ---- 오늘의 한일 링크 -----------------------------------------------------------------
+
+/**
+ * 메모 · 체크리스트 · 인라인 카드가 오늘의 한일에 남긴 줄 — 하루에 하나. 줄이 지워졌는지는 DB 가 안다
+ * (`api.liveEntryIds`) — 지운 뒤에도 링크는 남기고, 표시는 줄이 있는지로 정한다(되돌리기가 그대로 산다).
+ */
+export interface LogLink {
+  day: string;
+  entry: number;
+}
+
+const LOG_MAX = 30;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** 카드의 기록 링크 — 오래된 날부터. 인라인 카드의 옛 `cfInline.entry/day` 도 하나로 읽는다. */
+export function logOf(n: { id: string; type: string; cfLog?: unknown; cfInline?: unknown }): LogLink[] {
+  const out: LogLink[] = [];
+  const add = (day: unknown, entry: unknown) => {
+    if (typeof day !== "string" || !DAY_RE.test(day)) return;
+    if (typeof entry !== "number" || !Number.isFinite(entry) || out.some((l) => l.entry === entry)) return;
+    out.push({ day, entry });
+  };
+  if (Array.isArray(n.cfLog))
+    for (const l of n.cfLog) if (l && typeof l === "object") add((l as LogLink).day, (l as LogLink).entry);
+  const inl = inlineOf(n);
+  if (inl && inl.entry !== null && inl.day) add(inl.day, inl.entry);
+  return out.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : a.entry - b.entry));
+}
+
+/** 새 기록 링크를 붙인다 — 같은 날의 링크는 바꾼다. 인라인 카드는 `cfInline.entry/day` 도 이 줄로(상세 수정이 고칠 줄). */
+export function withLog(n: CanvasNode, link: LogLink): CanvasNode {
+  const list = [...logOf(n).filter((l) => l.day !== link.day && l.entry !== link.entry), link]
+    .sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : a.entry - b.entry))
+    .slice(-LOG_MAX);
+  const next: CanvasNode = { ...n, cfLog: list };
+  const inl = inlineOf(n);
+  if (inl) next.cfInline = { ...inl, vals: { ...inl.vals }, entry: link.entry, day: link.day };
+  return next;
+}
+
+/** 보드에서 오늘의 한일로 등록할 수 있는 카드 — 업무 · 서브업무 · 메모 · 체크리스트 · 인라인. */
+export function loggable(n: CanvasNode): "task" | "sub" | "memo" | "check" | "inline" | null {
+  if (isTaskNode(n)) return "task";
+  if (isSubNode(n)) return "sub";
+  if (n.type !== "text") return null;
+  if (checkOf(n)) return "check";
+  if (isInlineNode(n)) return "inline";
+  return "memo";
+}
+
+// ---- 그림 -----------------------------------------------------------------------------
+
+/** 그림 카드 — 업무 · 서브업무가 아닌 파일 노드 중 그림 파일. Obsidian 에서 넣은 그림도 그림으로 보인다. */
+export function isImageNode(n: Pick<CanvasNode, "id" | "type"> & { file?: unknown }): boolean {
+  return n.type === "file" && typeof n.file === "string" && !isTaskNode(n) && !isSubNode(n) && isImagePath(n.file);
+}
+
+/** 붙여넣은 그림의 처음 크기 — 긴 변이 `max` 를 넘지 않게 줄인다(늘리지는 않는다). */
+export function imageSize(w: number, h: number, max = 480): { w: number; h: number } {
+  if (!(w > 0) || !(h > 0)) return { w: 320, h: 200 };
+  const k = Math.min(1, max / Math.max(w, h));
+  return { w: Math.max(24, Math.round(w * k)), h: Math.max(24, Math.round(h * k)) };
+}
+
+/** 그림 카드 — 가운데가 `at` 에 오게. `file` 은 Vault 기준 경로. */
+export function imageNode(file: string, at: Pt, size: { w: number; h: number }): CanvasNode {
+  return {
+    id: newId(),
+    type: "file",
+    file,
+    x: Math.round(at.x - size.w / 2),
+    y: Math.round(at.y - size.h / 2),
+    width: size.w,
+    height: size.h,
+  };
+}
+
+// ---- 숨기기 ----------------------------------------------------------------------------
+
+/**
+ * 숨긴 업무 · 카테고리 — `.canvas` 최상위 키 `cfHidden`. 숨긴 노드와 선은 `nodes` · `edges` 에서 빼 이 안으로 옮겨 둔다
+ * (그래서 앱에서도 Obsidian 에서도 사라진다). Obsidian 이 이 키를 버리면 숨긴 업무는 평소 자리에 다시 나타날 뿐이다.
+ */
+export const HIDDEN_KEY = "cfHidden";
+
+export type HiddenKind = "task" | "cat";
+
+export interface HiddenEntry {
+  kind: HiddenKind;
+  /** 업무 id, 또는 1단계 카테고리 키(소문자, 미분류는 `""`). */
+  key: string;
+  /** 숨길 때의 이름(업무 제목 · 카테고리 이름). */
+  label: string;
+  /** 숨긴 시각. */
+  at: string;
+  nodes: CanvasNode[];
+  edges: CanvasEdge[];
+}
+
+export function hiddenOf(doc: CanvasDoc): HiddenEntry[] {
+  const raw = doc[HIDDEN_KEY];
+  if (!Array.isArray(raw)) return [];
+  const out: HiddenEntry[] = [];
+  for (const h of raw) {
+    if (!h || typeof h !== "object" || Array.isArray(h)) continue;
+    const o = h as Record<string, unknown>;
+    if ((o.kind !== "task" && o.kind !== "cat") || typeof o.key !== "string") continue;
+    if (out.some((x) => x.kind === o.kind && x.key === o.key)) continue;
+    const nodes = (Array.isArray(o.nodes) ? o.nodes : []).map(readNode).filter((n): n is CanvasNode => !!n);
+    const edges = (Array.isArray(o.edges) ? o.edges : []).map(readEdge).filter((e): e is CanvasEdge => !!e);
+    out.push({
+      kind: o.kind,
+      key: o.key,
+      label: typeof o.label === "string" && o.label ? o.label : o.key,
+      at: typeof o.at === "string" ? o.at : "",
+      nodes,
+      edges,
+    });
+  }
+  return out;
+}
+
+function withHidden(doc: CanvasDoc, list: HiddenEntry[]): CanvasDoc {
+  const next: CanvasDoc = { ...doc };
+  if (list.length) next[HIDDEN_KEY] = list;
+  else delete next[HIDDEN_KEY];
+  return next;
+}
+
+const taskCatKey = (t: Pick<TaskMeta, "category">) => topCategory(t.category).toLowerCase();
+const ownerOf = (n: Pick<CanvasNode, "id">) => taskIdOf(n) ?? parseSubId(n.id)?.taskId ?? null;
+
+/** 보드와 숨긴 목록을 합친 문서 — 완료할 때 숨긴 업무에 이어 둔 것도 찾게(`snapshotBoardObjects`). */
+export function withHiddenMerged(doc: CanvasDoc): CanvasDoc {
+  const ids = new Set(doc.nodes.map((n) => n.id));
+  const eids = new Set(doc.edges.map((e) => e.id));
+  const nodes = [...doc.nodes];
+  const edges = [...doc.edges];
+  for (const h of hiddenOf(doc)) {
+    for (const n of h.nodes) if (!ids.has(n.id)) (ids.add(n.id), nodes.push(n));
+    for (const e of h.edges) if (!eids.has(e.id)) (eids.add(e.id), edges.push(e));
+  }
+  return { ...doc, nodes, edges: edges.filter((e) => ids.has(e.fromNode) && ids.has(e.toNode)) };
+}
+
+/** 숨긴 업무 id — 개별로 숨긴 업무, 숨긴 카테고리 안의 카드, 1단계 카테고리가 숨긴 카테고리인 살아 있는 업무. */
+export function hiddenTaskIds(doc: CanvasDoc, live: Pick<TaskMeta, "id" | "category">[]): Set<string> {
+  const list = hiddenOf(doc);
+  const cats = new Set(list.filter((h) => h.kind === "cat").map((h) => h.key));
+  const out = new Set(list.filter((h) => h.kind === "task").map((h) => h.key));
+  for (const h of list) {
+    if (h.kind !== "cat") continue;
+    for (const n of h.nodes) {
+      const id = taskIdOf(n);
+      if (id) out.add(id);
+    }
+  }
+  for (const t of live) if (cats.has(taskCatKey(t))) out.add(t.id);
+  return out;
+}
+
+/**
+ * 업무들과 함께 숨길 노드 — 업무 카드 · 서브업무 카드 · 이은 오브젝트(사슬까지). 다른 업무 카드에서도 닿는 오브젝트는
+ * 남긴다(보이는 업무에 이어진 것을 감추지 않게). `extra`(카테고리 영역과 그 안의 것)도 같은 규칙이되 영역 자체는 늘 싣는다.
+ */
+function hideSet(doc: CanvasDoc, taskIds: ReadonlySet<string>, extra: CanvasNode[] = []): Set<string> {
+  const pick = new Set<string>();
+  for (const n of doc.nodes) {
+    const owner = ownerOf(n);
+    if (owner && taskIds.has(owner)) pick.add(n.id);
+  }
+  const shared = new Set<string>();
+  for (const n of doc.nodes) {
+    const tid = taskIdOf(n);
+    if (!tid || taskIds.has(tid)) continue;
+    for (const o of walkLinked(doc, tid)) shared.add(o.id);
+  }
+  for (const tid of taskIds) for (const o of walkLinked(doc, tid)) if (!shared.has(o.id)) pick.add(o.id);
+  for (const n of extra) if (n.type === "group" || !shared.has(n.id)) pick.add(n.id);
+  return pick;
+}
+
+/** 문서에서 `pick` 노드와 거기 닿는 선을 빼 숨긴 항목(`head`)에 보탠다(없으면 만든다). */
+function stash(doc: CanvasDoc, head: Omit<HiddenEntry, "nodes" | "edges">, pick: ReadonlySet<string>, list = hiddenOf(doc)): CanvasDoc {
+  if (!pick.size) return doc;
+  const nodes = doc.nodes.filter((n) => pick.has(n.id));
+  const edges = doc.edges.filter((e) => pick.has(e.fromNode) || pick.has(e.toNode));
+  const eids = new Set(edges.map((e) => e.id));
+  const prev = list.find((h) => h.kind === head.kind && h.key === head.key);
+  const entry: HiddenEntry = prev
+    ? { ...prev, nodes: [...prev.nodes, ...nodes], edges: [...prev.edges, ...edges] }
+    : { ...head, nodes, edges };
+  const rest = list.filter((h) => h !== prev);
+  return withHidden(
+    { ...doc, nodes: doc.nodes.filter((n) => !pick.has(n.id)), edges: doc.edges.filter((e) => !eids.has(e.id)) },
+    [...rest, entry],
+  );
+}
+
+/** 숨긴 노드 · 선을 보드로 되돌린다 — 영역은 앞(뒤에 그려지게), 나머지는 뒤. 이미 있는 id 는 건너뛰고, 선은 양 끝이 다 있을 때만. */
+function restore(doc: CanvasDoc, nodes: CanvasNode[], edges: CanvasEdge[]): CanvasDoc {
+  const have = new Set(doc.nodes.map((n) => n.id));
+  const back: CanvasNode[] = [];
+  for (const n of nodes) if (!have.has(n.id)) (have.add(n.id), back.push(n));
+  const all = [...back.filter((n) => n.type === "group"), ...doc.nodes, ...back.filter((n) => n.type !== "group")];
+  const eids = new Set(doc.edges.map((e) => e.id));
+  const backEdges: CanvasEdge[] = [];
+  for (const e of edges) {
+    if (eids.has(e.id) || !have.has(e.fromNode) || !have.has(e.toNode)) continue;
+    eids.add(e.id);
+    backEdges.push(e);
+  }
+  return { ...doc, nodes: all, edges: [...doc.edges, ...backEdges] };
+}
+
+/** 항목에서 `pick` 노드를 꺼낸다 — 선은 다른 끝이 항목에 남지 않는 것만 함께(남는 것은 항목에 둔다). */
+function takeFrom(h: HiddenEntry, pick: ReadonlySet<string>): { left: HiddenEntry; nodes: CanvasNode[]; edges: CanvasEdge[] } {
+  const nodes = h.nodes.filter((n) => pick.has(n.id));
+  const stay = new Set(h.nodes.filter((n) => !pick.has(n.id)).map((n) => n.id));
+  const edges = h.edges.filter(
+    (e) => (pick.has(e.fromNode) || pick.has(e.toNode)) && !stay.has(e.fromNode) && !stay.has(e.toNode),
+  );
+  const eids = new Set(edges.map((e) => e.id));
+  return {
+    left: { ...h, nodes: h.nodes.filter((n) => !pick.has(n.id)), edges: h.edges.filter((e) => !eids.has(e.id)) },
+    nodes,
+    edges,
+  };
+}
+
+/** 업무를 보드에서 숨긴다 — 카드 · 서브업무 카드 · 이은 오브젝트(다른 보이는 업무에도 이어진 것은 남긴다). */
+export function hideTask(doc: CanvasDoc, taskId: string, label: string, at: string): CanvasDoc {
+  if (!doc.nodes.some((n) => n.id === `${TASK_PREFIX}${taskId}`)) return doc;
+  return stash(doc, { kind: "task", key: taskId, label, at }, hideSet(doc, new Set([taskId])));
+}
+
+/**
+ * 카테고리를 숨긴다 — 카테고리 영역과 그 안에 든 것(다른 카테고리의 업무 카드는 빼고), 그 카테고리 업무 전부(영역 밖으로
+ * 옮겨 둔 카드도)와 각 업무의 서브업무 · 이은 오브젝트. 그 카테고리 업무를 개별로 숨긴 항목은 이 항목으로 합친다.
+ */
+export function hideCategory(
+  doc: CanvasDoc,
+  key: string,
+  label: string,
+  live: Pick<TaskMeta, "id" | "category">[],
+  at: string,
+): CanvasDoc {
+  const ids = new Set(live.filter((t) => taskCatKey(t) === key).map((t) => t.id));
+  const group = doc.nodes.find((n) => catKeyOf(n) === key);
+  const extra: CanvasNode[] = [];
+  if (group) {
+    extra.push(group);
+    for (const n of contained(doc, group)) {
+      const owner = ownerOf(n);
+      if (owner && !ids.has(owner)) continue;
+      extra.push(n);
+    }
+  }
+  const pick = hideSet(doc, ids, extra);
+  const list = hiddenOf(doc);
+  const singles = list.filter((h) => h.kind === "task" && ids.has(h.key));
+  if (!pick.size && !singles.length) return doc;
+  const prev = list.find((h) => h.kind === "cat" && h.key === key);
+  const head: HiddenEntry = {
+    kind: "cat",
+    key,
+    label: prev?.label ?? label,
+    at: prev?.at ?? at,
+    nodes: [...(prev?.nodes ?? []), ...singles.flatMap((h) => h.nodes)],
+    edges: [...(prev?.edges ?? []), ...singles.flatMap((h) => h.edges)],
+  };
+  const rest = [...list.filter((h) => h !== prev && !singles.includes(h)), head];
+  return stash(withHidden(doc, rest), head, pick, rest);
+}
+
+/** 숨긴 항목을 보드로 되돌린다. */
+export function unhide(doc: CanvasDoc, kind: HiddenKind, key: string): CanvasDoc {
+  const list = hiddenOf(doc);
+  const h = list.find((x) => x.kind === kind && x.key === key);
+  if (!h) return doc;
+  return withHidden(restore(doc, h.nodes, h.edges), list.filter((x) => x !== h));
+}
+
+/**
+ * 숨긴 목록을 업무 목록에 맞춘다(`syncTasks` 앞에서).
+ *
+ * * 보이던 업무의 카테고리가 숨긴 카테고리로 바뀌면 그 카테고리 항목으로 옮긴다(개별로 숨긴 업무도).
+ * * 숨긴 카테고리 안 업무의 카테고리가 바뀌어 나가면 제자리(보드)로 되돌린다 — 새 카테고리도 숨겼으면 그 항목으로.
+ * * 숨긴 업무가 완료 · 보관 · 삭제되면(`canPrune`) 목록에서 뺀다 — 카드 · 서브업무 카드는 걷고, 함께 숨겼던 메모 등은
+ *   보이는 업무를 완료했을 때처럼 보드에 남긴다(글을 잃지 않게). 카테고리의 업무가 하나도 남지 않으면 그 항목도 걷는다.
+ */
+export function reconcileHidden(
+  doc: CanvasDoc,
+  live: Pick<TaskMeta, "id" | "category">[],
+  canPrune: (taskId: string) => boolean,
+): { doc: CanvasDoc; changed: boolean } {
+  if (!hiddenOf(doc).length) return { doc, changed: false };
+  const byId = new Map(live.map((t) => [t.id, t]));
+  let cur = doc;
+  let changed = false;
+  const cats = () => new Set(hiddenOf(cur).filter((h) => h.kind === "cat").map((h) => h.key));
+
+  // 1. 보이는 업무 → 숨긴 카테고리.
+  {
+    const hidden = cats();
+    const byKey = new Map<string, Set<string>>();
+    for (const n of cur.nodes) {
+      const t = byId.get(taskIdOf(n) ?? "");
+      if (!t || !hidden.has(taskCatKey(t))) continue;
+      const set = byKey.get(taskCatKey(t)) ?? new Set<string>();
+      set.add(t.id);
+      byKey.set(taskCatKey(t), set);
+    }
+    for (const [key, ids] of byKey) {
+      const head = hiddenOf(cur).find((h) => h.kind === "cat" && h.key === key)!;
+      cur = stash(cur, head, hideSet(cur, ids));
+      changed = true;
+    }
+  }
+
+  // 2. 개별로 숨긴 업무.
+  for (const h of hiddenOf(cur).filter((x) => x.kind === "task")) {
+    const t = byId.get(h.key);
+    const list = hiddenOf(cur);
+    const me = list.find((x) => x.kind === "task" && x.key === h.key)!;
+    if (!t) {
+      if (!canPrune(h.key)) continue;
+      const keep = me.nodes.filter((n) => ownerOf(n) !== h.key);
+      cur = withHidden(restore(cur, keep, me.edges), list.filter((x) => x !== me));
+      changed = true;
+      continue;
+    }
+    const key = taskCatKey(t);
+    if (!cats().has(key)) continue;
+    const target = list.find((x) => x.kind === "cat" && x.key === key)!;
+    const merged = { ...target, nodes: [...target.nodes, ...me.nodes], edges: [...target.edges, ...me.edges] };
+    cur = withHidden(cur, list.filter((x) => x !== me && x !== target).concat(merged));
+    changed = true;
+  }
+
+  // 3. 숨긴 카테고리.
+  for (const h of hiddenOf(cur).filter((x) => x.kind === "cat")) {
+    let me = hiddenOf(cur).find((x) => x.kind === "cat" && x.key === h.key);
+    if (!me) continue;
+    const gone = new Set<string>();
+    const out: string[] = [];
+    for (const n of me.nodes) {
+      const tid = taskIdOf(n);
+      if (!tid) continue;
+      const t = byId.get(tid);
+      if (!t) {
+        if (canPrune(tid)) gone.add(tid);
+      } else if (taskCatKey(t) !== h.key) out.push(tid);
+    }
+    if (!gone.size && !out.length) continue;
+    changed = true;
+    if (gone.size) {
+      const drop = new Set(me.nodes.filter((n) => gone.has(ownerOf(n) ?? "")).map((n) => n.id));
+      me = {
+        ...me,
+        nodes: me.nodes.filter((n) => !drop.has(n.id)),
+        edges: me.edges.filter((e) => !drop.has(e.fromNode) && !drop.has(e.toNode)),
+      };
+    }
+    // 나간 업무는 업무마다 — 새 카테고리도 숨겼으면 그 항목으로, 아니면 보드로.
+    const leave: { key: string; nodes: CanvasNode[]; edges: CanvasEdge[] }[] = [];
+    for (const tid of out) {
+      const taken = takeFrom(me, hideSet({ nodes: me.nodes, edges: me.edges }, new Set([tid])));
+      me = taken.left;
+      leave.push({ key: taskCatKey(byId.get(tid)!), nodes: taken.nodes, edges: taken.edges });
+    }
+    const empty = !me.nodes.some((n) => taskIdOf(n)) && !live.some((t) => taskCatKey(t) === h.key);
+    const others = hiddenOf(cur).filter((x) => !(x.kind === "cat" && x.key === h.key));
+    cur = withHidden(cur, empty ? others : [...others, me]);
+    if (empty) cur = restore(cur, me.nodes, me.edges);
+    for (const m of leave) {
+      const list = hiddenOf(cur);
+      const target = list.find((x) => x.kind === "cat" && x.key === m.key);
+      cur = target
+        ? withHidden(cur, list.map((x) => (x === target ? { ...x, nodes: [...x.nodes, ...m.nodes], edges: [...x.edges, ...m.edges] } : x)))
+        : restore(cur, m.nodes, m.edges);
+    }
+  }
+  return { doc: cur, changed };
 }
 
 // ---- 카메라 ----------------------------------------------------------------------

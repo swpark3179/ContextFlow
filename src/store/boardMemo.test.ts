@@ -21,6 +21,8 @@ const MEMO = `${FOLDER}/업무 보드 메모.md`;
 let files: { p: string }[] = [];
 let board: string | null = null;
 let memoFile: string | null = null;
+/** Vault 에 있는 그림 파일(절대 경로). */
+let vaultFiles = new Set<string>();
 
 function task(over: Record<string, unknown> = {}) {
   return {
@@ -73,7 +75,9 @@ vi.mock("@tauri-apps/api/core", () => ({
       case "path_exists":
         if (args.path === BOARD) return board !== null;
         if (args.path === MEMO) return memoFile !== null;
-        return false;
+        return vaultFiles.has(args.path as string);
+      case "import_into_task":
+        return { added: (args.sources as string[]).map((src) => `${args.target}/${src.split("/").pop()}`), fellBackToCopy: [] };
       case "read_text_file":
         if (args.path === BOARD) return board ?? "";
         if (args.path === MEMO) return memoFile ?? "";
@@ -125,7 +129,68 @@ beforeEach(() => {
   files = [{ p: "index.md" }, { p: "notes.md" }];
   board = canvas();
   memoFile = null;
+  vaultFiles = new Set();
   registerBoardFlush(null);
+});
+
+/** 업무 카드 → 그림 → 체크리스트. 그림 파일은 Vault 의 `업무 보드 이미지/` 에 있다. */
+function imageCanvas(hidden = false) {
+  const nodes = [
+    { id: "cf-task-task-1", type: "file", file: "Tasks/[2026-12] 배포 정리/index.md", x: 0, y: 0, width: 260, height: 104 },
+    { id: "img", type: "file", file: "업무 보드 이미지/image-20261208-101010.png", x: 300, y: 0, width: 200, height: 120 },
+    { id: "cf-chk-1", type: "text", cfCheck: "many", text: "점검\n\n- [x] 백업\n- [ ] 공지", x: 300, y: 200, width: 240, height: 100 },
+  ];
+  const edges = [
+    { id: "e1", fromNode: "cf-task-task-1", toNode: "img", label: "화면" },
+    { id: "e2", fromNode: "img", toNode: "cf-chk-1" },
+  ];
+  if (!hidden) return JSON.stringify({ nodes, edges });
+  return JSON.stringify({
+    nodes: [],
+    edges: [],
+    cfHidden: [{ kind: "task", key: "task-1", label: "배포 정리", at: "", nodes, edges }],
+  });
+}
+
+describe("완료 → 이은 그림 · 체크리스트 · 숨긴 업무", () => {
+  const IMG = "/v/업무 보드 이미지/image-20261208-101010.png";
+
+  it("이은 그림은 업무 폴더의 `업무 보드 이미지/` 로 복사하고 메모 파일에 그림으로 적는다 — 체크리스트도", async () => {
+    board = imageCanvas();
+    vaultFiles = new Set([IMG]);
+    open();
+    await useStore.getState().setStatus("completed");
+    const imp = calls.find((c) => c.cmd === "import_into_task");
+    expect(imp?.args).toMatchObject({ folder: FOLDER, target: "업무 보드 이미지", sources: [IMG], mode: "copy" });
+    const text = memoWrite()!.args.content as string;
+    expect(text).toContain("## 이미지 1 — 화면");
+    expect(text).toContain("![](업무%20보드%20이미지/image-20261208-101010.png)");
+    expect(text).toContain("## 체크리스트 1 (이미지 1에서 이어짐)");
+    expect(text).toContain("- [x] 백업");
+    // 복사는 보관(폴더 이동)보다 먼저다.
+    expect(index("import_into_task")).toBeLessThan(index("set_task_archived"));
+  });
+
+  it("이미 옮겨 둔 같은 이름이 있으면 다시 복사하지 않는다 — 재개했다 다시 완료해도 한 장", async () => {
+    board = imageCanvas();
+    vaultFiles = new Set([IMG]);
+    files = [{ p: "index.md" }, { p: "업무 보드 이미지/image-20261208-101010.png" }];
+    open();
+    await useStore.getState().setStatus("completed");
+    expect(index("import_into_task")).toBe(-1);
+    expect(memoWrite()!.args.content as string).toContain("![](업무%20보드%20이미지/image-20261208-101010.png)");
+  });
+
+  it("숨긴 업무를 완료해도 함께 숨긴 것을 옮긴다 · 그림 파일이 없으면 알리고 글은 남긴다", async () => {
+    board = imageCanvas(true);
+    open();
+    await useStore.getState().setStatus("completed");
+    expect(index("import_into_task")).toBe(-1);
+    const text = memoWrite()!.args.content as string;
+    expect(text).toContain("그림 파일을 옮기지 못했다");
+    expect(text).toContain("- [ ] 공지");
+    expect(useStore.getState().toasts.some((t) => t.title.includes("그림 일부"))).toBe(true);
+  });
 });
 
 describe("완료 → 보드 메모 스냅샷", () => {
@@ -215,6 +280,8 @@ describe("보드에서 새 업무", () => {
     await useStore.getState().createTask();
     expect(useStore.getState().screen).toBe("board");
     expect(useStore.getState().boardPlace).toEqual({ taskId: "task-2", x: 10, y: 20, cat: "운영" });
+    // 보드에서 만든 업무는 오늘의 한일에 저절로 남지 않는다.
+    expect(index("note_day_entry")).toBe(-1);
   });
 
   it("다른 화면에서는 예전처럼 그 업무를 열고, 자리는 넘기지 않는다", async () => {
@@ -223,5 +290,6 @@ describe("보드에서 새 업무", () => {
     await useStore.getState().createTask();
     expect(useStore.getState().screen).toBe("workspace");
     expect(useStore.getState().boardPlace).toBeNull();
+    await vi.waitFor(() => expect(index("note_day_entry")).toBeGreaterThanOrEqual(0));
   });
 });

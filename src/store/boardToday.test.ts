@@ -19,7 +19,15 @@ vi.mock("@tauri-apps/api/core", () => ({
     calls.push({ cmd, args });
     switch (cmd) {
       case "note_day_entry":
-        return { id: 11, day: DAY, folder: null, title: args.title, body: args.body ?? "", at: "10:00" };
+        return {
+          id: args.sub ? 12 : 11,
+          day: DAY,
+          folder: args.folder ?? null,
+          sub: args.sub ?? null,
+          title: args.title,
+          body: args.body ?? "",
+          at: "10:00",
+        };
       case "record_inline":
         return { id: 21, day: DAY, folder: null, title: args.title, body: args.body ?? "", at: "10:00", tplId: args.tplId, vals: args.vals };
       case "edit_inline_entry":
@@ -79,6 +87,22 @@ describe("메모 → 오늘의 한일 한 줄", () => {
     calls.length = 0;
     expect(await useStore.getState().recordTodayLine("   ")).toBeNull();
     expect(calls).toEqual([]);
+  });
+});
+
+describe("보드의 [오늘의 한일로 등록]", () => {
+  it("업무 줄과 서브업무 줄 — 서브업무는 부모 업무 폴더에 연결되고 따로 한 줄 · 본문은 건드리지 않는다", async () => {
+    const task = await useStore.getState().registerToday("/v/Tasks/a", "a");
+    const sub = await useStore.getState().registerToday("/v/Tasks/a", "a › 설계", "설계.md");
+    expect(calls.filter((c) => c.cmd === "note_day_entry").map((c) => c.args)).toEqual([
+      expect.objectContaining({ folder: "/v/Tasks/a", title: "a", sub: null, body: null }),
+      expect.objectContaining({ folder: "/v/Tasks/a", title: "a › 설계", sub: "설계.md", body: null }),
+    ]);
+    expect([task?.id, sub?.id]).toEqual([11, 12]);
+    expect(useStore.getState().dayLog.entries.map((e) => e.id)).toEqual([12, 11]);
+    // 병합으로 접힌 업무를 지울 때는 업무 줄만.
+    useStore.getState().dropToday("/v/Tasks/a");
+    expect(useStore.getState().dayLog.entries.map((e) => e.id)).toEqual([12]);
   });
 });
 

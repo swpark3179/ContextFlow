@@ -29,7 +29,7 @@ use crate::error::{AppError, Result};
 const DB_FILE: &str = "today.db";
 
 /// 스키마 버전. 컬럼을 늘릴 때는 이 값을 올리고 `migrate` 에 계단을 하나 더 붙인다.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// `folder` 에 붙은 부분 유니크 인덱스가 이 스키마의 핵심이다. "같은 날 같은 업무는 한
 /// 줄" 규칙을 DB 제약으로 지키면서, 팝업에서 손으로 넣는 자유 항목(`folder IS NULL`)은
@@ -112,6 +112,19 @@ ALTER TABLE entries ADD COLUMN vals_json TEXT;
 CREATE INDEX IF NOT EXISTS entries_tpl ON entries(vault_root, tpl_id) WHERE tpl_id IS NOT NULL;
 ";
 
+/// v4 — 서브업무 줄.
+///
+/// 업무 보드에서 서브업무 카드를 [오늘의 한일로 등록] 하면 그 서브업무가 **따로 한 줄**이 되고, 부모 업무 폴더에
+/// 연결된다(누르면 그 업무가 열린다). 그래서 "같은 날 같은 업무는 한 줄" 규칙의 키에 `sub`(업무 폴더 안 경로)를
+/// 더한다. 업무 줄은 `sub = ''` 이라 지금까지처럼 접히고, 서브업무 줄은 서브업무마다 하나씩 공존한다. NULL 이 아니라
+/// 빈 문자열인 것은 유니크 인덱스가 NULL 을 서로 다른 값으로 보기 때문이다 — 업무 줄이 다시 접히지 않게 된다.
+const DDL_V4: &str = "
+ALTER TABLE entries ADD COLUMN sub TEXT NOT NULL DEFAULT '';
+DROP INDEX IF EXISTS entries_day_folder;
+CREATE UNIQUE INDEX IF NOT EXISTS entries_day_folder_sub
+  ON entries(day, vault_root, folder, sub) WHERE folder IS NOT NULL;
+";
+
 /// 기록 한 줄. `folder` 가 `None` 이면 업무와 연결되지 않은 자유 항목이라 눌러 갈 곳이 없다.
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -126,6 +139,18 @@ pub struct DayEntry {
     pub tpl_id: Option<String>,
     /// 인라인 템플릿의 칸 값 `{칸 이름: 값}`.
     pub vals: Option<serde_json::Value>,
+    /// 서브업무 줄이면 업무 폴더 안 경로(`folder` 는 부모 업무). 업무 줄 · 자유 항목은 `None`.
+    pub sub: Option<String>,
+}
+
+/// 업무 · 서브업무마다 기준일 이전의 가장 최근 기록 날짜 — 업무 보드의 "지난 한일" 표시용.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LastDay {
+    pub folder: String,
+    /// 업무 줄이면 `None`.
+    pub sub: Option<String>,
+    pub day: String,
 }
 
 /// 인라인 템플릿 하나.
@@ -258,6 +283,9 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
     if version < 3 {
         conn.execute_batch(DDL_V3)?;
     }
+    if version < 4 {
+        conn.execute_batch(DDL_V4)?;
+    }
     // pragma 는 바인딩을 받지 않는다. 값이 코드 안의 상수라 문자열 조립이 안전하다.
     conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     Ok(())
@@ -267,7 +295,7 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
 // 쿼리
 // ---------------------------------------------------------------------------
 
-const SELECT_COLS: &str = "id, day, folder, title, body, at, tpl_id, vals_json";
+const SELECT_COLS: &str = "id, day, folder, title, body, at, tpl_id, vals_json, sub";
 
 fn row_to_entry(row: &Row<'_>) -> rusqlite::Result<DayEntry> {
     let vals: Option<String> = row.get(7)?;
@@ -280,6 +308,7 @@ fn row_to_entry(row: &Row<'_>) -> rusqlite::Result<DayEntry> {
         at: row.get(5)?,
         tpl_id: row.get(6)?,
         vals: vals.and_then(|v| serde_json::from_str(&v).ok()),
+        sub: row.get::<_, Option<String>>(8)?.filter(|s| !s.is_empty()),
     })
 }
 
@@ -300,15 +329,35 @@ fn insert_entry(
     title: &str,
     body: Option<&str>,
 ) -> Result<DayEntry> {
+    insert_line(conn, vault, day, at, folder, None, title, body)
+}
+
+/// `insert_entry` 에 서브업무 경로를 더한 것. `sub` 는 `folder` 가 있을 때만 뜻이 있다 — 자유 항목에 붙은 `sub` 는
+/// 버린다. 접히는 키가 `(day, vault_root, folder, sub)` 라 같은 업무의 업무 줄과 서브업무 줄은 따로 산다.
+#[allow(clippy::too_many_arguments)]
+fn insert_line(
+    conn: &Connection,
+    vault: &str,
+    day: &str,
+    at: &str,
+    folder: Option<&str>,
+    sub: Option<&str>,
+    title: &str,
+    body: Option<&str>,
+) -> Result<DayEntry> {
     let now = crate::vault::now_stamp();
+    let sub = match folder {
+        Some(_) => sub.map(str::trim).unwrap_or(""),
+        None => "",
+    };
     let sql = format!(
-        "INSERT INTO entries (day, vault_root, folder, title, body, at, seq, created_at, updated_at)
+        "INSERT INTO entries (day, vault_root, folder, sub, title, body, at, seq, created_at, updated_at)
          VALUES (
-           :day, :vault, :folder, :title, COALESCE(:body, ''), :at,
+           :day, :vault, :folder, :sub, :title, COALESCE(:body, ''), :at,
            (SELECT IFNULL(MAX(seq), 0) + 1 FROM entries WHERE vault_root = :vault AND day = :day),
            :now, :now
          )
-         ON CONFLICT(day, vault_root, folder) WHERE folder IS NOT NULL DO UPDATE SET
+         ON CONFLICT(day, vault_root, folder, sub) WHERE folder IS NOT NULL DO UPDATE SET
            title      = excluded.title,
            body       = COALESCE(:body, entries.body),
            at         = excluded.at,
@@ -322,6 +371,7 @@ fn insert_entry(
             ":day": day,
             ":vault": vault,
             ":folder": folder,
+            ":sub": sub,
             ":title": title,
             ":body": body,
             ":at": at,
@@ -330,6 +380,35 @@ fn insert_entry(
         row_to_entry,
     )?;
     Ok(entry)
+}
+
+/// 업무 · 서브업무마다 `before` 이전 가장 최근의 기록 날짜. 자유 항목은 뺀다.
+fn last_days(conn: &Connection, vault: &str, before: &str) -> Result<Vec<LastDay>> {
+    let mut stmt = conn.prepare(
+        "SELECT folder, sub, MAX(day) FROM entries
+         WHERE vault_root = ?1 AND folder IS NOT NULL AND day < ?2
+         GROUP BY folder, sub",
+    )?;
+    let rows = stmt.query_map((vault, before), |r| {
+        Ok(LastDay {
+            folder: r.get(0)?,
+            sub: r.get::<_, String>(1).map(|s| Some(s).filter(|s| !s.is_empty()))?,
+            day: r.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// 주어진 id 중 아직 남아 있는 것. 순서는 주어진 순서 그대로다.
+fn live_ids(conn: &Connection, ids: &[i64]) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare("SELECT 1 FROM entries WHERE id = ?1")?;
+    let mut out = Vec::new();
+    for &id in ids {
+        if !out.contains(&id) && stmt.exists([id])? {
+            out.push(id);
+        }
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -383,6 +462,7 @@ pub fn day_index(
 }
 
 /// 기록 한 줄을 올린다(같은 날 같은 업무는 접힌다). `folder` 가 `None` 이면 항상 새 줄이다.
+/// `sub` 가 있으면 그 업무의 서브업무 줄이다 — 업무 줄과 따로 접힌다.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn note_day_entry(
@@ -393,10 +473,23 @@ pub fn note_day_entry(
     folder: Option<String>,
     title: String,
     body: Option<String>,
+    sub: Option<String>,
 ) -> Result<DayEntry> {
     state.with(|conn| {
-        insert_entry(conn, &vault, &day, &at, folder.as_deref(), &title, body.as_deref())
+        insert_line(conn, &vault, &day, &at, folder.as_deref(), sub.as_deref(), &title, body.as_deref())
     })
+}
+
+/// 업무 · 서브업무마다 `before`(보통 오늘) 이전의 가장 최근 기록 날짜.
+#[tauri::command]
+pub fn last_entry_days(state: tauri::State<'_, DayLog>, vault: String, before: String) -> Result<Vec<LastDay>> {
+    state.with(|conn| last_days(conn, &vault, &before))
+}
+
+/// 주어진 기록 id 중 아직 지워지지 않은 것 — 보드 카드가 가리키는 지난 기록이 살아 있는지 본다.
+#[tauri::command]
+pub fn live_entry_ids(state: tauri::State<'_, DayLog>, ids: Vec<i64>) -> Result<Vec<i64>> {
+    state.with(|conn| live_ids(conn, &ids))
 }
 
 /// 팝업에서 제목과 본문을 고친다. **`seq` 는 건드리지 않는다** — 고치는 것이 순서를 바꾸는
@@ -448,13 +541,23 @@ pub fn relocate_day_entries(
         // 보관한 자리에 새 업무가 같은 이름으로 들어선 경우). 그때 남길 것은 지금 옮기는
         // 쪽이다 — 한 업무당 한 줄이라는 규칙이 곧 이 기록의 읽는 방식이다.
         let now = crate::vault::now_stamp();
-        conn.execute(
-            "UPDATE OR REPLACE entries SET folder = ?1, title = ?2, updated_at = ?3
-             WHERE vault_root = ?4 AND folder = ?5",
-            (&to, &title, &now, &vault, &from),
-        )?;
-        Ok(())
+        relocate(conn, &vault, &from, &to, &title, &now)
     })
+}
+
+/// 서브업무 줄(`sub` 가 있다)의 제목은 `업무 › 서브` 라, 앞의 업무 이름만 새 것으로 바꾼다.
+fn relocate(conn: &Connection, vault: &str, from: &str, to: &str, title: &str, now: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE OR REPLACE entries SET folder = ?1, updated_at = ?3,
+           title = CASE
+             WHEN sub = '' THEN ?2
+             WHEN instr(title, ' › ') > 0 THEN ?2 || substr(title, instr(title, ' › '))
+             ELSE title
+           END
+         WHERE vault_root = ?4 AND folder = ?5",
+        (to, title, now, vault, from),
+    )?;
+    Ok(())
 }
 
 /// 백업을 다른 자리에 되살린 뒤(`backup.rs`) 기록의 Vault 경로 키를 새 경로로 바꾼다.
@@ -1160,6 +1263,110 @@ mod tests {
         let t = tpl(&conn, "DNS 매핑");
         insert_inline(&conn, V, DAY, "10:00", &t.id, "새 줄", &serde_json::json!({})).unwrap();
         assert_eq!(titles(&conn, DAY), ["새 줄", "예전 줄"]);
+    }
+
+    /// v3 시절의 DB 가 v4 로 올라간다 — 업무 줄은 `sub` 없는 줄로 남고, 같은 업무의 서브업무 줄이 따로 설 수 있다.
+    #[test]
+    fn a_v3_log_gains_sub_lines_in_place() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(DDL_V1).unwrap();
+        conn.execute_batch(DDL_V2).unwrap();
+        conn.execute_batch(DDL_V3).unwrap();
+        conn.execute_batch("PRAGMA user_version = 3").unwrap();
+        conn.execute(
+            "INSERT INTO entries (day, vault_root, folder, title, body, at, seq, created_at, updated_at)
+             VALUES (?1, ?2, '/t/a', 'a', '적어 둔 본문', '09:00', 1, 'x', 'x')",
+            (DAY, V),
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        let old: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'entries_day_folder'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(old, 0);
+        // 옛 업무 줄에 다시 접힌다 — 본문은 그대로다.
+        let again = note(&conn, Some("/t/a"), "a", "11:00");
+        assert_eq!(again.body, "적어 둔 본문");
+        assert_eq!(again.sub, None);
+        let sub = insert_line(&conn, V, DAY, "12:00", Some("/t/a"), Some("설계.md"), "a › 설계", None).unwrap();
+        assert_eq!(sub.sub.as_deref(), Some("설계.md"));
+        assert_eq!(titles(&conn, DAY), ["a › 설계", "a"]);
+    }
+
+    #[test]
+    fn sub_lines_fold_per_sub_and_never_into_the_task_line() {
+        let conn = db();
+        let task = note(&conn, Some("/t/a"), "a", "09:00");
+        let one = insert_line(&conn, V, DAY, "10:00", Some("/t/a"), Some("1단계.md"), "a › 1단계", None).unwrap();
+        let two = insert_line(&conn, V, DAY, "11:00", Some("/t/a"), Some("2단계.md"), "a › 2단계", None).unwrap();
+        // 같은 서브업무는 한 줄로 접힌다.
+        let one_again = insert_line(&conn, V, DAY, "12:00", Some("/t/a"), Some("1단계.md"), "a › 1단계", None).unwrap();
+        assert_eq!(one_again.id, one.id);
+        assert_eq!(one_again.at, "12:00");
+        // 업무 줄끼리도 여전히 접힌다.
+        let task_again = note(&conn, Some("/t/a"), "a", "13:00");
+        assert_eq!(task_again.id, task.id);
+        assert_ne!(two.id, task.id);
+        assert_eq!(titles(&conn, DAY), ["a", "a › 1단계", "a › 2단계"]);
+        // 빈 `sub` 는 업무 줄이다. 자유 항목에 붙은 `sub` 는 버린다.
+        let blank = insert_line(&conn, V, DAY, "14:00", Some("/t/a"), Some("  "), "a", None).unwrap();
+        assert_eq!(blank.id, task.id);
+        let free = insert_line(&conn, V, DAY, "15:00", None, Some("x.md"), "자유", None).unwrap();
+        assert_eq!(free.sub, None);
+    }
+
+    #[test]
+    fn sub_lines_follow_their_task_when_it_moves() {
+        let conn = db();
+        note(&conn, Some("/t/a"), "a", "09:00");
+        insert_line(&conn, V, DAY, "10:00", Some("/t/a"), Some("1단계.md"), "a › 1단계", None).unwrap();
+        relocate(&conn, V, "/t/a", "/Archive/a", "a", "x").unwrap();
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM entries WHERE folder = '/Archive/a'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 2);
+    }
+
+    #[test]
+    fn relocating_a_task_renames_only_the_task_part_of_its_sub_lines() {
+        let conn = db();
+        note(&conn, Some("/t/a"), "a", "09:00");
+        insert_line(&conn, V, DAY, "10:00", Some("/t/a"), Some("1단계.md"), "a › 1단계", None).unwrap();
+        relocate(&conn, V, "/t/a", "/t/새 a", "새 a", "x").unwrap();
+        assert_eq!(titles(&conn, DAY), ["새 a › 1단계", "새 a"]);
+    }
+
+    #[test]
+    fn last_days_gives_the_latest_earlier_day_per_task_and_sub() {
+        let conn = db();
+        insert_entry(&conn, V, "2026-09-01", "09:00", Some("/t/a"), "a", None).unwrap();
+        insert_entry(&conn, V, "2026-09-05", "09:00", Some("/t/a"), "a", None).unwrap();
+        insert_line(&conn, V, "2026-09-03", "09:00", Some("/t/a"), Some("1단계.md"), "a › 1단계", None).unwrap();
+        // 기준일 당일 · 뒤의 줄, 자유 항목, 다른 Vault 는 세지 않는다.
+        insert_entry(&conn, V, DAY, "09:00", Some("/t/a"), "a", None).unwrap();
+        insert_entry(&conn, V, "2026-09-02", "09:00", None, "자유", None).unwrap();
+        insert_entry(&conn, "/other", "2026-09-10", "09:00", Some("/t/a"), "a", None).unwrap();
+        let mut got = last_days(&conn, V, DAY).unwrap();
+        got.sort_by(|a, b| a.sub.cmp(&b.sub));
+        assert_eq!(
+            got,
+            vec![
+                LastDay { folder: "/t/a".into(), sub: None, day: "2026-09-05".into() },
+                LastDay { folder: "/t/a".into(), sub: Some("1단계.md".into()), day: "2026-09-03".into() },
+            ]
+        );
+    }
+
+    #[test]
+    fn live_ids_keeps_only_rows_that_still_exist() {
+        let conn = db();
+        let a = note(&conn, None, "a", "09:00");
+        let b = note(&conn, None, "b", "10:00");
+        conn.execute("DELETE FROM entries WHERE id = ?1", (a.id,)).unwrap();
+        assert_eq!(live_ids(&conn, &[a.id, b.id, b.id, 9999]).unwrap(), vec![b.id]);
+        assert!(live_ids(&conn, &[]).unwrap().is_empty());
     }
 
     #[test]

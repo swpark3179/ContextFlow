@@ -436,7 +436,9 @@ fn save_pasted_image(request: tauri::ipc::Request<'_>) -> Result<String> {
     let folder = header("x-cf-folder")?;
     let note = header("x-cf-note")?;
     let ext = header("x-cf-ext")?;
-    fsops::save_image(&p(&folder), &note, &ext, bytes)
+    // 하위 폴더 이름은 선택이다(없으면 `images/`) — 업무 보드는 Vault 최상위 `업무 보드 이미지/` 에 둔다.
+    let dir = request.headers().get("x-cf-dir").map(|_| header("x-cf-dir")).transpose()?;
+    fsops::save_image(&p(&folder), &note, &ext, bytes, dir.as_deref())
 }
 
 #[tauri::command]
@@ -851,6 +853,8 @@ pub fn run() {
             daylog::day_entries,
             daylog::day_index,
             daylog::note_day_entry,
+            daylog::last_entry_days,
+            daylog::live_entry_ids,
             daylog::edit_day_entry,
             daylog::remove_day_entry,
             daylog::relocate_day_entries,

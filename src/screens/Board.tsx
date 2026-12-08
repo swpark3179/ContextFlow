@@ -4,8 +4,16 @@
  * 왼쪽 업무 리스트가 "골라서 들어가는" 자리라면 보드는 "전체를 내려다보는" 자리다. 그래서 보드에서 업무에
  * 하는 일은 좁다 — 진행 중 ↔ 보류, 카테고리 바꾸기, 강조, 열기(더블클릭), 서브업무(업무 폴더의 md)를 카드로
  * 꺼내 놓기 · 새로 만들기. 완료는 보관 · 위키 반영까지 이어지므로 업무를 열어서 한다. 완료 · 보관된 업무는
- * 목록에서처럼 보드에서도 빠진다(파일에서도 걷는다) — 그 업무에 선으로 이어 둔 메모는 완료할 때 업무 폴더의
- * `업무 보드 메모.md` 로 옮겨 적힌다(`useStore` `snapshotBoardMemos`).
+ * 목록에서처럼 보드에서도 빠진다(파일에서도 걷는다) — 그 업무에 선으로 (사슬로) 이어 둔 메모 · 체크리스트 · 인라인 카드 ·
+ * 그림은 완료할 때 업무 폴더로 옮겨진다(`업무 보드 메모.md` · `업무 보드 이미지/` — `useStore` `snapshotBoardObjects`).
+ *
+ * **보드는 오늘의 한일에 저절로 기록하지 않는다** — 업무는 여러 날 · 단계마다 다른 날에 진행된다. 상태 바꾸기 · 서브업무
+ * 만들기 · 새 업무 · 인라인 상세 저장 모두 그렇다. 업무 · 서브업무 · 메모 · 체크리스트 · 인라인 카드는 우클릭 →
+ * [오늘의 한일로 등록] · [오늘의 한일에서 제거](오늘 줄만 — 지난 날의 줄은 지우지 않는다). 카드 위 테두리 왼쪽의 작은 표가
+ * 오늘 등록 · 지난 한일 · 미등록을 가른다(`regInfo`). 오른쪽 위 빨간 상자는 예정일(자유 글).
+ *
+ * 업무 · 카테고리는 숨길 수 있다(`cfHidden` — 머리띠의 [숨김] 패널에서 다시 가져온다). 숨긴 업무가 완료되면 목록에서 빠진다.
+ * 클립보드의 그림은 Ctrl+V 로 붙는다(`업무 보드 이미지/`).
  *
  * 오른쪽 클릭은 그 자리의 메뉴(`BoardMenu`) — 업무 · 서브업무 · 메모 · 선 · 영역 · 인라인 카드 · 자유선 · 빈 곳 ·
  * 여럿을 고른 채마다 다르다. 카테고리 영역 안에서 [새 업무] 를 고르면 만든 카드가 그 자리에 놓인다(`boardPlace`).
@@ -14,8 +22,9 @@
  * 왼쪽 버튼은 선택 — 누르면 고르고, 빈 곳을 끌면 범위 선택, Ctrl+클릭은 넣기 · 빼기, 고른 것은 끌기 · 화살표로
  * 함께 움직인다. [선] 은 자유선 도구(켜 둔 동안 한 번 끌 때마다 획 하나).
  *
- * 인라인 템플릿 카드는 빈 곳 · 카테고리 영역의 우클릭으로 놓는다. [상세 입력] 을 저장하면 오늘의 한일 인라인 기록이
- * 되고(카드가 그 줄 id 를 든다), 다시 고치면 같은 줄을 고친다. 메모는 우클릭 → [오늘의 한일에 한 줄로].
+ * 인라인 템플릿 카드는 빈 곳 · 카테고리 영역의 우클릭으로 놓는다 — 미래의 할 일로 예정해 둘 수 있다. [상세 입력] 의
+ * [저장] 은 카드에만 적고, [저장 · 오늘의 한일로 등록] 이나 우클릭 → [오늘의 한일로 등록] 이 인라인 기록을 남긴다(카드가
+ * 그 줄 id 를 든다). 오늘 등록한 카드를 고치면 오늘의 같은 줄을 고친다.
  *
  * 문서는 Vault 루트의 `업무 보드.canvas` 다. 손대기 전에는 쓰지 않는다 — 처음 열면 카테고리 열로 늘어놓은
  * 보드를 보여 줄 뿐이고, 무엇이든 옮기거나 그리면 그때 파일이 생긴다. 바뀌면 600ms 뒤, 화면을 떠날 때와 업무를
@@ -33,20 +42,34 @@ import {
   arrangeGrid,
   bounds,
   catKeyOf,
+  checkLine,
+  checkOf,
   dockSub,
   dropCard,
   fitView,
+  hiddenOf,
+  hiddenTaskIds,
+  hideCategory,
+  hideTask,
+  imageNode,
+  imageSize,
   initialBoard,
   inkWidthOf,
   inlineNode,
   inlineOf,
+  isCheckNode,
+  isImageNode,
   isInk,
+  isInlineNode,
   isLive,
   isSubNode,
   isTaskNode,
+  logOf,
+  loggable,
   memoLine,
   parseCanvas,
   parseSubId,
+  reconcileHidden,
   relayout,
   restack,
   restrokeInk,
@@ -58,23 +81,35 @@ import {
   syncTasks,
   taskIdOf,
   taskNodeId,
+  TEXT_COLORS,
+  TEXT_SIZES,
+  textStyleOf,
   topCategory,
+  unhide,
+  withDue,
   withInline,
+  withLog,
+  withTextStyle,
   zoomAt,
   type Camera,
   type CanvasDoc,
   type CanvasNode,
   type End,
-  type InlineData,
+  type HiddenEntry,
+  type HiddenKind,
   type StackOp,
+  type TextStyle,
 } from "../lib/board";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { label as catLabel } from "../lib/category";
-import type { DayEntry } from "../lib/daylog";
+import { subLineTitle, type DayEntry } from "../lib/daylog";
 import { normalizeStatus, statusOf, TOAST } from "../lib/design";
-import { joinPath, today } from "../lib/format";
+import { joinPath, nowStamp, today } from "../lib/format";
+import type { ClipImage } from "../lib/images";
+import { parsePattern } from "../lib/inline";
 import { Box, Input, Popover } from "../lib/ui";
 import BoardCanvas, { type BoardCanvasHandle, type MenuTarget, type Tool } from "../components/BoardCanvas";
-import { InlineCard, type InlineState } from "../components/BoardCards";
+import { InlineCard, type RegState } from "../components/BoardCards";
 import { InlineDetailModal, InlineTip } from "../components/BoardInline";
 import BoardMenu, { type BoardMenuActions, type BoardMenuAt } from "../components/BoardMenu";
 import CategoryPicker from "../components/CategoryPicker";
@@ -119,6 +154,9 @@ export default function Board() {
   const live = useMemo(() => s.tasks.filter((t) => isLive(t, isArchived(t, archDays))), [s.tasks, archDays]);
   const liveRef = useRef(live);
   liveRef.current = live;
+  const tasksById = useMemo(() => new Map(live.map((t) => [taskNodeId(t), t])), [live]);
+  const tasksByIdRef = useRef(tasksById);
+  tasksByIdRef.current = tasksById;
   /** 목록을 믿고 걷어도 되는가 — 아직 못 읽었거나 읽다 실패했으면 빈 목록으로 보드를 비우지 않는다. */
   const trusted = s.ready && !s.bootError;
 
@@ -165,8 +203,10 @@ export default function Board() {
   const [menu, setMenu] = useState<(BoardMenuAt & { cam: Camera }) | null>(null);
   /** 서브업무 카드 정보를 다시 읽으라는 신호 — 창에 돌아올 때. */
   const [infoTick, setInfoTick] = useState(0);
-  /** 상세 입력 대화상자를 연 인라인 카드. */
-  const [detail, setDetail] = useState<string | null>(null);
+  /** 상세 입력 대화상자를 연 인라인 카드 — 등록하려고 열었으면 `register`. */
+  const [detail, setDetail] = useState<{ id: string; register: boolean } | null>(null);
+  /** 숨긴 목록 패널. */
+  const [hiddenOpen, setHiddenOpen] = useState(false);
   /** 머문 인라인 카드의 툴팁. */
   const [tip, setTip] = useState<{ id: string; rect: DOMRect } | null>(null);
   const tipTimer = useRef(0);
@@ -286,7 +326,8 @@ export default function Board() {
   }, [known]);
   useEffect(() => {
     if (!doc || broken || !trusted) return;
-    for (const n of doc.nodes) {
+    // 숨긴 목록의 카드도 — 지워진 업무를 숨긴 채 두지 않게.
+    for (const n of [...doc.nodes, ...hiddenOf(doc).flatMap((h) => h.nodes)]) {
       const sub = parseSubId(n.id);
       const tid = taskIdOf(n) ?? sub?.taskId;
       if (!tid || known.has(tid) || gone.has(tid) || probing.current.has(tid)) continue;
@@ -316,14 +357,20 @@ export default function Board() {
   useEffect(() => {
     if (!doc || broken) return;
     const prune = (tid: string) => trusted && (known.has(tid) || gone.has(tid));
-    const r = syncTasks(doc, live, prune, { place });
+    // 숨긴 목록을 먼저 맞추고(완료된 업무는 빼고 · 카테고리가 바뀐 업무는 옮기고), 숨긴 업무에는 카드를 새로 놓지 않는다.
+    const rec = trusted ? reconcileHidden(doc, live, prune) : { doc, changed: false };
+    const r = syncTasks(rec.doc, live, prune, { place, skip: hiddenTaskIds(rec.doc, live) });
     if (place && r.doc.nodes.some((n) => n.id === `${TASK_PREFIX}${place.taskId}`)) useStore.getState().set({ boardPlace: null });
-    if (!r.changed) return;
+    if (!r.changed && !rec.changed) return;
     setDoc(r.doc);
     if (exists.current) markDirty();
     if (r.added.length) flash(r.added);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc, live, trusted, broken, known, gone, place]);
+
+  /** 숨긴 업무 — 보이는 업무(`liveShown`)만 개수 · [다시 배치] 에 쓴다. */
+  const hiddenIds = useMemo(() => (doc ? hiddenTaskIds(doc, live) : new Set<string>()), [doc, live]);
+  const liveShown = useMemo(() => live.filter((t) => !hiddenIds.has(t.id)), [live, hiddenIds]);
 
   // -- 서브업무 카드의 파일 — 있는가 · 미리보기 ------------------------------------------
   /** 보드의 서브업무 카드(id · 경로) — 이것이 바뀔 때만 다시 읽는다(옮기기 · 크기로는 읽지 않는다). */
@@ -364,70 +411,103 @@ export default function Board() {
     };
   }, [subKey, vault, infoTick]);
 
-  // -- 인라인 템플릿 카드 — 템플릿 · 기록 상태 ------------------------------------------
+  // -- 인라인 템플릿 카드 — 템플릿 ---------------------------------------------------------
   const templates = useInline((x) => x.templates);
   useEffect(() => {
     void useInline.getState().load();
   }, [vault]);
   const tplById = useMemo(() => new Map(templates.map((t) => [t.id, t])), [templates]);
-  const inlineCards = useMemo(() => {
-    const out: [string, InlineData][] = [];
-    for (const n of doc?.nodes ?? []) {
-      const d = inlineOf(n);
-      if (d) out.push([n.id, d]);
-    }
-    return out;
-  }, [doc?.nodes]);
   const dayLog = s.dayLog;
-  /** 오늘이 아닌 날짜에 남긴 카드의 그날 기록 — 날짜마다 한 번 읽는다(못 읽으면 `null`: 있다고 믿는다). */
-  const pastDays = useMemo(
-    () =>
-      [...new Set(inlineCards.map(([, d]) => (d.entry !== null ? d.day : null)).filter((d): d is string => !!d && d !== dayLog.day))]
-        .sort()
-        .join(","),
-    [inlineCards, dayLog.day],
-  );
-  const [pastRows, setPastRows] = useState<Map<string, DayEntry[] | null>>(() => new Map());
+
+  // -- 오늘의 한일 등록 상태 ------------------------------------------------------------
+  /**
+   * 업무 · 서브업무 줄의 지난 날 — `(folder, sub)` 마다 오늘 이전의 가장 최근 날. 보드를 열 때 · 창에 돌아올 때 · 날이
+   * 바뀔 때 읽는다(오늘의 등록 · 제거로는 바뀌지 않는다). 못 읽으면 지난 기록이 없는 것으로 본다.
+   */
+  const [lastDays, setLastDays] = useState<Map<string, string> | null>(null);
   useEffect(() => {
-    if (!pastDays) return;
     let alive = true;
-    void Promise.all(
-      pastDays.split(",").map(async (day): Promise<[string, DayEntry[] | null]> => {
-        try {
-          return [day, await api.dayEntries(vault, day)];
-        } catch {
-          return [day, null];
-        }
-      }),
-    ).then((list) => {
-      if (alive) setPastRows((m) => new Map([...m, ...list]));
-    });
+    api
+      .lastEntryDays(vault, dayLog.day)
+      .then((rows) => {
+        if (alive) setLastDays(new Map(rows.map((r) => [`${r.folder}\u0001${r.sub ?? ""}`, r.day])));
+      })
+      .catch(() => {
+        if (alive) setLastDays(new Map());
+      });
     return () => {
       alive = false;
     };
-  }, [pastDays, vault, infoTick]);
+  }, [vault, dayLog.day, infoTick]);
+  /** 메모 · 체크리스트 · 인라인 카드가 든 지난 날의 기록 링크 — 아직 남아 있는 줄만 "지난 한일" 이다. */
+  const pastLinkIds = useMemo(
+    () =>
+      [...new Set((doc?.nodes ?? []).flatMap((n) => logOf(n).filter((l) => l.day < dayLog.day).map((l) => l.entry)))]
+        .sort((a, b) => a - b)
+        .join(","),
+    [doc?.nodes, dayLog.day],
+  );
+  const [liveLinks, setLiveLinks] = useState<{ key: string; ids: Set<number> } | null>(null);
+  useEffect(() => {
+    if (!pastLinkIds) return;
+    let alive = true;
+    api
+      .liveEntryIds(pastLinkIds.split(",").map(Number))
+      .then((ids) => {
+        if (alive) setLiveLinks({ key: pastLinkIds, ids: new Set(ids) });
+      })
+      .catch(() => {
+        // 못 읽으면 있다고 믿는다 — 지난 기록 표가 잠깐 틀릴 뿐 지우는 일은 없다.
+        if (alive) setLiveLinks({ key: pastLinkIds, ids: new Set(pastLinkIds.split(",").map(Number)) });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [pastLinkIds, infoTick]);
   /**
-   * 카드 → 기록 상태와 그 시각. 오늘 기록은 `dayLog` 를 곧바로 본다 — 도크의 ✕ · 토스트의 되돌리기로 지워지면 바로
-   * "기록 없음" 이 된다.
+   * 카드 → 등록 상태. 오늘 줄은 `dayLog` 를 곧바로 본다 — 도크의 ✕ · 토스트의 되돌리기가 바로 비친다. 빈 메모 · 빈
+   * 체크리스트 · 자유선 · 영역 · 그림에는 표를 두지 않는다.
    */
-  const inlineInfo = useMemo(() => {
-    const m = new Map<string, { state: InlineState; at: string | null }>();
-    for (const [id, d] of inlineCards) {
-      if (d.entry === null || !d.day) {
-        m.set(id, { state: "draft", at: null });
+  const regInfo = useMemo(() => {
+    const m = new Map<string, RegState>();
+    const mk = (row: DayEntry | undefined, past: string | null | undefined): RegState => {
+      if (!s.ready) return { kind: "loading" };
+      if (row) return { kind: "today", entry: row.id, at: row.at, past: past ?? null };
+      if (past === undefined) return { kind: "loading" };
+      return past ? { kind: "past", day: past } : { kind: "none" };
+    };
+    const entries = dayLog.entries;
+    const linksReady = !pastLinkIds || liveLinks?.key === pastLinkIds;
+    for (const n of doc?.nodes ?? []) {
+      const kind = loggable(n);
+      if (!kind) continue;
+      if (kind === "task" || kind === "sub") {
+        const sub = kind === "sub" ? parseSubId(n.id) : null;
+        const t = tasksByIdRef.current.get(sub ? `${TASK_PREFIX}${sub.taskId}` : n.id);
+        if (!t) continue;
+        const rel = sub?.rel ?? "";
+        const row = entries.find((e) => e.folder === t.folder && (e.sub ?? "") === rel);
+        m.set(n.id, mk(row, lastDays ? (lastDays.get(`${t.folder}\u0001${rel}`) ?? null) : undefined));
         continue;
       }
-      const rows = d.day === dayLog.day ? (s.ready ? dayLog.entries : undefined) : pastRows.get(d.day);
-      if (rows === undefined) m.set(id, { state: "loading", at: null });
-      else if (rows === null) m.set(id, { state: "ok", at: null });
-      else {
-        const row = rows.find((r) => r.id === d.entry);
-        m.set(id, row ? { state: "ok", at: row.at } : { state: "gone", at: null });
-      }
+      if (kind === "memo" && !memoLine(n.text).title) continue;
+      if (kind === "check" && !checkOf(n)?.items.length) continue;
+      const links = logOf(n);
+      const row = links
+        .filter((l) => l.day === dayLog.day)
+        .map((l) => entries.find((e) => e.id === l.entry))
+        .find((e): e is DayEntry => !!e);
+      const pastDays = links.filter((l) => l.day < dayLog.day);
+      const past = !pastDays.length
+        ? null
+        : !linksReady
+          ? undefined
+          : ([...pastDays].reverse().find((l) => liveLinks?.ids.has(l.entry))?.day ?? null);
+      m.set(n.id, mk(row, past));
     }
     return m;
-  }, [inlineCards, dayLog, pastRows, s.ready]);
-  const inlineStates = useMemo(() => new Map([...inlineInfo].map(([k, v]) => [k, v.state])), [inlineInfo]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc?.nodes, dayLog, lastDays, liveLinks, pastLinkIds, s.ready, live]);
 
   const onHover = (id: string | null) => {
     window.clearTimeout(tipTimer.current);
@@ -544,16 +624,15 @@ export default function Board() {
     update({ ...d, edges: d.edges.map((x) => (x.id === e.id ? { ...x, fromEnd: nf, toEnd: nt } : x)) });
   };
 
-  const tasksById = useMemo(() => new Map(live.map((t) => [taskNodeId(t), t])), [live]);
   const counts = useMemo(() => {
     let run = 0;
     let hold = 0;
-    for (const t of live) {
+    for (const t of liveShown) {
       if (normalizeStatus(t.status) === "on-hold") hold++;
       else run++;
     }
     return { run, hold };
-  }, [live]);
+  }, [liveShown]);
   const dimmed = (t: TaskMeta) =>
     !matches(t, query.trim()) || (filter !== "all" && normalizeStatus(t.status) !== filter);
 
@@ -573,7 +652,7 @@ export default function Board() {
     const d = docRef.current;
     if (!d) return;
     begin();
-    update(relayout(d, live));
+    update(relayout(d, liveShown));
     s.toast("카테고리별로 다시 배치했습니다", "메모 · 영역 · 선은 그대로 — Ctrl+Z 로 되돌립니다", TOAST.info, {
       action: { label: "되돌리기", run: undo },
     });
@@ -641,7 +720,8 @@ export default function Board() {
 
   /** 서브업무 만들기 — 업무 폴더에 md 를 만들고 보드에 놓는다. 보드에 남는다. */
   const createSub = async (t: TaskMeta, rel: string) => {
-    const made = await useStore.getState().createTaskNote(t.folder, rel);
+    // 보드에서 만든 서브업무는 오늘의 한일에 남기지 않는다 — 등록은 우클릭으로.
+    const made = await useStore.getState().createTaskNote(t.folder, rel, { log: false });
     if (!made) return false;
     showSub(t, made, true);
     s.toast("서브업무를 만들었습니다", made, TOAST.ok, {
@@ -763,7 +843,7 @@ export default function Board() {
     flash([card.id]);
   };
 
-  const openDetail = (id: string) => {
+  const openDetail = (id: string, register = false) => {
     const n = docRef.current?.nodes.find((x) => x.id === id);
     const d = n && inlineOf(n);
     if (!d || broken) return;
@@ -774,7 +854,7 @@ export default function Board() {
     window.clearTimeout(tipTimer.current);
     setTip(null);
     setMenu(null);
-    setDetail(id);
+    setDetail({ id, register });
   };
 
   /**
@@ -790,46 +870,223 @@ export default function Board() {
     if (cur) update(fix(cur));
   };
 
-  /** 상세 입력 저장 — 기록이 있으면 그 줄을 고치고, 없거나 지워졌으면 오늘 날짜로 새로 남긴다. */
-  const saveInline = async (id: string, vals: Record<string, string>, note: string): Promise<boolean> => {
+  /**
+   * 상세 입력 저장 — 카드에 적는다. 오늘 등록한 카드면 오늘의 같은 줄도 고치고, `log` 면(그리고 오늘 줄이 없으면) 오늘
+   * 날짜로 새로 남긴다. 지난 날의 줄은 건드리지 않는다.
+   */
+  const saveInline = async (id: string, vals: Record<string, string>, note: string, log: boolean): Promise<boolean> => {
     const node = docRef.current?.nodes.find((n) => n.id === id);
     const data = node && inlineOf(node);
     const tpl = data && useInline.getState().templates.find((t) => t.id === data.tpl);
     if (!data || !tpl || broken) return false;
     const inl = useInline.getState();
+    const r = regInfo.get(id);
     let row: DayEntry | null = null;
-    if (data.entry !== null && inlineInfo.get(id)?.state !== "gone") {
-      const r = await inl.edit(data.entry, tpl.id, vals, note);
-      if (r === null) return false;
-      if (r === "gone") s.toast("남긴 기록이 지워져 있었습니다", "오늘 날짜로 새로 남깁니다", TOAST.warn);
-      else row = r;
+    if (r?.kind === "today") {
+      const res = await inl.edit(r.entry, tpl.id, vals, note);
+      if (res === null) return false;
+      if (res !== "gone") row = res;
+      else if (!log) s.toast("오늘의 기록이 지워져 있었습니다", "카드에만 적었습니다 — 우클릭으로 다시 등록합니다", TOAST.warn);
     }
-    if (!row) row = await inl.record(tpl.id, vals, { body: note });
-    if (!row) return false;
+    if (!row && log) {
+      row = await inl.record(tpl.id, vals, { body: note });
+      if (!row) return false;
+    }
     const done = row;
-    patchEverywhere(id, (n) => withInline(n, { tpl: tpl.id, vals, note, entry: done.id, day: done.day }, tpl));
+    patchEverywhere(id, (n) => {
+      const next = withInline(n, { ...data, tpl: tpl.id, vals, note }, tpl);
+      return done ? withLog(next, { day: done.day, entry: done.id }) : next;
+    });
     return true;
   };
 
-  /** 메모 → 오늘의 한일 한 줄(첫 줄 = 제목, 나머지 = 내용). 같은 제목이 이미 오늘 있으면 먼저 묻는다. */
-  const memoToToday = async (id: string, force = false) => {
+  /** 카드에 오늘의 한일 링크를 단다 — 되돌리기 판 전체에(되돌리기가 링크를 끊으면 다시 등록이 두 줄이 된다). */
+  const linkLog = (id: string, row: DayEntry) => patchEverywhere(id, (n) => withLog(n, { day: row.day, entry: row.id }));
+
+  const registered = (title: string, row: DayEntry, body?: string) =>
+    s.toast("오늘의 한일에 등록했습니다", body ? `${title} — 나머지는 내용으로` : title, TOAST.ok, {
+      action: { label: "되돌리기", run: () => useStore.getState().dropEntry(row.id) },
+    });
+
+  /**
+   * [오늘의 한일로 등록] — 업무 · 서브업무는 그 업무 폴더에 이어진 줄(서브업무는 `업무 › 서브` 줄 따로), 메모 · 체크리스트는
+   * 자유 줄(첫 줄 · 제목이 제목, 나머지가 내용), 인라인 카드는 인라인 기록(빈 칸이 있으면 상세 입력을 등록으로 연다).
+   * 메모 · 체크리스트 · 인라인 카드는 그 줄을 링크로 든다.
+   */
+  const regToday = async (id: string, force = false) => {
     const n = docRef.current?.nodes.find((x) => x.id === id);
-    const line = memoLine(n?.text);
-    if (!line.title) return;
+    const kind = n && loggable(n);
+    if (!n || !kind) return;
     const st = useStore.getState();
+    if (kind === "task" || kind === "sub") {
+      const sub = kind === "sub" ? parseSubId(id) : null;
+      const t = tasksById.get(sub ? `${TASK_PREFIX}${sub.taskId}` : id);
+      if (!t) return;
+      const title = sub ? subLineTitle(t.title, subTitle(sub.rel)) : t.title;
+      const row = await st.registerToday(t.folder, title, sub?.rel ?? null);
+      if (row) registered(title, row);
+      return;
+    }
+    if (kind === "inline") {
+      const data = inlineOf(n);
+      const tpl = data && tplById.get(data.tpl);
+      if (!data || !tpl) return;
+      const full = parsePattern(tpl.pattern).fields.every((f) => (data.vals[f.name] ?? "").trim());
+      if (!full) {
+        openDetail(id, true);
+        return;
+      }
+      const row = await useInline.getState().record(tpl.id, data.vals, { body: data.note });
+      if (row) linkLog(id, row);
+      return;
+    }
+    const chk = kind === "check" ? checkOf(n) : null;
+    const line = chk ? checkLine(chk) : memoLine(n.text);
+    if (!line.title) return;
     const dup =
-      st.dayLog.day === today() && st.dayLog.entries.some((e) => !e.folder && !e.tplId && e.title.trim() === line.title);
+      kind === "memo" &&
+      st.dayLog.day === today() &&
+      st.dayLog.entries.some((e) => !e.folder && !e.tplId && e.title.trim() === line.title);
     if (dup && !force) {
-      st.toast("이미 오늘의 한일에 있습니다", line.title, TOAST.muted, {
-        action: { label: "그래도 남기기", run: () => void memoToToday(id, true) },
+      st.toast("같은 제목이 이미 오늘의 한일에 있습니다", line.title, TOAST.muted, {
+        action: { label: "그래도 등록", run: () => void regToday(id, true) },
       });
       return;
     }
     const row = await st.recordTodayLine(line.title, line.body);
     if (!row) return;
-    st.toast("오늘의 한일에 남겼습니다", line.body ? `${line.title} — 나머지 줄은 내용으로` : line.title, TOAST.ok, {
-      action: { label: "되돌리기", run: () => useStore.getState().dropEntry(row.id) },
+    linkLog(id, row);
+    registered(line.title, row, line.body);
+  };
+
+  /** [오늘의 한일에서 제거] — 오늘 줄만(6초 되돌리기). 지난 날의 줄은 지우지 않는다. 카드의 링크는 남긴다. */
+  const unregToday = (id: string) => {
+    const r = regInfo.get(id);
+    if (r?.kind === "today") useStore.getState().dropEntry(r.entry, { undo: true });
+  };
+
+  /** 노드 하나를 고친다(되돌리기 지점 하나). 바뀐 것이 없으면 아무것도 하지 않는다. */
+  const patchNodes = (ids: string[], f: (n: CanvasNode) => CanvasNode) => {
+    const d = docRef.current;
+    if (!d || broken) return;
+    const set = new Set(ids);
+    let changed = false;
+    const nodes = d.nodes.map((n) => {
+      if (!set.has(n.id)) return n;
+      const next = f(n);
+      if (JSON.stringify(next) !== JSON.stringify(n)) changed = true;
+      return next;
     });
+    if (!changed) return;
+    begin();
+    update({ ...d, nodes });
+  };
+
+  const setDue = (id: string, due: string | null) => patchNodes([id], (n) => withDue(n, due));
+
+  /** 메모 글자 — 고른 것 중 메모에만. */
+  const setTextStyle = (ids: string[], patch: Partial<TextStyle>) =>
+    patchNodes(
+      ids.filter((id) => {
+        const n = docRef.current?.nodes.find((x) => x.id === id);
+        return !!n && isMemo(n);
+      }),
+      (n) => withTextStyle(n, patch),
+    );
+
+  /** 그림 카드의 주소 — Vault 전체가 asset 스코프다. Tauri 밖(브라우저 미리보기)에서는 그리지 못한다. */
+  const imageSrc = useCallback(
+    (file: string) => {
+      try {
+        return convertFileSrc(joinPath(vault, file));
+      } catch {
+        return "";
+      }
+    },
+    [vault],
+  );
+
+  /** [원래 비율로] — 그림의 원래 비율로 높이를 맞춘다(넓이는 그대로). */
+  const imageNatural = (id: string) => {
+    const n = docRef.current?.nodes.find((x) => x.id === id);
+    if (!n?.file || broken) return;
+    const file = n.file;
+    const im = new Image();
+    im.onload = () => {
+      if (!im.naturalWidth || !im.naturalHeight) return;
+      patchNodes([id], (cur) => ({ ...cur, height: Math.max(24, Math.round((cur.width * im.naturalHeight) / im.naturalWidth)) }));
+    };
+    im.onerror = () => s.toast("그림을 읽지 못했습니다", file, TOAST.warn);
+    im.src = imageSrc(file);
+  };
+
+  /** 클립보드의 그림 — `업무 보드 이미지/` 에 저장하고 그 자리에 놓는다(긴 변 480 까지 줄여서). */
+  const onPasteImage = async (img: ClipImage, at: { x: number; y: number }) => {
+    if (broken) {
+      s.toast("보드 파일이 깨져 있어 그림을 붙이지 않습니다", broken, TOAST.warn);
+      return;
+    }
+    try {
+      const bytes = new Uint8Array(await img.file.arrayBuffer());
+      const file = await api.saveBoardImage(vault, img.ext, bytes);
+      const size = await naturalSize(img.file);
+      const n = imageNode(file, at, imageSize(size.w, size.h));
+      const d = docRef.current;
+      if (!d) return;
+      begin();
+      update({ ...d, nodes: [...d.nodes, n] });
+      setSel([n.id]);
+      flash([n.id]);
+    } catch (e) {
+      s.fail(e, "그림을 붙이지 못했습니다");
+    }
+  };
+
+  // -- 숨기기 ----------------------------------------------------------------------
+  const hideTaskNow = (t: TaskMeta) => {
+    const d = docRef.current;
+    if (!d || broken) return;
+    const next = hideTask(d, t.id, t.title, nowStamp());
+    if (next === d) return;
+    begin();
+    update(next);
+    setSelState([]);
+    s.toast("업무를 보드에서 숨겼습니다", `${t.title} — 머리띠의 [숨김] 에서 다시 가져옵니다`, TOAST.info, {
+      action: { label: "되돌리기", run: undo },
+    });
+  };
+
+  const hideCategoryNow = (groupId: string) => {
+    const d = docRef.current;
+    const g = d?.nodes.find((n) => n.id === groupId);
+    const key = g ? catKeyOf(g) : null;
+    if (!d || !g || key === null || broken) return;
+    const name = key ? (g.label ?? key) : catLabel(null);
+    const next = hideCategory(d, key, name, live, nowStamp());
+    if (next === d) return;
+    begin();
+    update(next);
+    setSelState([]);
+    s.toast("카테고리를 보드에서 숨겼습니다", `${name} — 머리띠의 [숨김] 에서 다시 가져옵니다`, TOAST.info, {
+      action: { label: "되돌리기", run: undo },
+    });
+  };
+
+  /** 숨긴 것을 보드로 — 하나 또는 전부. 가져온 것은 한 번 빛난다. */
+  const unhideNow = (items: { kind: HiddenKind; key: string }[]) => {
+    const d = docRef.current;
+    if (!d || broken || !items.length) return;
+    const back = new Set(
+      hiddenOf(d)
+        .filter((h) => items.some((x) => x.kind === h.kind && x.key === h.key))
+        .flatMap((h) => h.nodes.map((n) => n.id)),
+    );
+    let next = d;
+    for (const x of items) next = unhide(next, x.kind, x.key);
+    if (next === d) return;
+    begin();
+    update(next);
+    flash([...back].filter((id) => next.nodes.some((n) => n.id === id)));
   };
 
   const onMenu = (target: MenuTarget, client: { x: number; y: number }, at: { x: number; y: number }) => {
@@ -842,7 +1099,8 @@ export default function Board() {
   const act: BoardMenuActions = {
     openTask,
     setHighlight: (t, on) => void s.setHighlight(t.folder, on),
-    setStatus: (t, k) => void s.setStatusOf(t.folder, k),
+    // 보드에서 바꾼 상태는 오늘의 한일에 남기지 않는다 — 등록은 우클릭으로.
+    setStatus: (t, k) => void s.setStatusOf(t.folder, k, { log: false }),
     changeCategory: (t, at) => popAt("category", t, new DOMRect(at.x, at.y, 0, 0)),
     createSub,
     showSub,
@@ -867,8 +1125,15 @@ export default function Board() {
       useInline.getState().setTab("inline");
       s.setScreen("templates");
     },
-    inlineDetail: openDetail,
-    memoToToday: (id) => void memoToToday(id),
+    inlineDetail: (id) => openDetail(id),
+    regToday: (id) => void regToday(id),
+    unregToday,
+    setDue,
+    setTextStyle,
+    addCheck: (at, mode) => handle.current?.addCheckAt(at, mode),
+    hideTask: hideTaskNow,
+    hideCategory: hideCategoryNow,
+    imageNatural,
     setInkWidth,
     paintNodes: (sel, c) => tintNodes(sel, null, c),
     removeMany,
@@ -893,11 +1158,17 @@ export default function Board() {
   const selInks = doc.nodes.filter((n) => isInk(n) && selLive.includes(n.id));
   const showInk = tool === "pen" || selInks.length > 0;
   const inkNow = selInks.length && selInks.every((n) => inkWidthOf(n) === inkWidthOf(selInks[0])) ? inkWidthOf(selInks[0]) : selInks.length ? -1 : inkWidth;
-  const detailNode = detail ? doc.nodes.find((n) => n.id === detail) : undefined;
+  const detailNode = detail ? doc.nodes.find((n) => n.id === detail.id) : undefined;
   const detailData = detailNode ? inlineOf(detailNode) : null;
   const detailTpl = detailData ? tplById.get(detailData.tpl) : undefined;
   const tipNode = tip && !menuNow && !detail ? doc.nodes.find((n) => n.id === tip.id) : undefined;
   const tipData = tipNode ? inlineOf(tipNode) : null;
+  const selMemos = doc.nodes.filter((n) => selLive.includes(n.id) && isMemo(n));
+  const showText = selMemos.length > 0 && selMemos.length === selLive.length;
+  const textNow: TextStyle | null = showText ? textStyleOf(selMemos[0]) : null;
+  const sameSize = showText && selMemos.every((n) => textStyleOf(n).size === textNow!.size);
+  const sameColor = showText && selMemos.every((n) => textStyleOf(n).color === textNow!.color);
+  const hiddenList = visibleHidden(hiddenOf(doc), s.tasks, live);
   const curColor = edgeLive
     ? doc.edges.find((e) => e.id === edgeLive)?.color
     : one
@@ -992,6 +1263,7 @@ export default function Board() {
             label="자유선 굵기"
           />
         )}
+
         <div role="radiogroup" aria-label="색" style={{ display: "flex", alignItems: "center", gap: 3 }}>
           <Swatch on={!curColor} onClick={() => paint(undefined)} title="기본 색" />
           {Object.entries(PRESETS).map(([k, c]) => (
@@ -1013,6 +1285,13 @@ export default function Board() {
         </Bar>
         <Bar onClick={rearrange} off={!!broken} title="업무 카드를 카테고리별 열로 다시 놓는다 — 메모 · 영역 · 선은 그대로">
           다시 배치
+        </Bar>
+        <Bar
+          onClick={() => setHiddenOpen((v) => !v)}
+          on={hiddenOpen}
+          title="숨긴 업무 · 카테고리 — 보드로 다시 가져온다"
+        >
+          숨김 {hiddenList.length}
         </Bar>
         <Bar onClick={() => void openInObsidian()} title={`${BOARD_FILE} 을 Obsidian 캔버스로 연다`}>
           Obsidian
@@ -1065,11 +1344,31 @@ export default function Board() {
           }
           renderInline={(n) => {
             const d = inlineOf(n);
-            return d ? <InlineCard tpl={tplById.get(d.tpl)} data={d} state={inlineStates.get(n.id) ?? "draft"} /> : null;
+            return d ? <InlineCard tpl={tplById.get(d.tpl)} data={d} /> : null;
           }}
-          onInlineDetail={openDetail}
+          onInlineDetail={(id) => openDetail(id)}
           onHover={onHover}
+          reg={regInfo}
+          imageSrc={imageSrc}
+          onPasteImage={(img, at) => void onPasteImage(img, at)}
         />
+        {showText && textNow && (
+          // 메모만 고른 채 — 글자 크기 · 색. 머리띠에 두면 줄이 넘어 캔버스가 밀리므로 캔버스 위에 띄운다.
+          <TextBar
+            style={textNow}
+            sameSize={sameSize}
+            sameColor={sameColor}
+            onStyle={(patch) => setTextStyle(selMemos.map((n) => n.id), patch)}
+          />
+        )}
+        {hiddenOpen && (
+          <HiddenPanel
+            list={hiddenList}
+            broken={!!broken}
+            onUnhide={unhideNow}
+            onClose={() => setHiddenOpen(false)}
+          />
+        )}
         {!live.length && !doc.nodes.length && (
           <div
             style={{
@@ -1163,7 +1462,7 @@ export default function Board() {
           doc={doc}
           tasks={tasksById}
           templates={templates}
-          inlineInfo={inlineStates}
+          reg={regInfo}
           broken={!!broken}
           onClose={() => setMenu(null)}
           act={act}
@@ -1174,17 +1473,17 @@ export default function Board() {
           rect={tip.rect}
           tpl={tplById.get(tipData.tpl)}
           data={tipData}
-          state={inlineStates.get(tip.id) ?? "draft"}
-          at={inlineInfo.get(tip.id)?.at ?? null}
+          reg={regInfo.get(tip.id) ?? { kind: "loading" }}
         />
       )}
       {detail && detailData && detailTpl && (
         <InlineDetailModal
-          key={detail}
+          key={detail.id}
           tpl={detailTpl}
           data={detailData}
-          state={inlineStates.get(detail) ?? "draft"}
-          onSave={(vals, note) => saveInline(detail, vals, note)}
+          reg={regInfo.get(detail.id) ?? { kind: "none" }}
+          register={detail.register}
+          onSave={(vals, note, log) => saveInline(detail.id, vals, note, log)}
           onClose={() => {
             setDetail(null);
             boxRef.current?.focus({ preventScroll: true });
@@ -1203,7 +1502,7 @@ export default function Board() {
                 aria-checked={on}
                 onClick={() => {
                   setPop(null);
-                  if (!on) void s.setStatusOf(pop.t.folder, k);
+                  if (!on) void s.setStatusOf(pop.t.folder, k, { log: false });
                 }}
                 style={{
                   display: "flex",
@@ -1288,6 +1587,8 @@ function edgeDesc(doc: CanvasDoc, id: string, tasks: Map<string, TaskMeta>): str
     const t = tasks.get(n.id);
     if (t) return t.title;
     if (isInk(n)) return "자유선";
+    const chk = checkOf(n);
+    if (chk) return `체크리스트 “${chk.title || chk.items[0]?.text || ""}”`;
     if (n.type === "text") {
       const line = (n.text ?? "").split(/\r?\n/).find((l) => l.trim())?.trim() ?? "";
       return line ? `메모 “${line.length > 16 ? `${line.slice(0, 16)}…` : line}”` : "빈 메모";
@@ -1302,12 +1603,26 @@ function edgeDesc(doc: CanvasDoc, id: string, tasks: Map<string, TaskMeta>): str
 
 // ---- 머리띠 부품 ------------------------------------------------------------------
 
-function Bar({ onClick, title, off, children }: { onClick: () => void; title?: string; off?: boolean; children: React.ReactNode }) {
+function Bar({
+  onClick,
+  title,
+  off,
+  on,
+  children,
+}: {
+  onClick: () => void;
+  title?: string;
+  off?: boolean;
+  /** 켜 둔 단추(패널이 열려 있다). */
+  on?: boolean;
+  children: React.ReactNode;
+}) {
   return (
     <Box
       role="button"
       tabIndex={off ? -1 : 0}
       aria-disabled={off || undefined}
+      aria-pressed={on}
       title={title}
       onClick={() => {
         if (!off) onClick();
@@ -1324,11 +1639,11 @@ function Bar({ onClick, title, off, children }: { onClick: () => void; title?: s
         padding: "0 9px",
         display: "flex",
         alignItems: "center",
-        border: "1px solid #ddd8cf",
+        border: `1px solid ${on ? "#9db4e6" : "#ddd8cf"}`,
         borderRadius: 5,
-        background: "#fff",
+        background: on ? "#eef3fd" : "#fff",
         fontSize: 12,
-        color: off ? "#b5afa2" : "#4e4a43",
+        color: off ? "#b5afa2" : on ? "#2f5cbb" : "#4e4a43",
         cursor: off ? "default" : "pointer",
         whiteSpace: "nowrap",
         userSelect: "none",
@@ -1432,5 +1747,261 @@ function Swatch({ on, color, onClick, title }: { on: boolean; color?: string; on
       }}
       hover={{ transform: "scale(1.12)" }}
     />
+  );
+}
+
+/** 메모 글자 막대 — 크기 네 단계와 글자 색. 고른 메모 전체에 칠한다(되돌릴 수 있다). */
+function TextBar({
+  style,
+  sameSize,
+  sameColor,
+  onStyle,
+}: {
+  style: TextStyle;
+  sameSize: boolean;
+  sameColor: boolean;
+  onStyle: (patch: Partial<TextStyle>) => void;
+}) {
+  const chip = (key: string, on: boolean, title: string, onClick: () => void, body: React.ReactNode, extra?: React.CSSProperties) => (
+    <Box
+      key={key}
+      role="radio"
+      aria-checked={on}
+      aria-label={title}
+      title={title}
+      tabIndex={0}
+      onClick={onClick}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClick();
+        }
+      }}
+      className="cf-focus"
+      style={{
+        height: 22,
+        minWidth: 22,
+        padding: "0 3px",
+        boxSizing: "border-box",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        borderRadius: 4,
+        border: `1px solid ${on ? "#3a6fd8" : "#ece8e0"}`,
+        background: on ? "#eef3fd" : "#fff",
+        fontWeight: 700,
+        cursor: "pointer",
+        userSelect: "none",
+        ...extra,
+      }}
+      hover={on ? undefined : { background: "#f4f1ec" }}
+    >
+      {body}
+    </Box>
+  );
+  return (
+    <div
+      onMouseDown={(e) => e.stopPropagation()}
+      style={{
+        position: "absolute",
+        left: "50%",
+        top: 10,
+        transform: "translateX(-50%)",
+        zIndex: 15,
+        display: "flex",
+        alignItems: "center",
+        gap: 4,
+        padding: "4px 8px",
+        background: "#fff",
+        border: "1px solid #e2ddd3",
+        borderRadius: 7,
+        boxShadow: "0 2px 8px rgba(35,33,30,.10)",
+        animation: "cfFadeIn 120ms linear",
+      }}
+    >
+      <span style={{ fontSize: 11.5, color: "#6a665e", marginRight: 2 }}>메모 글자</span>
+      <div role="radiogroup" aria-label="메모 글자 크기" style={{ display: "flex", gap: 3 }}>
+        {TEXT_SIZES.map((t) =>
+          chip(
+            t.key,
+            sameSize && style.size === t.key,
+            `${t.label} (${t.px}px)`,
+            () => onStyle({ size: t.key }),
+            "가",
+            { fontSize: Math.min(15, t.px), color: "#4e4a43" },
+          ),
+        )}
+      </div>
+      <span aria-hidden style={{ width: 1, height: 16, background: "#e2ddd3", margin: "0 3px" }} />
+      <div role="radiogroup" aria-label="메모 글자 색" style={{ display: "flex", gap: 3 }}>
+        {[null, ...Object.keys(TEXT_COLORS)].map((k) =>
+          chip(
+            k ?? "base",
+            sameColor && style.color === k,
+            k ? `글자 ${TEXT_COLORS[k].name}` : "기본 글자색",
+            () => onStyle({ color: k }),
+            "가",
+            { fontSize: 12, color: k ? TEXT_COLORS[k].fg : "#3a3630" },
+          ),
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 글자 서식을 받는 메모 — 텍스트 노드 중 인라인 · 체크리스트 카드가 아닌 것. */
+function isMemo(n: CanvasNode): boolean {
+  return n.type === "text" && !isInlineNode(n) && !isCheckNode(n) && !isImageNode(n);
+}
+
+/** 그림의 원래 크기 — 못 읽으면 0(그러면 기본 크기로 놓는다). */
+function naturalSize(f: Blob): Promise<{ w: number; h: number }> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(f);
+    const im = new Image();
+    const done = (w: number, h: number) => {
+      URL.revokeObjectURL(url);
+      resolve({ w, h });
+    };
+    im.onload = () => done(im.naturalWidth, im.naturalHeight);
+    im.onerror = () => done(0, 0);
+    im.src = url;
+  });
+}
+
+// ---- 숨긴 목록 ------------------------------------------------------------------
+
+interface HiddenRow {
+  kind: HiddenKind;
+  key: string;
+  label: string;
+  /** 업무: 카테고리 · 상태. 카테고리: 업무 몇 개. */
+  sub: string;
+  at: string;
+}
+
+/**
+ * 패널에 보일 숨긴 항목 — 완료 · 보관된 업무는 빼고(목록이 걷기 전이라도), 카테고리는 지금 그 카테고리 업무 개수와 함께.
+ */
+function visibleHidden(list: HiddenEntry[], tasks: TaskMeta[], live: TaskMeta[]): HiddenRow[] {
+  const liveIds = new Set(live.map((t) => t.id));
+  const known = new Map(tasks.map((t) => [t.id, t]));
+  const out: HiddenRow[] = [];
+  for (const h of list) {
+    if (h.kind === "task") {
+      const t = known.get(h.key);
+      if (t && !liveIds.has(t.id)) continue;
+      out.push({
+        kind: "task",
+        key: h.key,
+        label: t?.title ?? h.label,
+        sub: t ? `${catLabel(t.category)} · ${statusOf(t.status).label}` : "목록에 없는 업무",
+        at: h.at,
+      });
+    } else {
+      const n = live.filter((t) => topCategory(t.category).toLowerCase() === h.key).length;
+      out.push({ kind: "cat", key: h.key, label: h.label || catLabel(null), sub: n ? `업무 ${n}개` : "업무 없음", at: h.at });
+    }
+  }
+  return out;
+}
+
+/** 숨긴 목록 — 캔버스 오른쪽 위에 붙는 패널. 항목마다 [보드로 가져오기], 맨 위에 [모두 가져오기]. */
+function HiddenPanel({
+  list,
+  broken,
+  onUnhide,
+  onClose,
+}: {
+  list: HiddenRow[];
+  broken: boolean;
+  onUnhide: (items: { kind: HiddenKind; key: string }[]) => void;
+  onClose: () => void;
+}) {
+  return (
+    <div
+      role="dialog"
+      aria-label="숨긴 업무 · 카테고리"
+      onMouseDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          onClose();
+        }
+      }}
+      style={{
+        position: "absolute",
+        top: 10,
+        right: 12,
+        width: 290,
+        maxHeight: "calc(100% - 70px)",
+        display: "flex",
+        flexDirection: "column",
+        background: "#fff",
+        border: "1px solid #ddd8cf",
+        borderRadius: 8,
+        boxShadow: "0 10px 28px rgba(35,33,30,.16)",
+        zIndex: 20,
+        animation: "cfFadeIn 120ms linear",
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "9px 10px 8px 12px", borderBottom: "1px solid #f0ede7" }}>
+        <span style={{ fontSize: 13, fontWeight: 600, color: "#23211e" }}>숨긴 목록</span>
+        <span style={{ fontSize: 11.5, color: "#8a857c" }}>{list.length}</span>
+        <div style={{ flex: 1 }} />
+        {list.length > 1 && (
+          <Bar onClick={() => onUnhide(list.map((r) => ({ kind: r.kind, key: r.key })))} off={broken} title="숨긴 것을 모두 보드로 가져온다">
+            모두 가져오기
+          </Bar>
+        )}
+        <Bar onClick={onClose} title="닫기 (Esc)">
+          ×
+        </Bar>
+      </div>
+      <div style={{ overflowY: "auto", padding: 4 }}>
+        {!list.length && (
+          <div style={{ padding: "14px 10px", fontSize: 12, lineHeight: 1.6, color: "#8a857c" }}>
+            숨긴 업무가 없습니다 — 업무 카드나 카테고리 영역을 우클릭해 보드에서 숨길 수 있습니다. 숨긴 업무를 완료하면 목록에서
+            빠집니다.
+          </div>
+        )}
+        {list.map((r) => (
+          <div
+            key={`${r.kind}:${r.key}`}
+            style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 8px", borderRadius: 5 }}
+          >
+            <span
+              style={{
+                flex: "0 0 auto",
+                fontSize: 10,
+                fontWeight: 600,
+                padding: "0 5px",
+                lineHeight: "16px",
+                borderRadius: 3,
+                color: r.kind === "cat" ? "#6a665e" : "#2f5cbb",
+                background: r.kind === "cat" ? "#f0ede7" : "#eef3fd",
+              }}
+            >
+              {r.kind === "cat" ? "카테고리" : "업무"}
+            </span>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div
+                title={r.label}
+                style={{ fontSize: 12.5, color: "#23211e", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+              >
+                {r.label}
+              </div>
+              <div style={{ fontSize: 11, color: "#8a857c", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {r.sub}
+                {r.at ? ` · ${r.at.slice(5, 16).replace("T", " ")} 숨김` : ""}
+              </div>
+            </div>
+            <Bar onClick={() => onUnhide([{ kind: r.kind, key: r.key }])} off={broken} title="보드로 가져오기 — 숨길 때의 자리로">
+              가져오기
+            </Bar>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }

@@ -1,8 +1,10 @@
 /**
  * 업무 보드의 인라인 템플릿 카드 — 상세 입력 대화상자(`InlineDetailModal`)와 머문 툴팁(`InlineTip`).
  *
- * 카드는 칸이 빈 채로 놓이고, [상세 입력] 에서 칸 값과 상세 내용을 채워 저장하는 순간 오늘의 한일 인라인 기록이
- * 된다(그 줄 id 를 카드가 든다). 다시 열면 [상세 수정] — 같은 줄을 고친다. 저장은 `Board` 가 맡는다(`onSave`).
+ * 카드는 칸이 빈 채로 놓인다. [상세 입력] 의 [저장] 은 카드에만 적는다 — 미래의 할 일로 예정해 두는 카드라 칸이
+ * 비어 있어도 된다. 오늘의 한일에는 [저장 · 오늘의 한일로 등록](칸이 다 차야 한다)이나 우클릭 → [오늘의 한일로 등록]
+ * 으로만 남는다(그 줄 id 를 카드가 든다). 오늘 등록한 카드를 다시 열면 [고치기] — 오늘의 같은 줄도 고친다. 지난 날의
+ * 줄은 건드리지 않는다. 저장은 `Board` 가 맡는다(`onSave`).
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as RKE } from "react";
 import * as api from "../lib/api";
@@ -12,36 +14,44 @@ import { checkValue, missingFields, parsePattern, recentValues, render, type Inl
 import { Box, Input, TextArea } from "../lib/ui";
 import { Modal } from "../modals/Modal";
 import { useStore } from "../store/useStore";
-import { shortDay, type InlineState } from "./BoardCards";
+import { shortDay, type RegState } from "./BoardCards";
 
 const BLUE = "#2f5cbb";
 // 테두리는 줄여 쓰기(`border`) 하나로만 — 겉 스타일과 섞어 쓰면 React 가 다시 그릴 때 어긋난다.
 const focusStyle = { border: "1px solid #3a6fd8", boxShadow: "0 0 0 3px rgba(58,111,216,.12)" };
 
-/** 기록 상태 한 줄 — 툴팁과 대화상자의 머리가 같이 쓴다. */
-export function inlineStatusLine(state: InlineState, data: InlineData, at: string | null): string {
-  if (state === "ok") return `오늘의 한일 · ${shortDay(data.day)}${at ? ` ${at}` : ""}에 기록`;
-  if (state === "gone") return "남긴 기록이 지워졌습니다 — 상세 입력을 저장하면 오늘 날짜로 다시 남깁니다";
-  if (state === "loading") return "기록 확인 중…";
-  return "기록 전 — 우클릭 → 상세 입력";
+/** 등록 상태 한 줄 — 툴팁과 대화상자의 머리가 같이 쓴다. */
+export function inlineStatusLine(reg: RegState): string {
+  if (reg.kind === "today") return `오늘의 한일에 등록 · ${reg.at}${reg.past ? ` — 지난 기록 ${shortDay(reg.past)} 도 있다` : ""}`;
+  if (reg.kind === "past") return `지난 한일 ${shortDay(reg.day)} 에 남겼다 — 오늘은 등록 전`;
+  if (reg.kind === "loading") return "기록 확인 중…";
+  return "오늘의 한일 등록 전 — 우클릭 → 오늘의 한일로 등록";
 }
 
 /**
- * 상세 입력 · 수정 — 칸마다 한 줄(고르는 칸은 고르기, 나머지는 최근 값 자동완성), 문장 미리보기, 상세 내용. 빈 칸이
- * 있으면 저장 대신 흔든다. Enter(글 칸) · Ctrl+Enter(어디서나) = 저장, Esc = 닫기.
+ * 상세 입력 · 수정 — 칸마다 한 줄(고르는 칸은 고르기, 나머지는 최근 값 자동완성), 문장 미리보기, 상세 내용.
+ *
+ * - 오늘 등록 전: [저장](카드에만 — 빈 칸이 있어도 된다) · [저장 · 오늘의 한일로 등록](빈 칸이 있으면 흔든다).
+ * - 오늘 등록한 카드: [고치기] — 오늘의 같은 줄도 고친다(빈 칸이 있으면 흔든다).
+ *
+ * Enter(글 칸) · Ctrl+Enter(어디서나) = 굵은 단추, Esc = 닫기. 우클릭 → [오늘의 한일로 등록] 에서 열었으면(`register`)
+ * 굵은 단추가 등록이다.
  */
 export function InlineDetailModal({
   tpl,
   data,
-  state,
+  reg,
+  register = false,
   onSave,
   onClose,
 }: {
   tpl: InlineTemplate;
   data: InlineData;
-  state: InlineState;
-  /** 저장 — 성공하면 `true`(대화상자를 닫는다). */
-  onSave: (vals: Record<string, string>, note: string) => Promise<boolean>;
+  reg: RegState;
+  /** 등록하려고 열었다 — 굵은 단추가 [저장 · 오늘의 한일로 등록]. */
+  register?: boolean;
+  /** 저장 — `log` 면 오늘의 한일에도 남긴다. 성공하면 `true`(대화상자를 닫는다). */
+  onSave: (vals: Record<string, string>, note: string, log: boolean) => Promise<boolean>;
   onClose: () => void;
 }) {
   const vault = useStore((s) => s.settings.vault);
@@ -67,16 +77,21 @@ export function InlineDetailModal({
   }, [vault, tpl.id]);
 
   const missing = missingFields(fields, vals);
-  const recorded = data.entry !== null && state !== "gone";
+  /** 오늘 등록한 카드 — 저장이 오늘의 같은 줄도 고친다. */
+  const today = reg.kind === "today";
+  const past = reg.kind === "past" ? reg.day : reg.kind === "today" ? reg.past : null;
   const dirty = note !== data.note || fields.some((f) => (vals[f.name] ?? "") !== (data.vals[f.name] ?? ""));
+  /** Enter · Ctrl+Enter 가 누르는 단추 — 등록하려고 열었으면 등록. */
+  const primaryLog = register && !today;
 
-  const submit = async () => {
+  const submit = async (log: boolean) => {
     if (busy) return;
-    if (missing.length) {
+    // 오늘의 한일에 남는 문장(새로 남기기 · 오늘 줄 고치기)은 칸이 다 차야 한다. 카드에만 적는 저장은 비어도 된다.
+    if ((log || today) && missing.length) {
       setShake((x) => x + 1);
       return;
     }
-    if (recorded && !dirty) {
+    if (!log && !dirty) {
       onClose();
       return;
     }
@@ -84,6 +99,7 @@ export function InlineDetailModal({
     const ok = await onSave(
       Object.fromEntries(fields.map((f) => [f.name, (vals[f.name] ?? "").trim()])),
       note.trim(),
+      log,
     );
     setBusy(false);
     if (ok) onClose();
@@ -99,7 +115,7 @@ export function InlineDetailModal({
       // 칸에서 받았으면 판(바깥 div)이 다시 받지 않게.
       e.preventDefault();
       e.stopPropagation();
-      void submit();
+      void submit(primaryLog);
     }
   };
 
@@ -115,14 +131,13 @@ export function InlineDetailModal({
           </span>
           <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ fontSize: 14, fontWeight: 600, color: TEXT.ink }}>
-              {tpl.name} · {recorded ? "상세 수정" : "상세 입력"}
+              {tpl.name} · {today ? "상세 수정" : "상세 입력"}
             </div>
-            <div style={{ fontSize: 11.5, color: state === "gone" ? TEXT.warn : TEXT.hint, marginTop: 2 }}>
-              {recorded
-                ? "저장하면 오늘의 한일의 같은 기록을 고칩니다(날짜 · 순서는 그대로)"
-                : state === "gone"
-                  ? inlineStatusLine(state, data, null)
-                  : "저장하면 오늘의 한일에 한 줄로 남습니다 — i-WMS 입력 대상"}
+            <div style={{ fontSize: 11.5, color: TEXT.hint, marginTop: 2 }}>
+              {today
+                ? "저장하면 오늘의 한일의 같은 기록도 고칩니다(시각 · 순서는 그대로)"
+                : "[저장] 은 카드에만 — 예정해 둔 일이면 칸을 비워 둬도 됩니다. 등록하면 오늘의 한일에 한 줄로 남습니다(i-WMS 입력 대상)"}
+              {past && ` · 지난 ${shortDay(past)} 기록은 그대로 둡니다`}
             </div>
           </div>
         </div>
@@ -210,7 +225,7 @@ export function InlineDetailModal({
             wordBreak: "break-word",
           }}
         >
-          <div style={{ fontSize: 10.5, color: TEXT.hint, marginBottom: 2 }}>오늘의 한일에 남을 문장</div>
+          <div style={{ fontSize: 10.5, color: TEXT.hint, marginBottom: 2 }}>{today ? "오늘의 한일의 문장" : "등록하면 오늘의 한일에 남을 문장"}</div>
           {render(tpl.pattern, vals)}
         </div>
 
@@ -245,9 +260,20 @@ export function InlineDetailModal({
           </span>
           <div style={{ flex: 1 }} />
           <Btn onClick={onClose}>취소</Btn>
-          <Btn primary off={busy} onClick={() => void submit()}>
-            {busy ? "저장 중…" : recorded ? "고치기" : "저장 · 기록"}
-          </Btn>
+          {today ? (
+            <Btn primary off={busy} onClick={() => void submit(false)}>
+              {busy ? "저장 중…" : "고치기"}
+            </Btn>
+          ) : (
+            <>
+              <Btn primary={!primaryLog} off={busy} onClick={() => void submit(false)}>
+                {busy ? "저장 중…" : "저장"}
+              </Btn>
+              <Btn primary={primaryLog} off={busy} onClick={() => void submit(true)}>
+                저장 · 오늘의 한일로 등록
+              </Btn>
+            </>
+          )}
         </div>
       </div>
     </Modal>
@@ -305,22 +331,19 @@ function Btn({ primary, off, onClick, children }: { primary?: boolean; off?: boo
 }
 
 /**
- * 인라인 카드에 머물면 뜨는 툴팁 — 템플릿 이름, 문장, 칸 값, 상세 내용, 기록 상태. 카드의 오른쪽(모자라면 왼쪽)에
+ * 인라인 카드에 머물면 뜨는 툴팁 — 템플릿 이름, 문장, 칸 값, 상세 내용, 등록 상태. 카드의 오른쪽(모자라면 왼쪽)에
  * 붙는다. 눌러지지 않는다(`pointerEvents: none`).
  */
 export function InlineTip({
   rect,
   tpl,
   data,
-  state,
-  at,
+  reg,
 }: {
   rect: DOMRect;
   tpl: InlineTemplate | undefined;
   data: InlineData;
-  state: InlineState;
-  /** 기록의 시각 `HH:MM`(알면). */
-  at: string | null;
+  reg: RegState;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
@@ -384,9 +407,9 @@ export function InlineTip({
           {data.note.trim()}
         </div>
       )}
-      <div style={{ fontSize: 10.5, color: state === "ok" ? "#2f7d55" : state === "gone" ? TEXT.warn : TEXT.hint }}>
-        {inlineStatusLine(state, data, at)}
-        {state === "ok" && " · 우클릭 → 상세 수정"}
+      <div style={{ fontSize: 10.5, color: reg.kind === "today" ? "#2f7d55" : TEXT.hint }}>
+        {inlineStatusLine(reg)}
+        {reg.kind === "today" && " · 우클릭 → 상세 수정"}
       </div>
     </div>
   );

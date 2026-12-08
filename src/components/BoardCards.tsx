@@ -1,10 +1,11 @@
 /**
- * 업무 보드 카드의 내용 — 업무 카드 · 메모 · 서브업무 · 인라인 템플릿 카드 · 그 밖의 노드 · 선 이름 칸. 껍데기(자리 ·
- * 선택 · 크기 손잡이)와 조작은 `BoardCanvas.tsx` 가 든다.
+ * 업무 보드 카드의 내용 — 업무 카드 · 메모 · 체크리스트 · 그림 · 서브업무 · 인라인 템플릿 카드 · 그 밖의 노드 · 선 이름
+ * 칸, 그리고 카드 위 테두리에 걸치는 작은 표(오늘의 한일 등록 · 예정일). 껍데기(자리 · 선택 · 크기 손잡이)와 조작은
+ * `BoardCanvas.tsx` 가 든다.
  */
-import { useEffect, useMemo, useRef, type MouseEvent as RME } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as RME } from "react";
 import type { TaskMeta } from "../lib/api";
-import type { CanvasNode, InlineData } from "../lib/board";
+import { TEXT_COLORS, textPx, textStyleOf, type CanvasNode, type CheckData, type CheckMode, type InlineData } from "../lib/board";
 import { label as catLabel } from "../lib/category";
 import { normalizeStatus, statusOf } from "../lib/design";
 import { parsePattern } from "../lib/inline";
@@ -121,14 +122,21 @@ export function TaskCard({
   );
 }
 
+/** 메모 전체의 글자 크기 · 색(`cfTextSize` · `cfTextColor`) — 보기와 고치기가 같은 모양이다. */
+export function noteFont(n: CanvasNode): CSSProperties {
+  const st = textStyleOf(n);
+  const px = textPx(st.size);
+  return { fontSize: px, lineHeight: px >= 15 ? 1.45 : 1.6, color: st.color ? TEXT_COLORS[st.color].fg : "#3a3630" };
+}
+
 export function NoteBody({ n }: { n: CanvasNode }) {
+  const font = noteFont(n);
   return (
     <div
       style={{
         padding: "9px 11px",
-        fontSize: 12.5,
-        lineHeight: 1.6,
-        color: n.text ? "#3a3630" : "#a8a29a",
+        ...font,
+        color: n.text ? font.color : "#a8a29a",
         whiteSpace: "pre-wrap",
         wordBreak: "break-word",
         height: "100%",
@@ -140,7 +148,7 @@ export function NoteBody({ n }: { n: CanvasNode }) {
   );
 }
 
-export function NoteEditor({ value, onDone }: { value: string; onDone: (v: string) => void }) {
+export function NoteEditor({ value, font, onDone }: { value: string; font?: CSSProperties; onDone: (v: string) => void }) {
   const ref = useRef<HTMLTextAreaElement | null>(null);
   useEffect(() => {
     const el = ref.current;
@@ -172,6 +180,7 @@ export function NoteEditor({ value, onDone }: { value: string; onDone: (v: strin
         fontSize: 12.5,
         lineHeight: 1.6,
         color: "#3a3630",
+        ...font,
         fontFamily: "inherit",
       }}
     />
@@ -302,21 +311,366 @@ export function SubCard({
   );
 }
 
-/**
- * 인라인 카드의 기록 상태 — 아직 남기지 않았다(`draft`) · 확인 중 · 오늘의 한일에 있다 · 남겼는데 그 줄이 지워졌다(`gone`,
- * 다음 상세 입력이 새로 남긴다).
- */
-export type InlineState = "draft" | "loading" | "ok" | "gone";
-
-export const INLINE_CHIP: Record<InlineState, { text: string; fg: string; bg: string }> = {
-  draft: { text: "기록 전", fg: "#6a665e", bg: "#f0ede7" },
-  loading: { text: "확인 중…", fg: "#8a857c", bg: "#f4f1ec" },
-  ok: { text: "기록됨", fg: "#2f7d55", bg: "#e6f4ec" },
-  gone: { text: "기록 없음", fg: "#8f5d17", bg: "#fbf3e6" },
-};
-
 /** `2026-12-07` → `12/07`. */
 export const shortDay = (day: string | null) => (day ? day.slice(5).replace("-", "/") : "");
+
+// ---- 오늘의 한일 등록 표시 · 예정일 -----------------------------------------------------
+
+/**
+ * 카드의 오늘의 한일 등록 상태 — 오늘 등록했다(`entry` = 그 줄) · 지난 날에 남긴 줄이 있다(가장 최근 날) · 남긴 적이
+ * 없다 · 아직 확인 중. 보드는 저절로 기록하지 않는다 — 등록 · 제거는 우클릭으로.
+ */
+export type RegState =
+  | { kind: "today"; entry: number; at: string; past: string | null }
+  | { kind: "past"; day: string }
+  | { kind: "none" }
+  | { kind: "loading" };
+
+const REG_LOOK: Record<"today" | "past" | "none", CSSProperties> = {
+  today: { color: "#22764b", background: "#e3f4ea", border: "1px solid #b7e0c8", fontWeight: 600 },
+  past: { color: "#56657a", background: "#eef1f5", border: "1px solid #d3dae4", fontWeight: 600 },
+  none: { color: "#a8a29a", background: "#fff", border: "1px dashed #d6d1c7", fontWeight: 400 },
+};
+
+export function regText(r: RegState): string {
+  if (r.kind === "today") return "✓ 오늘 한일";
+  if (r.kind === "past") return `지난 한일 ${shortDay(r.day)}`;
+  return "미등록";
+}
+
+export function regTitle(r: RegState): string {
+  if (r.kind === "today")
+    return `오늘의 한일에 등록됨 · ${r.at}${r.past ? ` — 지난 기록 ${shortDay(r.past)} 도 있다` : ""} · 우클릭 → 제거`;
+  if (r.kind === "past") return `오늘은 등록하지 않았다 — 지난 기록 ${shortDay(r.day)} · 우클릭 → 오늘의 한일로 등록`;
+  return "오늘의 한일에 등록하지 않았다 · 우클릭 → 오늘의 한일로 등록";
+}
+
+/** 카드 위 테두리 왼쪽에 걸치는 작은 표. 확인 중에는 그리지 않는다. */
+export function RegTab({ reg }: { reg: RegState }) {
+  if (reg.kind === "loading") return null;
+  return (
+    <span
+      title={regTitle(reg)}
+      style={{
+        ...REG_LOOK[reg.kind],
+        position: "absolute",
+        left: 10,
+        top: -8,
+        height: 15,
+        lineHeight: "13px",
+        padding: "0 5px",
+        borderRadius: 4,
+        fontSize: 9.5,
+        whiteSpace: "nowrap",
+        boxSizing: "border-box",
+        pointerEvents: "auto",
+        userSelect: "none",
+      }}
+    >
+      {regText(reg)}
+    </span>
+  );
+}
+
+/** 카드 위 테두리 오른쪽에 걸치는 빨간 예정일 상자 — 고른 카드의 모서리 손잡이와 겹치지 않게 조금 안쪽. */
+export function DueBox({ due }: { due: string }) {
+  return (
+    <span
+      title={`예정일 — ${due} · 우클릭 → 예정일 고치기 · 지우기`}
+      style={{
+        position: "absolute",
+        right: 14,
+        top: -9,
+        maxWidth: "62%",
+        height: 17,
+        lineHeight: "17px",
+        padding: "0 6px",
+        borderRadius: 4,
+        background: "#d9452f",
+        color: "#fff",
+        fontSize: 10.5,
+        fontWeight: 600,
+        whiteSpace: "nowrap",
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+        boxShadow: "0 1px 3px rgba(150,40,20,.3)",
+        boxSizing: "border-box",
+        userSelect: "none",
+      }}
+    >
+      {due}
+    </span>
+  );
+}
+
+// ---- 체크리스트 --------------------------------------------------------------------------
+
+const ROW = 24;
+
+/** 체크 단추 — 누르면 완료가 뒤집힌다. 누름이 카드 끌기 · 고르기로 번지지 않게 막는다. */
+function CheckBox({ done, onToggle, label }: { done: boolean; onToggle?: () => void; label: string }) {
+  return (
+    <span
+      role="checkbox"
+      aria-checked={done}
+      aria-label={label}
+      title={onToggle ? (done ? "완료 취소" : "완료") : undefined}
+      onMouseDown={(e) => {
+        if (!onToggle || e.button !== 0) return;
+        e.stopPropagation();
+        e.preventDefault();
+      }}
+      onClick={(e) => {
+        if (!onToggle) return;
+        e.stopPropagation();
+        onToggle();
+      }}
+      onDoubleClick={(e) => e.stopPropagation()}
+      style={{
+        flex: "0 0 auto",
+        width: 15,
+        height: 15,
+        borderRadius: 3,
+        boxSizing: "border-box",
+        border: `1.5px solid ${done ? "#2f8a5b" : "#b5afa2"}`,
+        background: done ? "#2f8a5b" : "#fff",
+        color: "#fff",
+        fontSize: 11,
+        lineHeight: "12px",
+        textAlign: "center",
+        cursor: onToggle ? "pointer" : "default",
+      }}
+    >
+      {done ? "✓" : ""}
+    </span>
+  );
+}
+
+/** 체크리스트 카드 — 항목마다 체크 단추. 여러 건이면 머리에 제목과 진행(2/5), 다 들어가지 않으면 +N. */
+export function ChecklistBody({ n, data, onToggle }: { n: CanvasNode; data: CheckData; onToggle: (i: number) => void }) {
+  const many = data.mode === "many";
+  const done = data.items.filter((i) => i.done).length;
+  // `checkHeight` 와 같은 셈 — 머리(제목 · 진행)와 여백을 뺀 자리에 든 줄 수(반올림 몇 px 은 봐준다).
+  const room = Math.max(1, Math.floor((n.height - (many ? 46 : 14) + 4) / ROW));
+  const shown = data.items.length > room ? data.items.slice(0, room - 1) : data.items;
+  const rest = data.items.length - shown.length;
+  return (
+    <div style={{ display: "flex", height: "100%" }}>
+      <div style={{ flex: "0 0 4px", background: done && done === data.items.length && data.items.length ? "#5fbf8d" : "#9fc9b0" }} />
+      <div style={{ flex: 1, minWidth: 0, padding: many ? "6px 10px" : "0 10px", display: "flex", flexDirection: "column", justifyContent: many ? "flex-start" : "center" }}>
+        {many && (
+          <div style={{ display: "flex", alignItems: "center", gap: 6, minHeight: 24, marginBottom: 2 }}>
+            <span
+              title={data.title || "체크리스트"}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                fontSize: 12.5,
+                fontWeight: 600,
+                color: data.title ? "#23211e" : "#8a857c",
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}
+            >
+              ☑ {data.title || "체크리스트"}
+            </span>
+            <span style={{ flex: "0 0 auto", fontFamily: "'Roboto Mono',monospace", fontSize: 10.5, color: "#6a665e" }}>
+              {done}/{data.items.length}
+            </span>
+          </div>
+        )}
+        {!data.items.length && <div style={{ fontSize: 12, color: "#a8a29a" }}>더블클릭해서 항목 적기</div>}
+        {shown.map((it, i) => (
+          <div key={i} style={{ display: "flex", alignItems: "center", gap: 7, minHeight: ROW }}>
+            <CheckBox done={it.done} onToggle={() => onToggle(i)} label={it.text} />
+            <span
+              title={it.text}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                fontSize: 12.5,
+                color: it.done ? "#a8a29a" : "#3a3630",
+                textDecoration: it.done ? "line-through" : undefined,
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}
+            >
+              {it.text}
+            </span>
+          </div>
+        ))}
+        {rest > 0 && <div style={{ fontSize: 11, color: "#8a857c", paddingLeft: 22 }}>+{rest}</div>}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 체크리스트 고치기 — 항목마다 입력 칸. 여러 건은 Enter 로 아래에 새 칸(곧바로 이어 적는다), 빈 칸에서 Backspace 는 그
+ * 칸을 지우고 위로, ↑↓ 는 칸 사이. 한 건은 Enter 로 마친다. Esc 나 바깥을 누르면 마친다(빈 항목은 걷는다).
+ */
+export function ChecklistEditor({ data, onDone }: { data: CheckData; onDone: (d: CheckData) => void }) {
+  const many = data.mode === "many";
+  const [title, setTitle] = useState(data.title);
+  const [items, setItems] = useState(() => (data.items.length ? data.items : [{ text: "", done: false }]).map((i) => ({ ...i })));
+  const refs = useRef<(HTMLInputElement | null)[]>([]);
+  const focusAt = useRef<number | null>(data.items.length ? null : 0);
+  const finished = useRef(false);
+  const box = useRef<HTMLDivElement | null>(null);
+  const latest = useRef({ title, items });
+  latest.current = { title, items };
+
+  useEffect(() => {
+    if (focusAt.current === null) {
+      // 처음 열 때 — 빈 칸이 있으면 그것, 아니면 마지막 항목 끝.
+      const last = refs.current[items.length - 1];
+      last?.focus();
+      last?.setSelectionRange(last.value.length, last.value.length);
+      return;
+    }
+    const el = refs.current[focusAt.current];
+    focusAt.current = null;
+    el?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items.length]);
+
+  const finish = () => {
+    if (finished.current) return;
+    finished.current = true;
+    const cur = latest.current;
+    onDone({ mode: data.mode, title: many ? cur.title.trim() : "", items: cur.items.filter((i) => i.text.trim()) });
+  };
+  const setText = (i: number, text: string) => setItems((list) => list.map((it, k) => (k === i ? { ...it, text } : it)));
+  const go = (i: number) => {
+    const el = refs.current[Math.max(0, Math.min(items.length - 1, i))];
+    el?.focus();
+  };
+
+  const onKey = (e: React.KeyboardEvent<HTMLInputElement>, i: number) => {
+    e.stopPropagation();
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      finish();
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (!many) {
+        finish();
+        return;
+      }
+      focusAt.current = i + 1;
+      setItems((list) => [...list.slice(0, i + 1), { text: "", done: false }, ...list.slice(i + 1)]);
+      return;
+    }
+    if (!many) return;
+    if (e.key === "Backspace" && !e.currentTarget.value && items.length > 1) {
+      e.preventDefault();
+      focusAt.current = Math.max(0, i - 1);
+      setItems((list) => list.filter((_, k) => k !== i));
+      return;
+    }
+    if (e.key === "ArrowUp" && i > 0) {
+      e.preventDefault();
+      go(i - 1);
+    }
+    if (e.key === "ArrowDown" && i < items.length - 1) {
+      e.preventDefault();
+      go(i + 1);
+    }
+  };
+
+  const field: CSSProperties = {
+    flex: 1,
+    minWidth: 0,
+    border: 0,
+    borderBottom: "1px solid #e6e2da",
+    outline: "none",
+    background: "transparent",
+    fontSize: 12.5,
+    padding: "2px 0",
+    color: "#3a3630",
+    fontFamily: "inherit",
+  };
+  return (
+    <div
+      ref={box}
+      onMouseDown={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onBlur={(e) => {
+        // 칸 사이로 옮기는 것은 마치는 것이 아니다.
+        if (!box.current?.contains(e.relatedTarget as Node | null)) finish();
+      }}
+      style={{ height: "100%", overflowY: "auto", padding: "6px 10px", boxSizing: "border-box", background: "#fff" }}
+    >
+      {many && (
+        <input
+          value={title}
+          placeholder="제목(선택)"
+          onChange={(e) => setTitle(e.target.value)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Escape") finish();
+            if (e.key === "Enter" || e.key === "ArrowDown") {
+              e.preventDefault();
+              go(0);
+            }
+          }}
+          style={{ ...field, width: "100%", fontWeight: 600, marginBottom: 4 }}
+        />
+      )}
+      {items.map((it, i) => (
+        <div key={i} style={{ display: "flex", alignItems: "center", gap: 7, minHeight: ROW }}>
+          <CheckBox done={it.done} label={it.text || "새 항목"} />
+          <input
+            ref={(el) => {
+              refs.current[i] = el;
+            }}
+            value={it.text}
+            placeholder={many ? (i === items.length - 1 ? "항목 — Enter 로 다음 항목" : "항목") : "할 일 — Enter 로 마침"}
+            onChange={(e) => setText(i, e.target.value)}
+            onKeyDown={(e) => onKey(e, i)}
+            style={field}
+          />
+        </div>
+      ))}
+      <div style={{ fontSize: 10.5, color: "#a8a29a", marginTop: 4 }}>
+        {many ? "Enter = 다음 항목 · Esc = 마침" : "Enter · Esc = 마침"}
+      </div>
+    </div>
+  );
+}
+
+/** 체크리스트 모드 이름. */
+export const CHECK_NAME: Record<CheckMode, string> = { one: "한 건", many: "여러 건" };
+
+// ---- 그림 ----------------------------------------------------------------------------
+
+/** 그림 카드 — 비율과 상관없이 카드 크기대로 늘어난다(`object-fit: fill`). 파일이 없으면 "그림 없음". */
+export function ImageBody({ src, file }: { src: string; file: string }) {
+  const [bad, setBad] = useState(false);
+  useEffect(() => setBad(false), [src]);
+  if (bad)
+    return (
+      <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", gap: 3, background: "#f6f4f0", color: "#8a857c", fontSize: 11.5, padding: 8, boxSizing: "border-box", textAlign: "center" }}>
+        <span>그림 없음</span>
+        <span style={{ fontSize: 10.5, wordBreak: "break-all" }}>{file}</span>
+      </div>
+    );
+  return (
+    <img
+      src={src}
+      alt={file.split("/").pop() ?? file}
+      draggable={false}
+      onError={() => setBad(true)}
+      style={{ display: "block", width: "100%", height: "100%", objectFit: "fill", pointerEvents: "none", userSelect: "none" }}
+    />
+  );
+}
 
 /**
  * 인라인 템플릿 카드 — ⚡ 템플릿 이름 · 기록 상태, 칸 값을 채운 문장(빈 칸은 흐린 `{칸}`), 상세 내용 한 줄. 템플릿이
@@ -325,14 +679,12 @@ export const shortDay = (day: string | null) => (day ? day.slice(5).replace("-",
 export function InlineCard({
   tpl,
   data,
-  state,
 }: {
   tpl: { name: string; pattern: string } | undefined;
   data: InlineData;
-  state: InlineState;
 }) {
   const parts = useMemo(() => (tpl ? parsePattern(tpl.pattern).parts : []), [tpl]);
-  const chip = INLINE_CHIP[state];
+  const filled = !!tpl && parsePattern(tpl.pattern).fields.every((f) => (data.vals[f.name] ?? "").trim());
   return (
     <div style={{ display: "flex", height: "100%", opacity: tpl ? 1 : 0.55 }}>
       <div style={{ flex: "0 0 4px", background: "#7d9ee0" }} />
@@ -355,20 +707,6 @@ export function InlineCard({
             }}
           >
             {tpl?.name ?? "없는 템플릿"}
-          </span>
-          <span
-            style={{
-              flex: "0 0 auto",
-              fontSize: 10.5,
-              fontWeight: 600,
-              borderRadius: 3,
-              padding: "1px 5px",
-              color: chip.fg,
-              background: chip.bg,
-            }}
-          >
-            {chip.text}
-            {state === "ok" && data.day ? ` ${shortDay(data.day)}` : ""}
           </span>
         </div>
         <div
@@ -407,7 +745,7 @@ export function InlineCard({
             textOverflow: "ellipsis",
           }}
         >
-          {data.note.trim() ? data.note.trim().split(/\r?\n/)[0] : state === "draft" ? "우클릭 → 상세 입력" : ""}
+          {data.note.trim() ? data.note.trim().split(/\r?\n/)[0] : filled ? "" : "우클릭 → 상세 입력"}
         </div>
       </div>
     </div>

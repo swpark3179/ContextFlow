@@ -9,7 +9,10 @@
  * * 오른쪽 클릭(끌지 않으면) = 그 자리의 메뉴 — 업무 · 서브업무 · 메모 · 인라인 카드 · 자유선 · 선 · 영역 · 빈 곳, 여럿을
  *   골랐으면 그 여럿(`onMenu`). 키보드의 메뉴 키 · Shift+F10 도 고른 것의 메뉴를 연다
  * * 겹침 순서 — Ctrl+] 앞으로 · Ctrl+[ 뒤로 · Ctrl+Shift+] 맨 앞으로 · Ctrl+Shift+[ 맨 뒤로(`restack`)
- * * 고른 노드의 네 변 · 네 모서리 = 크기(변은 한 방향, 모서리는 둘 다)
+ * * 고른 노드의 네 변 · 네 모서리 = 크기(변은 한 방향, 모서리는 둘 다). 끄는 동안 Shift = 처음 비율 고정(`resizeRect`)
+ * * Ctrl+V = 클립보드의 그림을 포인터 자리에(글자가 함께 있으면 글자가 이긴다 — `onPasteImage`)
+ * * 체크리스트 카드의 체크 단추 = 완료 뒤집기(되돌릴 수 있다 — 오늘의 한일에는 남지 않는다), 더블클릭 = 항목 고치기
+ * * 카드 위 테두리의 작은 표 — 왼쪽은 오늘의 한일 등록 상태(`reg`), 오른쪽 빨간 상자는 예정일
  * * 카드에 올리면 테두리 바깥의 네 점 — 끌어서 다른 카드 가까이 놓으면 선(자석처럼 가까운 변에 붙는다).
  *   고른 선의 양 끝 손잡이를 끌면 그 끝을 다른 카드에 다시 잇는다
  * * 선 도구(L) = 자유선 — 켜 둔 동안 한 번 끌 때마다 획 하나(노드 하나), 점만 찍으면 없다. 자유선은 옮기기 · 색 · 굵기 ·
@@ -35,6 +38,14 @@ import {
 import type { TaskMeta } from "../lib/api";
 import {
   INK_COLOR,
+  checkNode,
+  checkOf,
+  dropCard,
+  dueOf,
+  isImageNode,
+  toggleCheck,
+  withCheck,
+  type CheckMode,
   NOTE_H,
   NOTE_W,
   TASK_PREFIX,
@@ -76,7 +87,22 @@ import {
   type Side,
   type StackOp,
 } from "../lib/board";
-import { InlineInput, NoteBody, NoteEditor, OtherBody, SubCard, TaskCard } from "./BoardCards";
+import { clipboardImage, type ClipImage } from "../lib/images";
+import {
+  ChecklistBody,
+  ChecklistEditor,
+  DueBox,
+  ImageBody,
+  InlineInput,
+  NoteBody,
+  NoteEditor,
+  OtherBody,
+  RegTab,
+  SubCard,
+  TaskCard,
+  noteFont,
+  type RegState,
+} from "./BoardCards";
 
 /** `pen` = 선 도구 — 자유선(획마다 노드 하나). 카드끼리 잇는 선은 선택 도구에서 카드 변의 점을 끈다. */
 export type Tool = "select" | "note" | "area" | "pen";
@@ -88,7 +114,7 @@ type Pt = { x: number; y: number };
  * 고른 채 그중 하나를 오른쪽 클릭하면 그 여럿(`multi`).
  */
 export type MenuTarget =
-  | { kind: "task" | "sub" | "note" | "inline" | "ink" | "group" | "other"; id: string }
+  | { kind: "task" | "sub" | "note" | "check" | "image" | "inline" | "ink" | "group" | "other"; id: string }
   | { kind: "edge"; id: string }
   | { kind: "multi"; ids: string[] }
   | { kind: "space"; cat: string | null };
@@ -97,7 +123,9 @@ export type MenuTarget =
 export interface BoardCanvasHandle {
   addNoteAt: (at: Pt) => void;
   addAreaAt: (at: Pt) => void;
-  /** 메모면 본문, 영역이면 이름 고치기. */
+  /** 체크리스트 카드를 놓고(카테고리 영역 안이면 그 열에) 곧바로 적는다. */
+  addCheckAt: (at: Pt, mode: CheckMode) => void;
+  /** 메모면 본문, 체크리스트면 항목, 영역이면 이름 고치기. */
   edit: (id: string) => void;
   editEdge: (id: string) => void;
 }
@@ -111,9 +139,11 @@ type Drag =
   | { kind: "reattach"; edge: string; end: "from" | "to"; at: Pt; snap: Snap | null }
   | { kind: "ink"; pts: Pt[] };
 
-type Edit = { id: string; kind: "text" | "label" } | { id: string; kind: "edge" };
+type Edit = { id: string; kind: "text" | "label" | "check" } | { id: string; kind: "edge" };
 
 const MIN: Record<string, [number, number]> = { file: [180, 72], text: [80, 40], group: [120, 80] };
+/** 그림은 작게까지 줄인다. */
+const MIN_IMAGE: [number, number] = [24, 24];
 const SIDES: Side[] = ["top", "right", "bottom", "left"];
 const OUT: Record<Side, [number, number]> = { top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0] };
 const CURSOR: Record<Dir, string> = {
@@ -179,6 +209,12 @@ export interface BoardCanvasProps {
   onInlineDetail: (nodeId: string) => void;
   /** 인라인 카드에 올렸다 · 떠났다(툴팁). 누르기 · 휠에서도 `null`. */
   onHover: (nodeId: string | null) => void;
+  /** 카드 → 오늘의 한일 등록 상태 — 없는 카드는 표를 그리지 않는다. */
+  reg: Map<string, RegState>;
+  /** 그림 카드의 파일(Vault 기준) → 그릴 주소. */
+  imageSrc: (file: string) => string;
+  /** 클립보드의 그림을 붙였다 — `at` 은 놓을 캔버스 좌표(그림의 가운데). */
+  onPasteImage: (img: ClipImage, at: Pt) => void;
   /** 오른쪽 클릭(끌지 않음) · 메뉴 키 — `client` 는 메뉴를 띄울 화면 좌표, `at` 은 그 캔버스 좌표. */
   onMenu: (target: MenuTarget, client: Pt, at: Pt) => void;
   onStatus: (t: TaskMeta, at: DOMRect) => void;
@@ -359,8 +395,10 @@ export default function BoardCanvas(p: BoardCanvasProps) {
       if (isSubNode(n)) return { kind: "sub", id: n.id };
       if (isInk(n)) return { kind: "ink", id: n.id };
       if (isInlineNode(n)) return { kind: "inline", id: n.id };
+      if (checkOf(n)) return { kind: "check", id: n.id };
       if (n.type === "group") return { kind: "group", id: n.id };
       if (n.type === "text") return { kind: "note", id: n.id };
+      if (isImageNode(n)) return { kind: "image", id: n.id };
       return { kind: "other", id: n.id };
     }
     return { kind: "space", cat: categoryAt(docRef.current.nodes, toCanvas(cx, cy))?.id ?? null };
@@ -591,12 +629,46 @@ export default function BoardCanvas(p: BoardCanvasProps) {
     setEdit({ id: n.id, kind: "label" });
   };
 
+  /** 체크리스트 카드 — 카테고리 영역 안이면 그 열에 들어간다. 곧바로 첫 항목을 적는다. */
+  const addCheck = (at: Pt, mode: CheckMode) => {
+    const n = checkNode(mode, at);
+    p.begin();
+    commit(dropCard(docRef.current, n, at));
+    p.setSel([n.id]);
+    p.setSelEdge(null);
+    p.setTool("select");
+    setEdit({ id: n.id, kind: "check" });
+  };
+
+  /** 체크리스트 고치기를 마쳤다 — 빈 항목은 걷고, 항목도 제목도 없으면 카드를 걷는다. */
+  const doneCheck = (n: CanvasNode, d: { mode: CheckMode; title: string; items: { text: string; done: boolean }[] }) => {
+    setEdit(null);
+    const cur = docRef.current.nodes.find((x) => x.id === n.id);
+    if (!cur) return;
+    if (!d.items.length && !d.title.trim()) {
+      p.begin();
+      commit({
+        ...docRef.current,
+        nodes: docRef.current.nodes.filter((x) => x.id !== n.id),
+        edges: docRef.current.edges.filter((x) => x.fromNode !== n.id && x.toNode !== n.id),
+      });
+      p.setSel(sel.filter((x) => x !== n.id));
+      return;
+    }
+    const next = withCheck(cur, d);
+    if (next.text === cur.text && next.height === cur.height) return;
+    p.begin();
+    patchNode(n.id, { text: next.text, height: next.height });
+  };
+
   useImperativeHandle(p.handle, () => ({
     addNoteAt: addNote,
     addAreaAt: (at) => addArea({ x: at.x - 200, y: at.y - 140, w: 400, h: 280 }),
+    addCheckAt: addCheck,
     edit: (id) => {
       const n = byIdRef.current.get(id);
-      if (n?.type === "text") setEdit({ id, kind: "text" });
+      if (n && checkOf(n)) setEdit({ id, kind: "check" });
+      else if (n?.type === "text") setEdit({ id, kind: "text" });
       else if (n?.type === "group") setEdit({ id, kind: "label" });
     },
     editEdge: (id) => setEdit({ id, kind: "edge" }),
@@ -652,7 +724,7 @@ export default function BoardCanvas(p: BoardCanvasProps) {
   const onResizeDown = (e: RME, n: CanvasNode, dir: Dir) => {
     if (e.button !== 0) return;
     e.stopPropagation();
-    const min = MIN[n.type] ?? MIN.text;
+    const min = isImageNode(n) ? MIN_IMAGE : (MIN[n.type] ?? MIN.text);
     const start = rectOf(n);
     const sx = e.clientX;
     const sy = e.clientY;
@@ -664,7 +736,8 @@ export default function BoardCanvas(p: BoardCanvasProps) {
           document.body.style.cursor = CURSOR[dir];
         }
         const z = camRef.current.zoom;
-        const r = resizeRect(start, dir, (ev.clientX - sx) / z, (ev.clientY - sy) / z, min);
+        // Shift 를 누르고 있는 동안은 처음 비율을 지킨다 — 끄는 중에 누르고 떼도 그때부터 따른다.
+        const r = resizeRect(start, dir, (ev.clientX - sx) / z, (ev.clientY - sy) / z, min, ev.shiftKey);
         patchNode(n.id, { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.w), height: Math.round(r.h) });
       },
       () => {},
@@ -778,6 +851,10 @@ export default function BoardCanvas(p: BoardCanvasProps) {
       p.onInlineDetail(n.id);
       return;
     }
+    if (checkOf(n)) {
+      setEdit({ id: n.id, kind: "check" });
+      return;
+    }
     if (n.type === "text") setEdit({ id: n.id, kind: "text" });
     else if (n.type === "group") setEdit({ id: n.id, kind: "label" });
   };
@@ -875,6 +952,18 @@ export default function BoardCanvas(p: BoardCanvasProps) {
     if (subs) p.onSubsHidden(subs);
   };
 
+  /** 마지막 포인터 자리(화면 좌표) — 붙인 그림을 놓을 곳. 캔버스를 떠나면 비운다(그때는 화면 가운데). */
+  const pointer = useRef<Pt | null>(null);
+  const onPaste = (e: React.ClipboardEvent) => {
+    if (isField(e.target) || edit) return;
+    const img = clipboardImage(e.clipboardData);
+    if (!img) return;
+    e.preventDefault();
+    const r = boxRef.current?.getBoundingClientRect();
+    const c = pointer.current ?? { x: (r?.left ?? 0) + (r?.width ?? 0) / 2, y: (r?.top ?? 0) + (r?.height ?? 0) / 2 };
+    p.onPasteImage(img, toCanvas(c.x, c.y));
+  };
+
   // 지워진 것을 고치던 중이면 그만둔다(되돌리기 등).
   useLayoutEffect(() => {
     if (edit && edit.kind !== "edge" && !byId.has(edit.id)) setEdit(null);
@@ -965,6 +1054,13 @@ export default function BoardCanvas(p: BoardCanvasProps) {
         if (tool === "select" && e.button === 0) addNote(toCanvas(e.clientX, e.clientY));
       }}
       onKeyDown={onKey}
+      onPaste={onPaste}
+      onMouseMove={(e) => {
+        pointer.current = { x: e.clientX, y: e.clientY };
+      }}
+      onMouseLeave={() => {
+        pointer.current = null;
+      }}
       style={{
         position: "relative",
         flex: 1,
@@ -1113,12 +1209,18 @@ export default function BoardCanvas(p: BoardCanvasProps) {
           const sub = parseSubId(n.id);
           const parent = sub ? p.tasks.get(`${TASK_PREFIX}${sub.taskId}`) : undefined;
           const inline = isInlineNode(n);
+          const chk = !t && !sub && !inline ? checkOf(n) : null;
+          const img = !t && !sub && isImageNode(n);
           return (
             <NodeShell
               key={n.id}
               n={n}
               sub={!!sub}
               inline={inline}
+              check={!!chk}
+              image={img}
+              reg={p.reg.get(n.id)}
+              due={dueOf(n)}
               selected={selected}
               snap={snapNow?.id === n.id}
               fresh={p.fresh.has(n.id)}
@@ -1142,9 +1244,27 @@ export default function BoardCanvas(p: BoardCanvasProps) {
                 p.renderInline(n)
               ) : sub ? (
                 <SubCard title={subTitle(sub.rel)} parent={parent?.title} info={p.subInfo.get(n.id)} />
+              ) : chk ? (
+                edit?.id === n.id && edit.kind === "check" ? (
+                  <ChecklistEditor data={chk} onDone={(d) => doneCheck(n, d)} />
+                ) : (
+                  <ChecklistBody
+                    n={n}
+                    data={chk}
+                    onToggle={(i) => {
+                      const cur = docRef.current.nodes.find((x) => x.id === n.id);
+                      if (!cur) return;
+                      p.begin();
+                      patchNode(n.id, { text: toggleCheck(cur, i).text });
+                    }}
+                  />
+                )
+              ) : img ? (
+                <ImageBody src={p.imageSrc(n.file ?? "")} file={n.file ?? ""} />
               ) : n.type === "text" ? (
                 edit?.id === n.id && edit.kind === "text" ? (
                   <NoteEditor
+                    font={noteFont(n)}
                     value={n.text ?? ""}
                     onDone={(v) => {
                       setEdit(null);
@@ -1339,6 +1459,10 @@ function NodeShell({
   n,
   sub,
   inline,
+  check,
+  image,
+  reg,
+  due,
   selected,
   snap,
   fresh,
@@ -1355,6 +1479,13 @@ function NodeShell({
   sub: boolean;
   /** 인라인 템플릿 카드 — 텍스트 노드지만 메모처럼 칠하지 않는다. */
   inline: boolean;
+  /** 체크리스트 카드 — 텍스트 노드지만 메모처럼 칠하지 않는다. */
+  check: boolean;
+  image: boolean;
+  /** 오늘의 한일 등록 상태 — 위 테두리 왼쪽의 작은 표. */
+  reg: RegState | undefined;
+  /** 예정일 — 위 테두리 오른쪽의 빨간 상자. */
+  due: string | null;
   selected: boolean;
   /** 끄는 선의 끝이 여기에 붙는다. */
   snap: boolean;
@@ -1369,8 +1500,11 @@ function NodeShell({
   children: ReactNode;
 }) {
   const c = colorOf(n.color);
-  const note = n.type === "text" && !inline;
-  const bd = selected || snap ? "#3a6fd8" : (c?.bd ?? (note ? "#e8dfb8" : sub ? "#d3dcef" : inline ? "#c9d7f2" : "#ddd8cf"));
+  const note = n.type === "text" && !inline && !check;
+  const bd =
+    selected || snap
+      ? "#3a6fd8"
+      : (c?.bd ?? (note ? "#e8dfb8" : sub ? "#d3dcef" : inline ? "#c9d7f2" : check ? "#cfe5d7" : image ? "#e2ddd3" : "#ddd8cf"));
   return (
     <div
       data-node={n.id}
@@ -1387,7 +1521,17 @@ function NodeShell({
         height: n.height,
         boxSizing: "border-box",
         borderRadius: 7,
-        background: note ? (c?.bg ?? "#fffdf5") : sub ? "#fbfcff" : inline ? (c?.bg ?? "#fbfdff") : "#fff",
+        background: note
+          ? (c?.bg ?? "#fffdf5")
+          : sub
+            ? "#fbfcff"
+            : inline
+              ? (c?.bg ?? "#fbfdff")
+              : check
+                ? (c?.bg ?? "#fff")
+                : image
+                  ? "#f6f4f0"
+                  : "#fff",
         border: `${selected ? 2 : 1}px ${sub && !selected ? "dashed" : "solid"} ${bd}`,
         boxShadow: snap
           ? "0 0 0 4px rgba(58,111,216,.28)"
@@ -1404,6 +1548,9 @@ function NodeShell({
       }}
     >
       <div style={{ position: "absolute", inset: 0, overflow: "hidden", borderRadius: 6 }}>{children}</div>
+      {/* 자르는 틀 바깥 — 위 테두리에 걸친다. */}
+      {reg && <RegTab reg={reg} />}
+      {due && <DueBox due={due} />}
       {selected && <Handles onDown={onResize} inv={inv} w={n.width} h={n.height} />}
     </div>
   );
