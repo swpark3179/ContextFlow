@@ -314,6 +314,17 @@ export const savePastedImage = (folder: string, note: string, ext: string, bytes
       "x-cf-ext": ext,
     },
   });
+/** 업무 보드에 붙여넣은 그림을 Vault 최상위 `업무 보드 이미지/` 에 저장하고 Vault 기준 경로를 돌려준다. */
+export const BOARD_IMAGE_DIR = "업무 보드 이미지";
+export const saveBoardImage = (vault: string, ext: string, bytes: Uint8Array) =>
+  invoke<string>("save_pasted_image", bytes, {
+    headers: {
+      "x-cf-folder": encodeURIComponent(vault),
+      "x-cf-note": encodeURIComponent("업무 보드.canvas"),
+      "x-cf-ext": ext,
+      "x-cf-dir": encodeURIComponent(BOARD_IMAGE_DIR),
+    },
+  });
 export const createTaskDir = (folder: string, rel: string) =>
   invoke<string>("create_task_dir", { folder, rel });
 export const previewDelete = (folder: string, rel: string) =>
@@ -657,7 +668,20 @@ export const noteDayEntry = (
   folder: string | null,
   title: string,
   body: string | null,
-) => invoke<DayEntry>("note_day_entry", { vault, day, at, folder, title, body });
+  sub: string | null = null,
+) => invoke<DayEntry>("note_day_entry", { vault, day, at, folder, title, body, sub });
+
+/** 업무 · 서브업무마다 `before` 이전 가장 최근의 기록 날짜. 업무 줄이면 `sub` 가 `null`. */
+export interface LastDay {
+  folder: string;
+  sub: string | null;
+  day: string;
+}
+export const lastEntryDays = (vault: string, before: string) =>
+  invoke<LastDay[]>("last_entry_days", { vault, before });
+
+/** 주어진 기록 id 중 아직 지워지지 않은 것. */
+export const liveEntryIds = (ids: number[]) => invoke<number[]>("live_entry_ids", { ids });
 
 /** 팝업에서 제목과 내용을 고친다. 그날 목록의 순서는 바뀌지 않는다. */
 export const editDayEntry = (id: number, title: string, body: string) =>

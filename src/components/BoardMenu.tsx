@@ -2,13 +2,16 @@
  * 업무 보드의 우클릭 메뉴 — 오른쪽 클릭한 것(`MenuTarget`)에 맞는 일만.
  *
  * * 업무 카드: 열기 · 강조 · 진행 ↔ 보류 · 카테고리 · **서브업무 만들기**(새 md) · **서브업무 보이기 · 숨기기**(폴더의 md 목록)
+ *   · **보드에서 숨기기**(숨긴 목록으로 — 서브업무 · 이은 것과 함께)
  * * 서브업무 카드: 열기(업무와 그 파일) · 보드에서 숨기기(파일은 그대로)
- * * 메모: 고치기 · **오늘의 한일에 한 줄로** · 지우기. 선: 이름 · 끝 모양 · 방향 바꾸기 · 지우기. 사용자 영역 이름표: 이름
- *   고치기 · 지우기
- * * 인라인 템플릿 카드: **상세 입력 · 상세 수정**(오늘의 한일 기록) · 보드에서 지우기(기록은 그대로)
+ * * 메모: 고치기 · **글자 크기 · 색** · 지우기. 체크리스트: 고치기 · 지우기. 그림: 원래 비율로 · 보드에서 지우기(파일은 그대로)
+ * * 업무 · 서브업무 · 메모 · 체크리스트 · 인라인 카드: **오늘의 한일로 등록 · 오늘의 한일에서 제거**(오늘 줄만 — 지난 날의
+ *   줄은 그대로). 보드는 저절로 기록하지 않는다. 그림까지 더해 **예정일**(자유 글 — 카드 오른쪽 위 빨간 상자)
+ * * 선: 이름 · 끝 모양 · 방향 바꾸기 · 지우기. 사용자 영역 이름표: 이름 고치기 · 지우기
+ * * 인라인 템플릿 카드: **상세 입력 · 상세 수정**(카드에 적는다 — 오늘 등록한 카드면 그 줄도) · 보드에서 지우기(기록은 그대로)
  * * 자유선: 굵기 · 색 · 지우기
- * * 카테고리 영역 안 · 빈 곳: **이 카테고리로 새 업무**(그 자리에 놓인다) · **인라인 템플릿 업무** · 여기에 메모 ·
- *   여기에 영역 · 전체 보기
+ * * 카테고리 영역 안 · 빈 곳: **이 카테고리로 새 업무**(그 자리에 놓인다) · **인라인 템플릿 업무** · **체크리스트**(한 건 ·
+ *   여러 건) · 여기에 메모 · 여기에 영역 · 전체 보기. 카테고리 영역은 **이 카테고리 숨기기** 도
  * * 여럿을 고른 채: 겹침 순서(일괄) · **격자로 정돈**(고른 것만) · 지우기 · 선택 해제
  * * 노드마다 **겹침 순서** — 맨 앞으로 · 앞으로 · 뒤로 · 맨 뒤로(메뉴는 닫지 않는다 — 몇 번이고 누른다)
  *
@@ -22,12 +25,19 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import * as api from "../lib/api";
 import type { TaskMeta } from "../lib/api";
 import {
+  DUE_MAX,
   INK_COLOR,
   INK_WIDTHS,
   PRESETS,
+  TEXT_COLORS,
+  TEXT_SIZES,
   catKeyOf,
+  checkOf,
+  dueOf,
   inkWidthOf,
   inlineOf,
+  isCheckNode,
+  isImageNode,
   isInk,
   isInlineNode,
   isSubNode,
@@ -40,9 +50,12 @@ import {
   subFileName,
   subTitle,
   subsOf,
+  textStyleOf,
   type CanvasDoc,
   type CanvasNode,
+  type CheckMode,
   type StackOp,
+  type TextStyle,
 } from "../lib/board";
 import { label as catLabel } from "../lib/category";
 import { MARK, normalizeStatus, statusOf, TEXT } from "../lib/design";
@@ -50,7 +63,7 @@ import { render, type InlineTemplate } from "../lib/inline";
 import type { FileEntry } from "../lib/tree";
 import { Box, useExitSnapshot } from "../lib/ui";
 import type { MenuTarget } from "./BoardCanvas";
-import { shortDay, type InlineState } from "./BoardCards";
+import { CHECK_NAME, shortDay, type RegState } from "./BoardCards";
 import { highlightAction } from "./TaskMenu";
 
 type Pt = { x: number; y: number };
@@ -95,8 +108,22 @@ export interface BoardMenuActions {
   openInlineTemplates: () => void;
   /** 인라인 카드의 상세 입력 · 수정 대화상자. */
   inlineDetail: (nodeId: string) => void;
-  /** 메모를 오늘의 한일 한 줄로. */
-  memoToToday: (nodeId: string) => void;
+  /** 오늘의 한일로 등록 — 업무 · 서브업무 · 메모 · 체크리스트 · 인라인 카드. */
+  regToday: (nodeId: string) => void;
+  /** 오늘의 한일에서 제거 — 오늘 줄만(지난 날의 줄은 그대로). */
+  unregToday: (nodeId: string) => void;
+  /** 예정일 — `null` 이면 뗀다. */
+  setDue: (nodeId: string, due: string | null) => void;
+  /** 메모 전체의 글자 크기 · 색. */
+  setTextStyle: (ids: string[], patch: Partial<TextStyle>) => void;
+  /** 그 자리에 체크리스트 카드를 놓고 곧바로 적는다. */
+  addCheck: (at: Pt, mode: CheckMode) => void;
+  /** 업무를 보드에서 숨긴다(숨긴 목록으로). */
+  hideTask: (t: TaskMeta) => void;
+  /** 카테고리 영역과 그 카테고리 업무를 모두 숨긴다. */
+  hideCategory: (groupId: string) => void;
+  /** 그림 카드를 그림의 원래 비율로(넓이는 그대로). */
+  imageNatural: (nodeId: string) => void;
   setInkWidth: (ids: string[], width: number) => void;
   paintNodes: (ids: string[], color: string | undefined) => void;
   /** 여럿을 지운다 — 업무 카드는 빼고(완료하면 빠진다), 서브업무는 보드에서만. */
@@ -109,7 +136,7 @@ export default function BoardMenu({
   doc,
   tasks,
   templates,
-  inlineInfo,
+  reg,
   broken,
   onClose,
   act,
@@ -120,8 +147,8 @@ export default function BoardMenu({
   tasks: Map<string, TaskMeta>;
   /** 인라인 템플릿(보관한 것까지 — 카드가 가리킬 수 있다). 새로 놓는 목록에는 보관하지 않은 것만. */
   templates: InlineTemplate[];
-  /** 인라인 카드 → 기록 상태. */
-  inlineInfo: Map<string, InlineState>;
+  /** 카드 → 오늘의 한일 등록 상태. */
+  reg: Map<string, RegState>;
   broken: boolean;
   onClose: () => void;
   act: BoardMenuActions;
@@ -221,7 +248,9 @@ export default function BoardMenu({
     const task = tasks.get(t.id);
     if (!task) return null;
     head = <Head badge={<StatusBadge status={task.status} />} title={task.title} />;
-    body = <TaskItems task={task} taskId={t.id} doc={doc} broken={broken} act={act} run={run} at={{ x: menu.x, y: menu.y }} />;
+    body = (
+      <TaskItems task={task} taskId={t.id} doc={doc} reg={reg} broken={broken} act={act} run={run} at={{ x: menu.x, y: menu.y }} />
+    );
   } else if (t.kind === "sub") {
     const sub = parseSubId(t.id);
     const parent = sub ? tasks.get(`cf-task-${sub.taskId}`) : undefined;
@@ -230,6 +259,9 @@ export default function BoardMenu({
     body = (
       <>
         <Item badge="↗" tone="blue" label="열기" hint="업무와 이 파일" off={!parent} onClick={run(() => act.openSub(t.id))} />
+        <Sep />
+        <RegItems id={t.id} reg={reg} off={!parent} why="부모 업무가 목록에 없습니다" act={act} run={run} />
+        <DueItems node={node} broken={broken} act={act} run={run} />
         <Sep />
         {order([t.id])}
         <Sep />
@@ -243,28 +275,75 @@ export default function BoardMenu({
     body = (
       <>
         <Item badge="✎" label="고치기" off={broken} onClick={run(() => act.edit(t.id))} />
-        <Item
-          badge="✓"
-          tone="blue"
-          label="오늘의 한일에 한 줄로"
-          hint="i-WMS 입력 대상"
+        <Sep />
+        <RegItems
+          id={t.id}
+          reg={reg}
           title={line.title ? `「${line.title}」${line.body ? " — 나머지 줄은 내용으로" : ""}` : undefined}
-          off={!line.title}
-          why="빈 메모입니다"
-          onClick={run(() => act.memoToToday(t.id))}
+          off={broken || !line.title}
+          why={line.title ? undefined : "빈 메모입니다"}
+          act={act}
+          run={run}
         />
+        <DueItems node={node} broken={broken} act={act} run={run} />
+        <Sep />
+        <TextStyleRows ids={[t.id]} style={textStyleOf(node)} broken={broken} act={act} />
         <Sep />
         {order([t.id])}
         <Sep />
         <Item badge="×" tone="red" label="지우기" hint="이은 선도 함께" off={broken} onClick={run(() => act.removeNode(t.id))} />
       </>
     );
+  } else if (t.kind === "check") {
+    const data = node && checkOf(node);
+    if (!node || !data) return null;
+    const done = data.items.filter((i) => i.done).length;
+    head = (
+      <Head
+        badge={<Tag text="☑" fg="#22764b" bg="#e3f4ea" />}
+        title={data.title || data.items[0]?.text || "빈 체크리스트"}
+        sub={`체크리스트 ${CHECK_NAME[data.mode]} · ${done}/${data.items.length} 완료`}
+      />
+    );
+    body = (
+      <>
+        <Item badge="✎" label="고치기" hint={data.mode === "many" ? "Enter 로 다음 항목" : undefined} off={broken} onClick={run(() => act.edit(t.id))} />
+        <Sep />
+        <RegItems
+          id={t.id}
+          reg={reg}
+          off={broken || !data.items.length}
+          why={data.items.length ? undefined : "빈 체크리스트입니다"}
+          act={act}
+          run={run}
+        />
+        <DueItems node={node} broken={broken} act={act} run={run} />
+        <Sep />
+        {order([t.id])}
+        <Sep />
+        <Item badge="×" tone="red" label="지우기" hint="이은 선도 함께" off={broken} onClick={run(() => act.removeNode(t.id))} />
+      </>
+    );
+  } else if (t.kind === "image") {
+    if (!node) return null;
+    const name = (node.file ?? "").split("/").pop() || "그림";
+    head = <Head badge={<Tag text="IMG" />} title={name} sub={node.file} />;
+    body = (
+      <>
+        <Item badge="⤡" label="원래 비율로" hint="넓이는 그대로" off={broken} onClick={run(() => act.imageNatural(t.id))} />
+        <DueItems node={node} broken={broken} act={act} run={run} />
+        <Sep />
+        {order([t.id])}
+        <Sep />
+        <Item badge="×" tone="red" label="보드에서 지우기" hint="파일은 그대로" off={broken} onClick={run(() => act.removeNode(t.id))} />
+      </>
+    );
   } else if (t.kind === "inline") {
     const data = node && inlineOf(node);
     if (!node || !data) return null;
     const tpl = templates.find((x) => x.id === data.tpl);
-    const st = inlineInfo.get(t.id) ?? "draft";
-    const recorded = st === "ok" || (st === "loading" && data.entry !== null);
+    const r = reg.get(t.id);
+    const today = r?.kind === "today";
     head = (
       <Head
         badge={<Tag text="⚡" fg="#2f5cbb" bg="#eef3fd" />}
@@ -277,14 +356,22 @@ export default function BoardMenu({
         <Item
           badge="✎"
           tone="blue"
-          label={recorded ? "상세 수정…" : "상세 입력…"}
-          hint={
-            st === "ok" ? `${shortDay(data.day)} 기록` : st === "gone" ? "기록이 지워짐 · 다시 남김" : recorded ? "기록됨" : "오늘의 한일에 남김"
-          }
+          label={today ? "상세 수정…" : "상세 입력…"}
+          hint={today ? "오늘 줄도 고친다" : "카드에 적는다"}
           off={broken || !tpl}
           why={!tpl ? "템플릿이 지워져 상세 입력을 할 수 없습니다" : undefined}
           onClick={run(() => act.inlineDetail(t.id))}
         />
+        <Sep />
+        <RegItems
+          id={t.id}
+          reg={reg}
+          off={broken || !tpl}
+          why={!tpl ? "템플릿이 지워졌습니다" : undefined}
+          act={act}
+          run={run}
+        />
+        <DueItems node={node} broken={broken} act={act} run={run} />
         <Sep />
         {order([t.id])}
         <Sep />
@@ -351,6 +438,15 @@ export default function BoardMenu({
           <SpaceItems at={menu.at} group={node} templates={templates} broken={broken} act={act} run={run} />
           <Sep />
           {order([t.id])}
+          <Sep />
+          <Item
+            badge="−"
+            label="이 카테고리 숨기기"
+            hint="업무 · 메모와 함께"
+            title="이 영역과 그 카테고리 업무를 모두 보드에서 숨깁니다 — 머리띠의 [숨김] 에서 다시 가져옵니다"
+            off={broken}
+            onClick={run(() => act.hideCategory(t.id))}
+          />
         </>
       );
     } else {
@@ -359,6 +455,7 @@ export default function BoardMenu({
         <>
           <Item badge="✎" label="이름 고치기" off={broken} onClick={run(() => act.edit(t.id))} />
           <Item badge="+" tone="blue" label="여기에 메모" off={broken} onClick={run(() => act.addNote(menu.at))} />
+          <CheckAdd at={menu.at} broken={broken} act={act} run={run} />
           <Sep />
           {order([t.id])}
           <Sep />
@@ -440,6 +537,7 @@ function TaskItems({
   task,
   taskId,
   doc,
+  reg,
   broken,
   act,
   run,
@@ -449,6 +547,7 @@ function TaskItems({
   /** 업무 카드의 노드 id. */
   taskId: string;
   doc: CanvasDoc;
+  reg: Map<string, RegState>;
   broken: boolean;
   act: BoardMenuActions;
   run: (f: () => void) => () => void;
@@ -469,6 +568,7 @@ function TaskItems({
   }, [task.folder]);
 
   const hi = highlightAction(task);
+  const node = doc.nodes.find((n) => n.id === taskId);
   const running = normalizeStatus(task.status) === "in-progress";
   const shown = new Set(subsOf(doc.nodes, task.id).map((n) => parseSubId(n.id)!.rel));
   const cands = files.state === "ok" ? subCandidates(files.files) : [];
@@ -489,6 +589,9 @@ function TaskItems({
         onClick={run(() => act.setStatus(task, running ? "on-hold" : "in-progress"))}
       />
       <Item badge="#" label="카테고리 바꾸기…" hint={catLabel(task.category)} onClick={run(() => act.changeCategory(task, at))} />
+      <Sep />
+      <RegItems id={taskId} reg={reg} act={act} run={run} />
+      {node && <DueItems node={node} broken={broken} act={act} run={run} />}
       <Sep />
       <OrderGrid ids={[taskId]} doc={doc} broken={broken} act={act} />
       <Sep />
@@ -540,6 +643,15 @@ function TaskItems({
           />
         ))}
       </div>
+      <Sep />
+      <Item
+        badge="−"
+        label="보드에서 숨기기"
+        hint="숨긴 목록으로"
+        title="업무 카드와 서브업무 카드, 선으로 이어 둔 메모 · 체크리스트 · 그림을 함께 숨깁니다(다른 업무에도 이어진 것은 남깁니다). 머리띠의 [숨김] 에서 다시 가져옵니다."
+        off={broken}
+        onClick={run(() => act.hideTask(task))}
+      />
     </>
   );
 }
@@ -627,7 +739,7 @@ function SpaceItems({
   if (picking) {
     return (
       <>
-        <Item badge="‹" label="인라인 템플릿 업무" hint="이 자리에 놓습니다" onClick={() => setPicking(false)} />
+        <Item badge="‹" label="인라인 템플릿 업무" hint="칸은 비워 둬도 된다" onClick={() => setPicking(false)} />
         <div style={{ maxHeight: 240, overflowY: "auto" }}>
           {live.length ? (
             live.map((x) => (
@@ -669,11 +781,310 @@ function SpaceItems({
         off={broken}
         onClick={() => setPicking(true)}
       />
+      <CheckAdd at={at} broken={broken} act={act} run={run} />
       <Item badge="✎" label="여기에 메모" off={broken} onClick={run(() => act.addNote(at))} />
       {area && <Item badge="▭" label="여기에 영역" off={broken} onClick={run(() => act.addArea(at))} />}
       <Sep />
       <Item badge="⤢" label="전체 보기" onClick={run(act.fitAll)} />
     </>
+  );
+}
+
+/** [체크리스트] — 한 건 · 여러 건을 한 줄에서 고른다. 놓이면 곧바로 적는 상태가 된다. */
+function CheckAdd({ at, broken, act, run }: { at: Pt; broken: boolean; act: BoardMenuActions; run: (f: () => void) => () => void }) {
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 4, padding: "2px 4px 2px 8px" }}>
+      <span
+        style={{
+          flex: "0 0 auto",
+          minWidth: 10,
+          textAlign: "center",
+          fontFamily: "'Roboto Mono',monospace",
+          fontSize: 9,
+          fontWeight: 600,
+          borderRadius: 2,
+          padding: "1px 4px",
+          color: TONES.green.fg,
+          background: TONES.green.bg,
+        }}
+      >
+        ☑
+      </span>
+      <span style={{ fontSize: 12, color: "#3a3630", flex: 1, marginLeft: 4 }}>체크리스트</span>
+      {(["one", "many"] as CheckMode[]).map((m) => (
+        <Box
+          key={m}
+          role="menuitem"
+          aria-disabled={broken || undefined}
+          title={m === "one" ? "할 일 하나 — Enter 로 마침" : "여러 항목 — Enter 로 다음 항목을 곧바로"}
+          onClick={() => {
+            if (!broken) run(() => act.addCheck(at, m))();
+          }}
+          style={{
+            height: 24,
+            padding: "0 9px",
+            display: "flex",
+            alignItems: "center",
+            borderRadius: 4,
+            border: "1px solid #ece8e0",
+            fontSize: 11.5,
+            color: broken ? "#b5afa2" : "#3a3630",
+            cursor: broken ? "default" : "pointer",
+          }}
+          hover={broken ? undefined : { background: "#e9f5ee", border: "1px solid #bfe0cc" }}
+        >
+          {CHECK_NAME[m]}
+        </Box>
+      ))}
+    </div>
+  );
+}
+
+// ---- 오늘의 한일 · 예정일 · 글자 --------------------------------------------------------
+
+/**
+ * [오늘의 한일로 등록] 또는 [오늘의 한일에서 제거] — 오늘 줄이 있는가로 정한다. 지난 날의 줄은 지우지 않는다(힌트로만
+ * 알린다). 등록은 보드 파일이 깨져도 업무 · 서브업무는 된다(문서를 바꾸지 않는다) — 메모 등은 `off` 로 끈다.
+ */
+function RegItems({
+  id,
+  reg,
+  title,
+  off,
+  why,
+  act,
+  run,
+}: {
+  id: string;
+  reg: Map<string, RegState>;
+  title?: string;
+  off?: boolean;
+  why?: string;
+  act: BoardMenuActions;
+  run: (f: () => void) => () => void;
+}) {
+  const r = reg.get(id) ?? { kind: "loading" as const };
+  if (r.kind === "today")
+    return (
+      <>
+        <Item
+          badge="✓"
+          tone="green"
+          label="오늘의 한일에서 제거"
+          hint={`오늘 ${r.at} 등록`}
+          title="오늘 줄만 지웁니다 — 6초 동안 되돌릴 수 있습니다"
+          onClick={run(() => act.unregToday(id))}
+        />
+        {r.past && <Note>지난 {shortDay(r.past)} 기록은 그대로 둡니다</Note>}
+      </>
+    );
+  const past = r.kind === "past" ? r.day : null;
+  return (
+    <Item
+      badge="✓"
+      tone="blue"
+      label="오늘의 한일로 등록"
+      hint={past ? `지난 ${shortDay(past)} 기록은 그대로` : "i-WMS 입력 대상"}
+      title={title}
+      off={off}
+      why={why}
+      onClick={run(() => act.regToday(id))}
+    />
+  );
+}
+
+/** 예정일 — 없으면 [예정일 등록…], 있으면 [예정일 고치기…] · [예정일 지우기]. 형식은 강제하지 않는다. */
+function DueItems({
+  node,
+  broken,
+  act,
+  run,
+}: {
+  node: CanvasNode;
+  broken: boolean;
+  act: BoardMenuActions;
+  run: (f: () => void) => () => void;
+}) {
+  const due = dueOf(node);
+  const [editing, setEditing] = useState(false);
+  if (editing)
+    return (
+      <TextRow
+        initial={due ?? ""}
+        label="예정일"
+        placeholder="예정일 — 12/10 · 다음 주 화 · 릴리스 전"
+        help="형식은 자유입니다 — Enter = 저장 · Esc = 취소. 카드 오른쪽 위 빨간 상자로 보입니다"
+        max={DUE_MAX}
+        onCancel={() => setEditing(false)}
+        onSubmit={(v) => {
+          if (!v && !due) {
+            setEditing(false);
+            return;
+          }
+          if (v === due) {
+            run(() => {})();
+            return;
+          }
+          run(() => act.setDue(node.id, v || null))();
+        }}
+      />
+    );
+  return due ? (
+    <>
+      <Item badge="◷" tone="due" label="예정일 고치기…" hint={due} title={due} off={broken} onClick={() => setEditing(true)} />
+      <Item badge="−" label="예정일 지우기" hint="그날이 왔으면" off={broken} onClick={run(() => act.setDue(node.id, null))} />
+    </>
+  ) : (
+    <Item badge="◷" label="예정일 등록…" hint="자유 형식" off={broken} onClick={() => setEditing(true)} />
+  );
+}
+
+/** 한 줄 글 칸 — Enter 로 저장(한글 조합 중 Enter 는 조합 확정일 뿐), Esc 는 칸만 닫는다. */
+function TextRow({
+  initial,
+  label,
+  placeholder,
+  help,
+  max,
+  onCancel,
+  onSubmit,
+}: {
+  initial: string;
+  label: string;
+  placeholder: string;
+  help: string;
+  max?: number;
+  onCancel: () => void;
+  /** 다듬은 글(비었을 수 있다). */
+  onSubmit: (v: string) => void;
+}) {
+  const [v, setV] = useState(initial);
+  return (
+    <div style={{ padding: "4px 6px 6px" }}>
+      <input
+        autoFocus
+        value={v}
+        maxLength={max}
+        placeholder={placeholder}
+        aria-label={label}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => setV(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            onSubmit(v.trim());
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            onCancel();
+          }
+        }}
+        style={{
+          width: "100%",
+          boxSizing: "border-box",
+          height: 26,
+          border: "1px solid #3a6fd8",
+          borderRadius: 4,
+          padding: "0 7px",
+          fontSize: 12,
+          outline: "none",
+          boxShadow: "0 0 0 3px rgba(58,111,216,.12)",
+        }}
+      />
+      <div style={{ marginTop: 4, fontSize: 11, lineHeight: 1.5, color: TEXT.sub }}>{help}</div>
+    </div>
+  );
+}
+
+/** 메모 전체의 글자 크기 네 단계와 글자 색 — 곧바로 칠한다. 메뉴는 남는다. */
+export function TextStyleRows({
+  ids,
+  style,
+  broken,
+  act,
+}: {
+  ids: string[];
+  style: TextStyle;
+  broken: boolean;
+  act: BoardMenuActions;
+}) {
+  return (
+    <div style={{ padding: "3px 8px 4px", display: "flex", flexDirection: "column", gap: 6 }}>
+      <div role="radiogroup" aria-label="글자 크기" style={{ display: "flex", alignItems: "center", gap: 4 }}>
+        <span style={{ fontSize: 12, color: "#3a3630", width: 34 }}>글자</span>
+        {TEXT_SIZES.map((t) => {
+          const on = style.size === t.key;
+          return (
+            <Box
+              key={t.key}
+              role="radio"
+              aria-checked={on}
+              aria-label={t.label}
+              aria-disabled={broken || undefined}
+              title={`${t.label} (${t.px}px)`}
+              onClick={() => {
+                if (!broken && !on) act.setTextStyle(ids, { size: t.key });
+              }}
+              style={{
+                flex: 1,
+                height: 24,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: 4,
+                border: `1px solid ${on ? "#3a6fd8" : "#ece8e0"}`,
+                background: on ? "#eef3fd" : "#fff",
+                fontSize: Math.min(16, t.px),
+                fontWeight: 600,
+                color: on ? "#2f5cbb" : "#4e4a43",
+                cursor: broken ? "default" : "pointer",
+              }}
+              hover={broken || on ? undefined : { background: "#f4f1ec" }}
+            >
+              가
+            </Box>
+          );
+        })}
+      </div>
+      <div role="radiogroup" aria-label="글자 색" style={{ display: "flex", alignItems: "center", gap: 5 }}>
+        <span style={{ fontSize: 12, color: "#3a3630", width: 34 }}>색</span>
+        {[null, ...Object.keys(TEXT_COLORS)].map((k) => {
+          const on = style.color === k;
+          const name = k ? TEXT_COLORS[k].name : "기본 글자색";
+          return (
+            <Box
+              key={k ?? "base"}
+              role="radio"
+              aria-checked={on}
+              aria-label={name}
+              title={name}
+              onClick={() => {
+                if (!broken && !on) act.setTextStyle(ids, { color: k });
+              }}
+              style={{
+                width: 16,
+                height: 16,
+                borderRadius: "50%",
+                boxSizing: "border-box",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                fontSize: 10,
+                fontWeight: 700,
+                color: "#fff",
+                background: k ? TEXT_COLORS[k].fg : "#3a3630",
+                boxShadow: on ? "0 0 0 2px #fff, 0 0 0 3.5px #3a6fd8" : undefined,
+                cursor: broken ? "default" : "pointer",
+              }}
+              hover={broken ? undefined : { transform: "scale(1.12)" }}
+            >
+              가
+            </Box>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 
@@ -824,6 +1235,8 @@ function kinds(nodes: CanvasNode[], tasks: Map<string, TaskMeta>): string {
     else if (isSubNode(n)) add("서브업무");
     else if (isInk(n)) add("자유선");
     else if (isInlineNode(n)) add("인라인");
+    else if (isCheckNode(n)) add("체크리스트");
+    else if (isImageNode(n)) add("그림");
     else if (n.type === "text") add("메모");
     else if (n.type === "group") add("영역");
     else add("기타");
@@ -841,6 +1254,8 @@ function firstLine(text: string | undefined): string {
 function nodeName(n: CanvasNode): string {
   if (isInk(n)) return "자유선";
   if (isInlineNode(n)) return `⚡ ${firstLine(n.text).replace(/^⚡\s*/, "") || "인라인 템플릿"}`;
+  const chk = checkOf(n);
+  if (chk) return `☑ ${chk.title || chk.items[0]?.text || "체크리스트"}`;
   if (n.type === "text") return firstLine(n.text) || "메모";
   if (n.type === "group") return n.label || "영역";
   if (n.type === "link") return n.url ?? "링크";
@@ -902,6 +1317,8 @@ const TONES: Record<string, { fg: string; bg: string }> = {
   blue: { fg: "#2f5cbb", bg: "#eef3fd" },
   red: { fg: "#b0473a", bg: "#fbeeec" },
   mark: { fg: MARK.ink, bg: MARK.soft },
+  green: { fg: "#22764b", bg: "#e3f4ea" },
+  due: { fg: "#fff", bg: "#d9452f" },
 };
 
 function Item({

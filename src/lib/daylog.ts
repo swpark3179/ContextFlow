@@ -32,6 +32,22 @@ export interface DayEntry {
   tplId?: string | null;
   /** 인라인 템플릿의 칸 값 `{칸 이름: 값}`. */
   vals?: Record<string, string> | null;
+  /**
+   * 서브업무 줄이면 업무 폴더 안 경로(`folder` 는 부모 업무) — 업무 보드에서 서브업무 카드를 등록한 줄. 업무 줄 ·
+   * 자유 항목은 없다. 같은 날 같은 업무라도 서브업무마다 따로 한 줄이다(DB v4).
+   */
+  sub?: string | null;
+}
+
+/** 같은 업무 · 같은 서브업무의 줄인가 — DB 가 한 줄로 접는 키 `(folder, sub)`. 자유 항목은 언제나 다르다. */
+export function sameLine(a: Pick<DayEntry, "folder" | "sub">, b: Pick<DayEntry, "folder" | "sub">): boolean {
+  return a.folder !== null && a.folder === b.folder && (a.sub ?? "") === (b.sub ?? "");
+}
+
+/** 서브업무 줄의 제목 — `업무 › 서브`. */
+export const SUB_SEP = " › ";
+export function subLineTitle(task: string, sub: string): string {
+  return `${task}${SUB_SEP}${sub}`;
 }
 
 /** 화면에 들고 있는 하루. 도크가 그리는 것은 언제나 오늘 하루뿐이다. */
@@ -59,9 +75,7 @@ export function rollDay(log: DayLog, day: string): DayLog {
  */
 export function upsertEntry(log: DayLog, day: string, row: DayEntry): DayLog {
   const base = rollDay(log, day);
-  const rest = base.entries.filter(
-    (e) => e.id !== row.id && !(row.folder !== null && e.folder === row.folder),
-  );
+  const rest = base.entries.filter((e) => e.id !== row.id && !sameLine(row, e));
   return { day, entries: [row, ...rest] };
 }
 
@@ -93,9 +107,16 @@ export function relocateEntries(
   return {
     ...log,
     entries: log.entries.map((e) =>
-      e.folder !== null && e.folder === from ? { ...e, folder: to, title } : e,
+      e.folder !== null && e.folder === from ? { ...e, folder: to, title: relocatedTitle(e, title) } : e,
     ),
   };
+}
+
+/** 서브업무 줄은 `업무 › 서브` 의 업무 이름만 바꾼다(DB 쪽 `relocate` 와 같은 규칙). */
+function relocatedTitle(e: DayEntry, title: string): string {
+  if (!e.sub) return title;
+  const at = e.title.indexOf(SUB_SEP);
+  return at >= 0 ? title + e.title.slice(at) : e.title;
 }
 
 // ---------------------------------------------------------------------------

@@ -2,8 +2,8 @@
  * 업무 보드에서 상태 바꾸기(`setStatusOf`) — 열려 있지 않은 업무의 진행 중 ↔ 보류.
  *
  * 보드는 업무를 열지 않고 상태를 바꾼다. 그래서 `setStatus`(열린 업무 전용)의 무거운 길 — 저장 · 완료 판정 ·
- * 보관 — 을 타지 않고, 커맨드 한 번 · 목록 갱신 · 오늘의 한일 기록만 한다. 완료는 받지 않는다(보관 · 위키
- * 반영까지 이어지는 일이라 업무를 열어서 한다).
+ * 보관 — 을 타지 않고, 커맨드 한 번 · 목록 갱신만 한다. 보드는 오늘의 한일에 저절로 기록하지 않는다(`log: false`).
+ * 완료는 받지 않는다(보관 · 위키 반영까지 이어지는 일이라 업무를 열어서 한다).
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -44,6 +44,8 @@ vi.mock("@tauri-apps/api/core", () => ({
         return task(args.folder as string, args.folder === A ? "결제 점검" : "인프라 정비", args.status as string);
       case "note_day_entry":
         return { id: 1, day: args.day, folder: args.folder ?? null, title: args.title, body: "", at: args.at };
+      case "create_task_file":
+        return args.rel;
       case "day_entries":
       case "scan_templates":
         return [];
@@ -78,6 +80,22 @@ describe("setStatusOf", () => {
     const st = useStore.getState();
     expect(st.tasks.find((t) => t.folder === B)?.status).toBe("on-hold");
     expect(st.activeFolder).toBe(A);
+  });
+
+  it("보드에서 바꾼 상태(log: false)는 오늘의 한일에 남기지 않는다 — 열린 업무여도 · 다른 곳에서는 예전처럼 남긴다", async () => {
+    await useStore.getState().setStatusOf(B, "on-hold", { log: false });
+    expect(calls.some((c) => c.cmd === "note_day_entry")).toBe(false);
+    await useStore.getState().setStatusOf(A, "on-hold", { log: false });
+    expect(calls.filter((c) => c.cmd === "set_task_status")).toHaveLength(2);
+    expect(calls.some((c) => c.cmd === "note_day_entry")).toBe(false);
+    await useStore.getState().setStatusOf(B, "in-progress");
+    await vi.waitFor(() => expect(calls.some((c) => c.cmd === "note_day_entry")).toBe(true));
+  });
+
+  it("보드의 서브업무 만들기(log: false)는 기록하지 않는다", async () => {
+    await useStore.getState().createTaskNote(B, "설계.md", { log: false });
+    expect(calls.map((c) => c.cmd)).toContain("create_task_file");
+    expect(calls.some((c) => c.cmd === "note_day_entry")).toBe(false);
   });
 
   it("완료는 받지 않는다", async () => {

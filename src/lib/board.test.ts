@@ -35,8 +35,32 @@ import {
   initialBoard,
   isBoardMemoText,
   isLive,
-  linkedMemos,
-  memoMarkdown,
+  linkedObjects,
+  boardNoteMarkdown,
+  checkHeight,
+  checkLine,
+  checkNode,
+  checkOf,
+  checkText,
+  dueOf,
+  hiddenOf,
+  hiddenTaskIds,
+  hideCategory,
+  hideTask,
+  imageSize,
+  isImageNode,
+  logOf,
+  loggable,
+  reconcileHidden,
+  textStyleOf,
+  toggleCheck,
+  unhide,
+  withCheck,
+  withDue,
+  withHiddenMerged,
+  withLog,
+  withTextStyle,
+  type LinkedObject,
   nearestSide,
   overlaps,
   parseCanvas,
@@ -486,32 +510,33 @@ describe("이은 메모", () => {
       { id: "e6", fromNode: "m2", toNode: taskNodeId(b) },
       { id: "e7", fromNode: taskNodeId(b), toNode: "other" },
     );
-    const out = linkedMemos(doc, "task-1");
+    const out = linkedObjects(doc, "task-1");
     expect(out.map((m) => m.id)).toEqual(["m0", "m1", "m2", "m4"]);
     expect(out[1]).toMatchObject({ via: ["근거"], from: null, depth: 1 });
     expect(out[2]).toMatchObject({ from: "m1", depth: 2 });
     // 빈 메모(m3)는 싣지 않지만 그 너머(m4)는 따라간다.
     expect(out[3]).toMatchObject({ from: "m3", depth: 4 });
     // 업무 2 에서는 m2 를 거쳐 사슬을 따라가되 업무 1 카드는 건너지 않는다(m0 은 업무 1 에만 붙어 있다).
-    expect(linkedMemos(doc, "task-2").map((m) => m.id)).toEqual(["m2", "other", "m1", "m4"]);
-    expect(linkedMemos(doc, "none")).toEqual([]);
+    expect(linkedObjects(doc, "task-2").map((m) => m.id)).toEqual(["m2", "other", "m1", "m4"]);
+    expect(linkedObjects(doc, "none")).toEqual([]);
+    expect(out.every((o) => o.kind === "memo")).toBe(true);
   });
 
   it("스냅샷 — 표시 줄 · 선 이름 · 사슬", () => {
-    const text = memoMarkdown(
-      "배포 정리",
-      [
-        { id: "m1", text: "첫 메모", via: ["근거"], from: null, depth: 1 },
-        { id: "m2", text: "둘째", via: [], from: "m1", depth: 2 },
-      ],
-      "2026-12-07 09:00",
-    );
+    const node = (id: string, text: string): CanvasNode => ({ id, type: "text", text, x: 0, y: 0, width: 1, height: 1 });
+    const objs: LinkedObject[] = [
+      { id: "m1", kind: "memo", node: node("m1", "첫 메모"), via: ["근거"], from: null, depth: 1 },
+      { id: "m2", kind: "memo", node: { ...node("m2", "둘째"), cfDue: "12/10" }, via: [], from: "m1", depth: 2 },
+    ];
+    const text = boardNoteMarkdown("배포 정리", objs, "2026-12-07 09:00");
     expect(text.startsWith(BOARD_MEMO_MARK)).toBe(true);
     expect(isBoardMemoText(text)).toBe(true);
     expect(isBoardMemoText("# 내가 쓴 파일")).toBe(false);
     expect(text).toContain("「배포 정리」");
     expect(text).toContain("## 메모 1 — 근거");
     expect(text).toContain("## 메모 2 (메모 1에서 이어짐)");
+    expect(text).toContain("예정일: 12/10");
+    expect(text).toContain("이어 둔 것 2개(메모 2)");
   });
 });
 
@@ -728,7 +753,7 @@ describe("인라인 템플릿 카드", () => {
     expect(contained(out, grown).map((n) => n.id)).toContain(card.id);
   });
 
-  it("업무에 이어도 이은 메모로 싣지 않는다 — 오늘의 한일 기록이다", () => {
+  it("업무에 이으면 이은 오브젝트로 싣고, 그 너머의 사슬도 따라간다", () => {
     const t = task(1);
     const card = withInline(inlineNode(tpl, { x: 0, y: 300 }), { tpl: "tpl-1", vals: {}, note: "", entry: null, day: null }, tpl);
     const doc: CanvasDoc = {
@@ -738,7 +763,10 @@ describe("인라인 템플릿 카드", () => {
         { id: "e2", fromNode: card.id, toNode: "memo" },
       ],
     };
-    expect(linkedMemos(doc, t.id)).toEqual([]);
+    expect(linkedObjects(doc, t.id).map((o) => [o.id, o.kind])).toEqual([
+      [card.id, "inline"],
+      ["memo", "memo"],
+    ]);
   });
 });
 
@@ -748,5 +776,290 @@ describe("메모 → 오늘의 한일 한 줄", () => {
     expect(memoLine("\n  - [ ] 회의록 정리  ")).toEqual({ title: "회의록 정리", body: "" });
     expect(memoLine("   \n")).toEqual({ title: "", body: "" });
     expect(memoLine(undefined)).toEqual({ title: "", body: "" });
+  });
+});
+
+// ---- 체크리스트 · 예정일 · 글자 · 기록 링크 · 그림 ------------------------------------------
+
+describe("체크리스트", () => {
+  it("여러 건 — 제목 · 항목 왕복, 빈 항목은 걷고 항목이 늘면 카드를 늘린다", () => {
+    const n = checkNode("many", { x: 200, y: 100 });
+    expect(n.id.startsWith("cf-chk-")).toBe(true);
+    expect(checkOf(n)).toEqual({ mode: "many", title: "", items: [] });
+    const filled = withCheck(n, {
+      mode: "many",
+      title: "배포 전 확인",
+      items: [
+        { text: "백업", done: true },
+        { text: "  ", done: false },
+        { text: "공지", done: false },
+        { text: "롤백 계획", done: false },
+        { text: "모니터링", done: false },
+      ],
+    });
+    expect(filled.text).toBe("배포 전 확인\n\n- [x] 백업\n- [ ] 공지\n- [ ] 롤백 계획\n- [ ] 모니터링");
+    expect(checkOf(filled)).toMatchObject({ title: "배포 전 확인", items: [{ text: "백업", done: true }, { text: "공지" }, {}, {}] });
+    expect(filled.height).toBe(checkHeight({ mode: "many", items: new Array(4) }));
+    // 손으로 키운 카드는 줄이지 않는다.
+    expect(withCheck({ ...filled, height: 900 }, checkOf(filled)!).height).toBe(900);
+  });
+
+  it("체크 — 그 항목만 뒤집고 글도 다시 쓴다", () => {
+    const n = withCheck(checkNode("many", { x: 0, y: 0 }), { mode: "many", title: "", items: [{ text: "a", done: false }, { text: "b", done: false }] });
+    const t = toggleCheck(n, 1);
+    expect(t.text).toBe("- [ ] a\n- [x] b");
+    expect(toggleCheck(t, 1).text).toBe("- [ ] a\n- [ ] b");
+    expect(toggleCheck(t, 9)).toBe(t);
+  });
+
+  it("Obsidian 에서 덧붙인 평범한 줄 · 목록도 항목으로, 제목 표시는 걷는다 · 키를 잃으면 메모", () => {
+    const n: CanvasNode = { ...checkNode("many", { x: 0, y: 0 }), text: "## 할 일\n- [X] 하나\n- 둘\n셋" };
+    expect(checkOf(n)).toEqual({
+      mode: "many",
+      title: "할 일",
+      items: [
+        { text: "하나", done: true },
+        { text: "둘", done: false },
+        { text: "셋", done: false },
+      ],
+    });
+    const lost = { ...n };
+    delete lost.cfCheck;
+    expect(checkOf(lost)).toBeNull();
+    expect(checkOf({ ...n, id: "plain" })).toBeNull();
+  });
+
+  it("한 건 — 제목 없이 한 줄 · 오늘의 한일 줄", () => {
+    const one = withCheck(checkNode("one", { x: 0, y: 0 }), { mode: "one", title: "무시", items: [{ text: "견적 회신", done: true }] });
+    expect(one.text).toBe("- [x] 견적 회신");
+    expect(checkLine(checkOf(one)!)).toEqual({ title: "견적 회신", body: "[x] 완료" });
+    const many = checkOf({ ...checkNode("many", { x: 0, y: 0 }), text: "- [ ] a\n- [x] b" })!;
+    expect(checkLine(many)).toEqual({ title: "a", body: "[ ] a\n[x] b" });
+    expect(checkText({ mode: "many", title: "제목", items: [] })).toBe("제목");
+  });
+});
+
+describe("예정일 · 글자 · 기록 링크", () => {
+  it("예정일 — 형식 없이 다듬어 40자까지, 빈 글이면 뗀다", () => {
+    const n = box("m", 0, 0);
+    const d = withDue(n, "  12/10 오전  ");
+    expect(dueOf(d)).toBe("12/10 오전");
+    expect(dueOf(withDue(n, "가".repeat(60)))).toHaveLength(40);
+    expect("cfDue" in withDue(d, "  ")).toBe(false);
+    expect(dueOf(withDue(d, null))).toBeNull();
+  });
+
+  it("글자 — 보통 · 기본색은 키를 두지 않고, 모르는 색은 버린다", () => {
+    const n = withTextStyle(box("m", 0, 0), { size: "xl", color: "red" });
+    expect(textStyleOf(n)).toEqual({ size: "xl", color: "red" });
+    const back = withTextStyle(n, { size: "m", color: null });
+    expect("cfTextSize" in back || "cfTextColor" in back).toBe(false);
+    expect(textStyleOf({ cfTextSize: "huge", cfTextColor: "pink" })).toEqual({ size: "m", color: null });
+  });
+
+  it("기록 링크 — 하루에 하나, 오래된 날부터 · 인라인 카드의 옛 entry/day 도 읽고 새 등록으로 맞춘다", () => {
+    const tpl = { id: "tpl-1", name: "DNS", pattern: "{a}" };
+    const old = withInline(inlineNode(tpl, { x: 0, y: 0 }), { tpl: "tpl-1", vals: {}, note: "", entry: 3, day: "2026-12-01" });
+    expect(logOf(old)).toEqual([{ day: "2026-12-01", entry: 3 }]);
+    const a = withLog(old, { day: "2026-12-08", entry: 10 });
+    expect(logOf(a)).toEqual([
+      { day: "2026-12-01", entry: 3 },
+      { day: "2026-12-08", entry: 10 },
+    ]);
+    expect(inlineOf(a)).toMatchObject({ entry: 10, day: "2026-12-08" });
+    // 같은 날 다시 등록하면 그날 것을 바꾼다.
+    expect(logOf(withLog(a, { day: "2026-12-08", entry: 11 })).map((l) => l.entry)).toEqual([3, 11]);
+    expect(logOf({ ...box("m", 0, 0), cfLog: [{ day: "어제", entry: 1 }, { day: "2026-12-02", entry: "x" }, null] })).toEqual([]);
+  });
+
+  it("등록할 수 있는 카드 — 업무 · 서브업무 · 메모 · 체크리스트 · 인라인, 영역 · 그림은 아니다", () => {
+    const t = task(1);
+    expect(loggable(box(taskNodeId(t), 0, 0, 260, 104, "file"))).toBe("task");
+    expect(loggable(box(subNodeId(t, "a.md"), 0, 0, 260, 76, "file"))).toBe("sub");
+    expect(loggable(box("m", 0, 0))).toBe("memo");
+    expect(loggable(checkNode("one", { x: 0, y: 0 }))).toBe("check");
+    expect(loggable(inlineNode({ id: "t", name: "n", pattern: "p" }, { x: 0, y: 0 }))).toBe("inline");
+    expect(loggable(box("g", 0, 0, 100, 100, "group"))).toBeNull();
+    expect(loggable({ ...box("img", 0, 0, 100, 100, "file"), file: "업무 보드 이미지/a.png" })).toBeNull();
+  });
+});
+
+describe("크기 — Shift 로 비율 고정", () => {
+  const r = { x: 0, y: 0, w: 200, h: 100 };
+  it("모서리는 더 많이 끈 축을 따르고 반대 모서리를 붙박는다", () => {
+    expect(resizeRect(r, "se", 100, 10, [24, 24], true)).toEqual({ x: 0, y: 0, w: 300, h: 150 });
+    expect(resizeRect(r, "nw", 10, -50, [24, 24], true)).toEqual({ x: -100, y: -50, w: 300, h: 150 });
+  });
+  it("변을 끌면 다른 축이 비율대로 따라온다(가운데 붙박이) · 최소 크기도 비율대로", () => {
+    expect(resizeRect(r, "e", 200, 0, [24, 24], true)).toEqual({ x: 0, y: -50, w: 400, h: 200 });
+    expect(resizeRect(r, "s", 0, -90, [24, 24], true)).toEqual({ x: 76, y: 0, w: 48, h: 24 });
+    // 끄지 않으면 지금처럼 비율 무관.
+    expect(resizeRect(r, "e", 200, 0, [24, 24])).toEqual({ x: 0, y: 0, w: 400, h: 100 });
+  });
+});
+
+describe("그림 카드", () => {
+  it("업무 · 서브업무가 아닌 그림 파일 노드 · 처음 크기는 긴 변 480 까지", () => {
+    const t = task(1);
+    expect(isImageNode({ id: "a", type: "file", file: "업무 보드 이미지/x.png" })).toBe(true);
+    expect(isImageNode({ id: "a", type: "file", file: "문서.pdf" })).toBe(false);
+    expect(isImageNode({ id: subNodeId(t, "그림.png"), type: "file", file: "Tasks/x/그림.png" })).toBe(false);
+    expect(imageSize(1920, 1080)).toEqual({ w: 480, h: 270 });
+    expect(imageSize(100, 50)).toEqual({ w: 100, h: 50 });
+  });
+});
+
+// ---- 이은 오브젝트 · 숨기기 ------------------------------------------------------------------
+
+describe("이은 오브젝트", () => {
+  const card = (t: TaskMeta, y = 0) => box(taskNodeId(t), 0, y, 260, 104, "file");
+  const img = (id: string, y: number): CanvasNode => ({ ...box(id, 400, y, 200, 100, "file"), file: `업무 보드 이미지/${id}.png` });
+
+  it("그림 · 체크리스트를 거쳐 가며 모으고, 다른 업무 · 서브업무 · 영역에서 멈춘다", () => {
+    const a = task(1);
+    const b = task(2);
+    const chk = withCheck(checkNode("many", { x: 400, y: 200 }), { mode: "many", title: "점검", items: [{ text: "a", done: false }] });
+    const doc: CanvasDoc = {
+      nodes: [
+        card(a),
+        card(b, 600),
+        img("i1", 0),
+        chk,
+        { ...box("m", 400, 400), text: "그림 너머 메모" },
+        box(subNodeId(b, "s.md"), 0, 720, 236, 76, "file"),
+        box("g", 800, 0, 300, 300, "group"),
+        { ...box("past", 800, 400), text: "업무 2 너머" },
+      ],
+      edges: [
+        { id: "e1", fromNode: taskNodeId(a), toNode: "i1", label: "화면" },
+        { id: "e2", fromNode: "i1", toNode: chk.id },
+        { id: "e3", fromNode: chk.id, toNode: "m" },
+        { id: "e4", fromNode: "m", toNode: taskNodeId(b) },
+        { id: "e5", fromNode: taskNodeId(b), toNode: "past" },
+        { id: "e6", fromNode: "i1", toNode: "g" },
+        { id: "e7", fromNode: "m", toNode: subNodeId(b, "s.md") },
+      ],
+    };
+    const out = linkedObjects(doc, a.id);
+    expect(out.map((o) => [o.id, o.kind, o.depth])).toEqual([
+      ["i1", "image", 1],
+      [chk.id, "check", 2],
+      ["m", "memo", 3],
+    ]);
+    const md = boardNoteMarkdown(a.title, out, "2026-12-08 10:00", new Map([["i1", "업무 보드 이미지/i1.png"]]));
+    expect(md).toContain("## 이미지 1 — 화면");
+    expect(md).toContain("![](업무%20보드%20이미지/i1.png)");
+    expect(md).toContain("## 체크리스트 1 (이미지 1에서 이어짐)\n\n점검\n\n- [ ] a");
+    expect(md).toContain("## 메모 1 (체크리스트 1에서 이어짐)");
+    expect(md).toContain("(메모 1 · 체크리스트 1 · 이미지 1)");
+    // 옮기지 못한 그림은 원래 경로를 적는다.
+    expect(boardNoteMarkdown(a.title, out, "x")).toContain("그림 파일을 옮기지 못했다 — 보드의 `업무 보드 이미지/i1.png`");
+  });
+});
+
+describe("숨기기", () => {
+  const card = (t: TaskMeta, x = 0, y = 0) => box(taskNodeId(t), x, y, 260, 104, "file");
+  const memo = (id: string, x: number, y: number, text = id) => ({ ...box(id, x, y), text });
+
+  function board() {
+    const a = task(1, { category: "인프라/DNS" });
+    const b = task(2, { category: "개발" });
+    const doc: CanvasDoc = {
+      nodes: [
+        card(a),
+        box(subNodeId(a, "s.md"), 24, 112, 236, 76, "file"),
+        card(b, 600),
+        memo("mine", 300, 0),
+        memo("chain", 300, 200),
+        memo("shared", 300, 400),
+        memo("free", 900, 900),
+      ],
+      edges: [
+        { id: "e1", fromNode: taskNodeId(a), toNode: "mine" },
+        { id: "e2", fromNode: "mine", toNode: "chain" },
+        { id: "e3", fromNode: taskNodeId(a), toNode: "shared" },
+        { id: "e4", fromNode: "shared", toNode: taskNodeId(b) },
+      ],
+    };
+    return { a, b, doc };
+  }
+
+  it("업무 — 카드 · 서브업무 · 이은 사슬을 옮기고, 다른 업무에도 이어진 것은 남긴다 · 되돌리면 제자리", () => {
+    const { a, b, doc } = board();
+    const hid = hideTask(doc, a.id, a.title, "2026-12-08 10:00");
+    expect(ids(hid)).toEqual([taskNodeId(b), "shared", "free"]);
+    expect(hid.edges.map((e) => e.id)).toEqual(["e4"]);
+    const [h] = hiddenOf(hid);
+    expect(h).toMatchObject({ kind: "task", key: a.id, label: a.title });
+    expect(h.nodes.map((n) => n.id).sort()).toEqual([taskNodeId(a), subNodeId(a, "s.md"), "chain", "mine"].sort());
+    expect(h.edges.map((e) => e.id).sort()).toEqual(["e1", "e2", "e3"]);
+    // 파일로 왕복해도 남고, 동기화가 숨긴 업무의 카드를 다시 놓지 않는다.
+    const again = parseCanvas(serializeCanvas(hid))!;
+    expect(hiddenOf(again)).toHaveLength(1);
+    const skip = hiddenTaskIds(again, [a, b]);
+    expect([...skip]).toEqual([a.id]);
+    expect(syncTasks(again, [a, b], false, { skip }).added).toEqual([]);
+    expect(syncTasks(again, [a, b], false).added).toEqual([taskNodeId(a)]);
+    // 합친 문서에서는 숨긴 업무의 오브젝트도 찾는다.
+    expect(linkedObjects(withHiddenMerged(again), a.id).map((o) => o.id)).toEqual(["mine", "shared", "chain"]);
+    const back = unhide(again, "task", a.id);
+    expect(hiddenOf(back)).toEqual([]);
+    expect("cfHidden" in back).toBe(false);
+    expect(new Set(ids(back))).toEqual(new Set(ids(doc)));
+    expect(back.edges.map((e) => e.id).sort()).toEqual(["e1", "e2", "e3", "e4"]);
+  });
+
+  it("카테고리 — 영역과 그 안의 것, 영역 밖 카드까지 · 다른 카테고리 카드는 남기고 개별 숨김은 합친다", () => {
+    const a = task(1, { category: "인프라/DNS" });
+    const a2 = task(3, { category: "인프라" });
+    const b = task(2, { category: "개발" });
+    const g: CanvasNode = { id: `${CAT_PREFIX}${encodeURIComponent("인프라")}`, type: "group", label: "인프라", x: -20, y: -40, width: 700, height: 400 };
+    let doc: CanvasDoc = {
+      nodes: [g, card(a), card(b, 300, 0), memo("inside", 0, 200), card(a2, 2000, 2000), memo("a2memo", 2400, 2000)],
+      edges: [{ id: "e1", fromNode: taskNodeId(a2), toNode: "a2memo" }],
+    };
+    doc = hideTask(doc, a2.id, a2.title, "t0");
+    const hid = hideCategory(doc, "인프라", "인프라", [a, a2, b], "t1");
+    expect(ids(hid)).toEqual([taskNodeId(b)]);
+    const list = hiddenOf(hid);
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ kind: "cat", key: "인프라", label: "인프라" });
+    expect(list[0].nodes.map((n) => n.id).sort()).toEqual([g.id, taskNodeId(a), taskNodeId(a2), "a2memo", "inside"].sort());
+    expect([...hiddenTaskIds(hid, [a, a2, b])].sort()).toEqual([a.id, a2.id].sort());
+    // 새로 생긴 그 카테고리 업무도 카드를 놓지 않는다.
+    const c = task(4, { category: "인프라/LB" });
+    expect(hiddenTaskIds(hid, [a, a2, b, c]).has(c.id)).toBe(true);
+    const back = unhide(hid, "cat", "인프라");
+    expect(back.nodes[0].id).toBe(g.id);
+    expect(back.edges.map((e) => e.id)).toEqual(["e1"]);
+  });
+
+  it("맞추기 — 숨긴 업무를 완료하면 목록에서 빼고 함께 숨긴 메모는 보드로 · 목록을 못 믿으면 그대로", () => {
+    const { a, b, doc } = board();
+    const hid = hideTask(doc, a.id, a.title, "t");
+    expect(reconcileHidden(hid, [b], () => false)).toEqual({ doc: hid, changed: false });
+    const { doc: out, changed } = reconcileHidden(hid, [b], () => true);
+    expect(changed).toBe(true);
+    expect(hiddenOf(out)).toEqual([]);
+    expect(ids(out).sort()).toEqual([taskNodeId(b), "shared", "free", "mine", "chain"].sort());
+    expect(out.edges.map((e) => e.id).sort()).toEqual(["e2", "e4"]);
+  });
+
+  it("맞추기 — 카테고리를 바꿔 숨긴 카테고리로 들어가면 그 항목으로, 나오면 보드로", () => {
+    const a = task(1, { category: "인프라" });
+    const b = task(2, { category: "개발" });
+    const doc: CanvasDoc = { nodes: [card(a), card(b, 600), memo("bm", 900, 600)], edges: [{ id: "e", fromNode: taskNodeId(b), toNode: "bm" }] };
+    const hid = hideCategory(doc, "인프라", "인프라", [a, b], "t");
+    const moved = { ...b, category: "인프라/웹" };
+    const inn = reconcileHidden(hid, [a, moved], () => true).doc;
+    expect(ids(inn)).toEqual([]);
+    expect(hiddenOf(inn)[0].nodes.map((n) => n.id).sort()).toEqual([taskNodeId(a), taskNodeId(b), "bm"].sort());
+    const outDoc = reconcileHidden(inn, [a, b], () => true).doc;
+    expect(ids(outDoc).sort()).toEqual([taskNodeId(b), "bm"].sort());
+    expect(outDoc.edges.map((e) => e.id)).toEqual(["e"]);
+    expect(hiddenOf(outDoc)[0].nodes.map((n) => n.id)).toEqual([taskNodeId(a)]);
+    // 카테고리의 업무가 모두 끝나면 항목도 걷는다.
+    const done = reconcileHidden(outDoc, [b], () => true).doc;
+    expect(hiddenOf(done)).toEqual([]);
   });
 });

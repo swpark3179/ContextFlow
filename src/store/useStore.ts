@@ -45,10 +45,11 @@ import { aiRecommend } from "../lib/aiRecommend";
 import {
   BOARD_FILE,
   BOARD_MEMO_FILE,
+  boardNoteMarkdown,
   isBoardMemoText,
-  linkedMemos,
-  memoMarkdown,
+  linkedObjects,
   parseCanvas,
+  withHiddenMerged,
   subTitle,
   type Place,
 } from "../lib/board";
@@ -776,12 +777,13 @@ interface Actions {
 
   selectTask: (folder: string, opts?: { keepScreen?: boolean }) => Promise<void>;
   renameTask: (folder: string, title: string) => Promise<void>;
-  setStatus: (status: string) => Promise<void>;
+  /** `log: false` 면 오늘의 한일에 남기지 않는다 — 업무 보드에서 바꾼 상태(보드는 저절로 기록하지 않는다). */
+  setStatus: (status: string, opts?: { log?: boolean }) => Promise<void>;
   /**
    * 열려 있지 않은 업무의 상태를 진행 중 ↔ 보류로 바꾼다(업무 보드). 열린 업무면 `setStatus` 로 간다. 완료는
    * 받지 않는다 — 완료는 보관 · 위키 반영까지 이어지는 일이라 그 업무를 열어서 한다.
    */
-  setStatusOf: (folder: string, status: string) => Promise<void>;
+  setStatusOf: (folder: string, status: string, opts?: { log?: boolean }) => Promise<void>;
   /**
    * 완료(→보관)를 되돌린다 — 보관을 풀고 완료 전 상태로 돌린 뒤 그 업무를 다시 연다. 완료 토스트의
    * [되돌리기] 가 부른다. `folder` 는 보관된 자리('move' 면 Archive 아래)다.
@@ -939,9 +941,10 @@ interface Actions {
   createTask: () => Promise<void>;
   /**
    * 업무 폴더 최상위에 노트(`rel`, `.md`)를 만든다 — 업무 보드의 [서브업무 만들기]. 열린 업무가 아니어도 된다.
-   * 첫 줄에 제목을 적고, 오늘의 한일에 그 업무를 남긴다. 만든 경로, 실패하면 `null`(까닭은 토스트).
+   * 첫 줄에 제목을 적는다. `log: false`(업무 보드)가 아니면 오늘의 한일에 그 업무를 남긴다. 만든 경로, 실패하면
+   * `null`(까닭은 토스트).
    */
-  createTaskNote: (folder: string, rel: string) => Promise<string | null>;
+  createTaskNote: (folder: string, rel: string, opts?: { log?: boolean }) => Promise<string | null>;
   doMerge: () => Promise<void>;
 
   /** 이 업무를 다른 업무에 편입하는 대화상자를 연다. */
@@ -976,7 +979,12 @@ interface Actions {
    * 실패는 알리고 `null`.
    */
   recordTodayLine: (title: string, body?: string) => Promise<DayEntry | null>;
-  /** 오늘 목록에서 이 업무의 줄을 지운다. 병합으로 접힌 업무에 쓴다. */
+  /**
+   * 업무 보드의 [오늘의 한일로 등록] — 업무 줄(`sub` 없음) 또는 서브업무 줄(`sub` = 업무 폴더 안 경로)을 오늘에 남기고
+   * 그 줄을 돌려준다. 기다릴 수 있다(보드가 곧바로 표시를 바꾼다). 실패는 알리고 `null`.
+   */
+  registerToday: (folder: string, title: string, sub?: string | null) => Promise<DayEntry | null>;
+  /** 오늘 목록에서 이 업무의 줄(서브업무 줄은 빼고)을 지운다. 병합으로 접힌 업무에 쓴다. */
   dropToday: (folder: string) => void;
   /** 업무 폴더 경로가 바뀐 것을 오늘의 한일에도 반영한다(과거 날짜까지). */
   relocateToday: (from: string, to: string, title: string) => Promise<void>;
@@ -1075,15 +1083,17 @@ export function registerBoardFlush(fn: (() => Promise<void>) | null): void {
 }
 
 /**
- * 업무 보드에서 이 업무 카드에 선으로 이어 둔 메모(사슬까지)를 업무 폴더의 `BOARD_MEMO_FILE` 로 옮겨 적는다 —
- * 완료 · 보관하는 순간에. 위키 반영은 업무 폴더의 파일을 읽으므로(`wiki.rs` 는 이 파일을 `index.md` 다음에
- * 싣는다) 메모가 함께 정리되고, 보드가 나중에 완료된 카드와 선을 걷어도 보관함 · 다시 반영에 남는다.
+ * 업무 보드에서 이 업무 카드에 선으로 이어 둔 오브젝트(메모 · 체크리스트 · 인라인 카드 · 그림, 사슬까지)를 업무 폴더로
+ * 옮긴다 — 완료 · 보관하는 순간에. 숨긴 업무 · 카테고리에 함께 숨긴 것도 찾는다(`withHiddenMerged`). 그림 파일은
+ * 업무 폴더의 `업무 보드 이미지/` 로 복사하고(같은 이름이 이미 있으면 그것을 쓴다 — 재개했다 다시 완료해도 두 장이 되지
+ * 않게), 글은 `BOARD_MEMO_FILE` 에 적는다. 위키 반영은 업무 폴더의 파일을 읽으므로(`wiki.rs` 는 이 파일을 `index.md`
+ * 다음에 싣고, 그림은 파일 이름으로 올린다) 함께 정리되고, 보드가 나중에 완료된 카드와 선을 걷어도 보관함에 남는다.
  *
- * 적었으면 `true`. 이은 메모가 없으면 아무것도 하지 않는다(재개 → 다시 완료할 때 앞 스냅샷을 지우지 않게).
+ * 옮겼으면 `true`. 이은 것이 없으면 아무것도 하지 않는다(재개 → 다시 완료할 때 앞 스냅샷을 지우지 않게).
  * 같은 이름의 파일을 사용자가 직접 만들었으면(첫 줄 표시가 없다) 덮어쓰지 않는다. 보드 파일이 없거나 깨졌거나
  * 읽다 실패해도 완료를 막지 않는다 — 조용히 넘기거나 토스트로 알릴 뿐이다.
  */
-async function snapshotBoardMemos(vault: string, task: TaskMeta | undefined, toast: Actions["toast"]): Promise<boolean> {
+async function snapshotBoardObjects(vault: string, task: TaskMeta | undefined, toast: Actions["toast"]): Promise<boolean> {
   if (!task) return false;
   try {
     await boardFlush?.();
@@ -1091,8 +1101,9 @@ async function snapshotBoardMemos(vault: string, task: TaskMeta | undefined, toa
     if (!(await api.pathExists(path))) return false;
     const doc = parseCanvas(await api.readTextFile(path));
     if (!doc) return false;
-    const memos = linkedMemos(doc, task.id);
-    if (!memos.length) return false;
+    const objs = linkedObjects(withHiddenMerged(doc), task.id);
+    if (!objs.length) return false;
+    const images = await copyBoardImages(vault, task, objs, toast);
     const target = joinPath(task.folder, BOARD_MEMO_FILE);
     if (await api.pathExists(target)) {
       const cur = await api.readTextFile(target).catch(() => "");
@@ -1102,15 +1113,54 @@ async function snapshotBoardMemos(vault: string, task: TaskMeta | undefined, toa
           `업무 폴더에 직접 만든 「${BOARD_MEMO_FILE}」 이 있어 덮어쓰지 않습니다`,
           TOAST.warn,
         );
-        return false;
+        return images.size > 0;
       }
     }
-    await api.writeTextFile(target, memoMarkdown(task.title, memos, nowStamp()));
+    await api.writeTextFile(target, boardNoteMarkdown(task.title, objs, nowStamp(), images));
     return true;
   } catch (e) {
     toast("보드 메모를 옮겨 적지 못했습니다", api.errMessage(e), TOAST.warn);
     return false;
   }
+}
+
+/** 이은 그림을 업무 폴더의 `업무 보드 이미지/` 로 복사한다. 그림 노드 id → 업무 폴더 기준 경로. 못 옮긴 것은 빠진다. */
+async function copyBoardImages(
+  vault: string,
+  task: TaskMeta,
+  objs: ReturnType<typeof linkedObjects>,
+  toast: Actions["toast"],
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const imgs = objs.filter((o) => o.kind === "image" && typeof o.node.file === "string");
+  if (!imgs.length) return out;
+  const have = new Set((await api.listTaskFiles(task.folder).catch(() => [])).map((f) => f.p));
+  let failed = 0;
+  for (const o of imgs) {
+    const file = o.node.file as string;
+    const rel = `${api.BOARD_IMAGE_DIR}/${file.split("/").pop() ?? file}`;
+    if (have.has(rel)) {
+      out.set(o.id, rel);
+      continue;
+    }
+    try {
+      const abs = joinPath(vault, file);
+      if (!(await api.pathExists(abs))) {
+        failed++;
+        continue;
+      }
+      const res = await api.importIntoTask(task.folder, api.BOARD_IMAGE_DIR, [abs], "copy");
+      const added = res.added[0];
+      if (added) {
+        out.set(o.id, added);
+        have.add(added);
+      }
+    } catch {
+      failed++;
+    }
+  }
+  if (failed) toast("그림 일부를 업무 폴더로 옮기지 못했습니다", `${failed}장 — 보드에는 그대로 있습니다`, TOAST.warn);
+  return out;
 }
 
 let toastSeq = 0;
@@ -1786,7 +1836,7 @@ export const useStore = create<State & Actions>((set, get) => ({
    * **예외는 파일을 하나도 붙이지 않은 업무다** — 그런 업무는 보관하지 않고 오늘의 한일
    * 한 줄로 접는다(`logAndDiscard`).
    */
-  setStatus: async (status) => {
+  setStatus: async (status, opts) => {
     const { settings, activeFolder } = get();
     if (!activeFolder) return;
     const completing = normalizeStatus(status) === "completed";
@@ -1804,7 +1854,7 @@ export const useStore = create<State & Actions>((set, get) => ({
       if (normalizeStatus(status) === "completed") {
         // 업무 보드에서 이 업무에 이어 둔 메모를 업무 폴더로 옮겨 적는다 — 위키 반영이 함께 정리한다. 적었으면
         // 남길 글이 있는 업무라 가벼운 업무로 접지 않는다(아래 `pristine`).
-        const boardMemos = await snapshotBoardMemos(settings.vault, was, get().toast);
+        const boardMemos = await snapshotBoardObjects(settings.vault, was, get().toast);
         // 메모는 `closeTask()` 가 `ui` 를 비우기 전에, 지금 읽어야 한다.
         const memo = get().ui.notepad.trim();
         // `list_task_files` 는 점 파일을 건너뛴다(`.context_snapshot.json` 은 세지 않는다)
@@ -1826,7 +1876,7 @@ export const useStore = create<State & Actions>((set, get) => ({
         statusMenuOpen: false,
         snapAt: hhmm(),
       }));
-      get().noteToday(activeFolder, updated.title);
+      if (opts?.log !== false) get().noteToday(activeFolder, updated.title);
       // 보류 · 진행은 창을 그대로 둔다 — 열린 index.md 가 방금 쓴 상태를 되돌리지 않게 맞춘다.
       // 완료는 보관까지 가고 거기서 맞춘다(`archiveNow`).
       if (normalizeStatus(status) !== "completed") await get().resyncIndexDocs([activeFolder]);
@@ -1860,14 +1910,14 @@ export const useStore = create<State & Actions>((set, get) => ({
     }
   },
 
-  setStatusOf: async (folder, status) => {
+  setStatusOf: async (folder, status, opts) => {
     if (normalizeStatus(status) === "completed") return;
-    if (folder === get().activeFolder) return get().setStatus(status);
+    if (folder === get().activeFolder) return get().setStatus(status, opts);
     const { settings } = get();
     try {
       const updated = await api.setTaskStatus(settings.vault, folder, status);
       set((s) => ({ tasks: s.tasks.map((t) => (t.folder === folder ? updated : t)) }));
-      get().noteToday(folder, updated.title);
+      if (opts?.log !== false) get().noteToday(folder, updated.title);
       // 전에 열어 둔 적이 있으면 그 업무의 index.md 버퍼도 방금 쓴 상태로 맞춘다(`setStatus` 와 같다).
       await get().resyncIndexDocs([folder]);
     } catch (e) {
@@ -1918,7 +1968,7 @@ export const useStore = create<State & Actions>((set, get) => ({
     try {
       // [지금 보관함으로] — 완료 없이 보관해도 보드는 그 카드와 선을 걷는다. 이은 메모를 먼저 옮겨 둔다(위키의
       // "반영 대기" 에서 나중에 반영된다). 완료에서 왔으면 `setStatus` 가 이미 했다.
-      if (!opts?.undoTo) await snapshotBoardMemos(settings.vault, target, get().toast);
+      if (!opts?.undoTo) await snapshotBoardObjects(settings.vault, target, get().toast);
       if (folder === activeFolder) {
         // 'move' 방식은 디스크에서 폴더를 옮긴다 — 미저장 버퍼와 스냅샷은 그 전에
         // 내려놓아야 옛 경로에 쓰이지 않는다.
@@ -3185,7 +3235,9 @@ export const useStore = create<State & Actions>((set, get) => ({
       );
 
       set({ newOpen: false, ntRecs: [], recTag: {}, ntRefs: [] });
-      get().noteToday(created.folder, created.title);
+      // 업무 보드에서 만든 업무는 기록하지 않는다 — 보드는 저절로 기록하지 않는다(우클릭 [오늘의 한일로 등록]).
+      const onBoard = get().screen === "board";
+      if (!onBoard) get().noteToday(created.folder, created.title);
 
       // [참고만 하기] 로 고른 업무들의 파일을 새 업무 안으로 복사한다. 추천 카드의 `id` 는
       // 그 업무의 절대 폴더 경로이고(`runRecommend` 가 그렇게 만든다), `importIntoTask` 는
@@ -3215,7 +3267,6 @@ export const useStore = create<State & Actions>((set, get) => ({
 
       // 업무 보드에서 만들었으면 보드에 남는다 — 카드가 우클릭한 자리(`place`)에 놓이고 한 번 빛난다. 업무는
       // 뒤에서 열어 두므로 보드를 떠나면 그 업무가 열려 있다.
-      const onBoard = get().screen === "board";
       if (onBoard && nt.place) set({ boardPlace: { taskId: created.id, ...nt.place } });
 
       // 목록만 새로 읽는다. 여기서 다른 업무를 고르면 새 업무를 열기 전에 목록 첫 업무를
@@ -3236,12 +3287,12 @@ export const useStore = create<State & Actions>((set, get) => ({
     }
   },
 
-  createTaskNote: async (folder, rel) => {
+  createTaskNote: async (folder, rel, opts) => {
     try {
       const made = await api.createTaskFile(folder, rel);
       await api.writeTextFile(joinPath(folder, made), `# ${subTitle(made)}\n\n`);
       const task = get().tasks.find((t) => t.folder === folder);
-      get().noteToday(folder, task?.title);
+      if (opts?.log !== false) get().noteToday(folder, task?.title);
       if (folder === get().activeFolder) await get().refreshFiles({ quiet: true });
       return made;
     } catch (e) {
@@ -3606,8 +3657,22 @@ export const useStore = create<State & Actions>((set, get) => ({
    * 지우는 것은 **오늘 줄 하나**다. 지난 날짜의 줄은 그날 실제로 손댄 기록이라 남긴다.
    */
   dropToday: (folder) => {
-    const hit = get().dayLog.entries.find((e) => e.folder === folder);
+    const hit = get().dayLog.entries.find((e) => e.folder === folder && !e.sub);
     if (hit) get().dropEntry(hit.id);
+  },
+
+  registerToday: async (folder, title, sub) => {
+    const name = title.trim() || basename(folder);
+    const day = today();
+    try {
+      const row = await api.noteDayEntry(get().settings.vault, day, hhmm(), folder, name, null, sub?.trim() ? sub.trim() : null);
+      pendingDrops.delete(row.id);
+      set({ dayLog: upsertEntry(get().dayLog, day, row) });
+      return row;
+    } catch (e) {
+      get().fail(e, "오늘의 한일에 등록하지 못했습니다");
+      return null;
+    }
   },
 
   /**

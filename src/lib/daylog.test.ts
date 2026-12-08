@@ -9,6 +9,8 @@ import {
   replaceEntry,
   restoreEntry,
   rollDay,
+  sameLine,
+  subLineTitle,
   upsertEntry,
   type DayEntry,
   type DayLog,
@@ -237,5 +239,26 @@ describe("restoreEntry — [되돌리기]", () => {
     const l = log(DAY, ["a", "b"]);
     const b = l.entries[1];
     expect(titles(restoreEntry(removeEntry(l, b.id), b, 9))).toEqual(["a", "b"]);
+  });
+});
+
+describe("서브업무 줄", () => {
+  it("업무 줄과 서브업무 줄은 따로, 같은 서브업무는 한 줄로 접힌다", () => {
+    let acc = upsertEntry(EMPTY_LOG, DAY, entry({ folder: "/v/a", title: "a" }));
+    acc = upsertEntry(acc, DAY, entry({ folder: "/v/a", sub: "1단계.md", title: subLineTitle("a", "1단계") }));
+    acc = upsertEntry(acc, DAY, entry({ folder: "/v/a", sub: "2단계.md", title: "a › 2단계" }));
+    acc = upsertEntry(acc, DAY, entry({ folder: "/v/a", sub: "1단계.md", title: "a › 1단계", at: "15:00" }));
+    expect(titles(acc)).toEqual(["a › 1단계", "a › 2단계", "a"]);
+    acc = upsertEntry(acc, DAY, entry({ folder: "/v/a", sub: null, title: "a" }));
+    expect(titles(acc)).toEqual(["a", "a › 1단계", "a › 2단계"]);
+    expect(sameLine({ folder: "/v/a", sub: "" }, { folder: "/v/a" })).toBe(true);
+    expect(sameLine({ folder: null }, { folder: null })).toBe(false);
+  });
+
+  it("업무가 옮겨 가면 서브업무 줄은 앞의 업무 이름만 바뀐다", () => {
+    const sub = entry({ folder: "a", sub: "s.md", title: "옛 이름 › s" });
+    const next = relocateEntries({ day: DAY, entries: [sub, entry({ folder: "a", title: "옛 이름" })] }, "a", "b", "새 이름");
+    expect(titles(next)).toEqual(["새 이름 › s", "새 이름"]);
+    expect(next.entries.every((e) => e.folder === "b")).toBe(true);
   });
 });
