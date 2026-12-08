@@ -42,6 +42,7 @@ import {
   checkNode,
   checkOf,
   checkText,
+  doneOf,
   dueOf,
   hiddenOf,
   hiddenTaskIds,
@@ -51,11 +52,13 @@ import {
   isImageNode,
   logOf,
   loggable,
+  markable,
   reconcileHidden,
   textStyleOf,
   toggleCheck,
   unhide,
   withCheck,
+  withDone,
   withDue,
   withHiddenMerged,
   withLog,
@@ -240,6 +243,20 @@ describe("업무 카드", () => {
     const memo = out.nodes.find((n) => n.id === "memo")!;
     expect(memo.x).toBeGreaterThan(card.x + card.width);
     expect(out.edges.map((e) => e.id)).toEqual(["e"]);
+  });
+
+  it("다시 배치 — 업무 카드의 자리 · 크기만 새로, 완료 표시 · 예정일 · 색은 그대로", () => {
+    const a = task(1, { category: "운영" });
+    const doc = initialBoard([a]);
+    doc.nodes = doc.nodes.map((n) =>
+      n.id === taskNodeId(a) ? { ...n, x: 900, y: 900, width: 400, color: "4", cfDone: true, cfDue: "12/10" } : n,
+    );
+    const card = relayout(doc, [a]).nodes.find((n) => n.id === taskNodeId(a))!;
+    expect(card.x).toBeLessThan(100);
+    expect(card.width).toBe(initialBoard([a]).nodes.find((n) => n.id === taskNodeId(a))!.width);
+    expect(doneOf(card)).toBe(true);
+    expect(dueOf(card)).toBe("12/10");
+    expect(card.color).toBe("4");
   });
 });
 
@@ -870,6 +887,31 @@ describe("예정일 · 글자 · 기록 링크", () => {
     // 같은 날 다시 등록하면 그날 것을 바꾼다.
     expect(logOf(withLog(a, { day: "2026-12-08", entry: 11 })).map((l) => l.entry)).toEqual([3, 11]);
     expect(logOf({ ...box("m", 0, 0), cfLog: [{ day: "어제", entry: 1 }, { day: "2026-12-02", entry: "x" }, null] })).toEqual([]);
+  });
+
+  it("완료 표시 — 켜면 cfDone: true, 끄면 키를 두지 않는다. 참이 아닌 값은 표시가 아니다", () => {
+    const n = box("m", 0, 0);
+    expect(doneOf(n)).toBe(false);
+    const d = withDone(n, true);
+    expect(d.cfDone).toBe(true);
+    expect(doneOf(d)).toBe(true);
+    expect("cfDone" in withDone(d, false)).toBe(false);
+    expect(doneOf({ ...n, cfDone: "yes" })).toBe(false);
+    // 되읽어도 남는다.
+    const back = parseCanvas(serializeCanvas({ nodes: [d], edges: [] }))!;
+    expect(doneOf(back.nodes[0])).toBe(true);
+  });
+
+  it("완료 표시할 수 있는 카드 — 등록할 수 있는 카드와 같다(영역 · 그림 · 자유선은 아니다)", () => {
+    const t = task(1);
+    expect(markable(box(taskNodeId(t), 0, 0, 260, 104, "file"))).toBe(true);
+    expect(markable(box(subNodeId(t, "a.md"), 0, 0, 260, 76, "file"))).toBe(true);
+    expect(markable(box("m", 0, 0))).toBe(true);
+    expect(markable(checkNode("one", { x: 0, y: 0 }))).toBe(true);
+    expect(markable(inlineNode({ id: "t", name: "n", pattern: "p" }, { x: 0, y: 0 }))).toBe(true);
+    expect(markable(box("g", 0, 0, 100, 100, "group"))).toBe(false);
+    expect(markable({ ...box("img", 0, 0, 100, 100, "file"), file: "업무 보드 이미지/a.png" })).toBe(false);
+    expect(markable(inkNode([{ x: 0, y: 0 }, { x: 10, y: 10 }], 2))).toBe(false);
   });
 
   it("등록할 수 있는 카드 — 업무 · 서브업무 · 메모 · 체크리스트 · 인라인, 영역 · 그림은 아니다", () => {

@@ -12,7 +12,9 @@
  * * 고른 노드의 네 변 · 네 모서리 = 크기(변은 한 방향, 모서리는 둘 다). 끄는 동안 Shift = 처음 비율 고정(`resizeRect`)
  * * Ctrl+V = 클립보드의 그림을 포인터 자리에(글자가 함께 있으면 글자가 이긴다 — `onPasteImage`)
  * * 체크리스트 카드의 체크 단추 = 완료 뒤집기(되돌릴 수 있다 — 오늘의 한일에는 남지 않는다), 더블클릭 = 항목 고치기
- * * 카드 위 테두리의 작은 표 — 왼쪽은 오늘의 한일 등록 상태(`reg`), 오른쪽 빨간 상자는 예정일
+ * * 카드 위 테두리의 작은 표 — 왼쪽은 오늘의 한일 등록 상태(`reg` — 오늘 한일 · 지난 한일만, 등록한 적이 없으면 없다),
+ *   오른쪽 빨간 상자는 예정일
+ * * 완료 표시(`cfDone`)한 카드 — 사선 한 줄 · 내용을 흐리게(고치는 동안은 그대로). 업무의 진행 상태와는 따로다
  * * 카드에 올리면 테두리 바깥의 네 점 — 끌어서 다른 카드 가까이 놓으면 선(자석처럼 가까운 변에 붙는다).
  *   고른 선의 양 끝 손잡이를 끌면 그 끝을 다른 카드에 다시 잇는다
  * * 선 도구(L) = 자유선 — 켜 둔 동안 한 번 끌 때마다 획 하나(노드 하나), 점만 찍으면 없다. 자유선은 옮기기 · 색 · 굵기 ·
@@ -41,8 +43,10 @@ import {
   checkNode,
   checkOf,
   dropCard,
+  doneOf,
   dueOf,
   isImageNode,
+  markable,
   toggleCheck,
   withCheck,
   type CheckMode,
@@ -91,6 +95,7 @@ import { clipboardImage, type ClipImage } from "../lib/images";
 import {
   ChecklistBody,
   ChecklistEditor,
+  DoneSlash,
   DueBox,
   ImageBody,
   InlineInput,
@@ -1221,6 +1226,7 @@ export default function BoardCanvas(p: BoardCanvasProps) {
               image={img}
               reg={p.reg.get(n.id)}
               due={dueOf(n)}
+              done={doneOf(n) && markable(n) && edit?.id !== n.id}
               selected={selected}
               snap={snapNow?.id === n.id}
               fresh={p.fresh.has(n.id)}
@@ -1463,6 +1469,7 @@ function NodeShell({
   image,
   reg,
   due,
+  done,
   selected,
   snap,
   fresh,
@@ -1486,6 +1493,8 @@ function NodeShell({
   reg: RegState | undefined;
   /** 예정일 — 위 테두리 오른쪽의 빨간 상자. */
   due: string | null;
+  /** 완료 표시 — 사선 한 줄 · 내용을 흐리게. 위 테두리의 표는 흐리지 않는다. */
+  done: boolean;
   selected: boolean;
   /** 끄는 선의 끝이 여기에 붙는다. */
   snap: boolean;
@@ -1547,10 +1556,13 @@ function NodeShell({
         // 크기 손잡이는 쌓임 맥락에 갇히지 않고 위에 뜬다.
       }}
     >
-      <div style={{ position: "absolute", inset: 0, overflow: "hidden", borderRadius: 6 }}>{children}</div>
+      <div style={{ position: "absolute", inset: 0, overflow: "hidden", borderRadius: 6, opacity: done ? 0.45 : undefined }}>
+        {children}
+      </div>
+      {done && <DoneSlash />}
       {/* 자르는 틀 바깥 — 위 테두리에 걸친다. */}
       {reg && <RegTab reg={reg} />}
-      {due && <DueBox due={due} />}
+      {due && <DueBox due={due} done={done} />}
       {selected && <Handles onDown={onResize} inv={inv} w={n.width} h={n.height} />}
     </div>
   );
