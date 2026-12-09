@@ -1,0 +1,57 @@
+{
+  "case": "error_500_unsupported_format",
+  "provenance": "captured",
+  "captured_at": "2026-11-25",
+  "description": "WebP 업로드 → 500 OPENAPI_ERROR_3",
+  "notes": [],
+  "request": {
+    "method": "POST",
+    "path": "/openapi/chat/v1/messages-with-models",
+    "headers": {
+      "x-fabrix-client": "<FABRIX_CLIENT_KEY>",
+      "x-openapi-token": "Bearer <FABRIX_OPENAPI_TOKEN>"
+    },
+    "form": [
+      [
+        "modelIds",
+        "01900000-0000-7000-8000-000000000001"
+      ],
+      [
+        "modelIds",
+        "01900000-0000-7000-8000-000000000003"
+      ],
+      [
+        "contents",
+        "이 이미지에 있는 도형을 왼쪽부터 순서대로 색과 모양으로 알려줘. 한 줄로 짧게."
+      ],
+      [
+        "isStream",
+        "false"
+      ],
+      [
+        "llmConfig",
+        "{\"max_new_tokens\": 2024, \"temperature\": 0.4, \"top_p\": 0.94, \"top_k\": 14, \"repetition_penalty\": 1.04}"
+      ]
+    ],
+    "files": [
+      {
+        "field": "files",
+        "filename": "shapes.webp",
+        "content_type": "image/webp",
+        "bytes": 3856,
+        "sha256": "336d51a6685d2244"
+      }
+    ],
+    "json": null
+  },
+  "response": {
+    "status": 500,
+    "content_type": "application/json",
+    "body": {
+      "error": "Internal Server Error",
+      "message": "Server Error",
+      "detailMessage": "File Upload Failed!",
+      "errorCode": "OPENAPI_ERROR_3"
+    }
+  }
+}

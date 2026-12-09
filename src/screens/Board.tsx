@@ -16,6 +16,10 @@
  * 빠지지만, 완료 표시는 아직 이어지는 흐름에서 끝난 단계를 보려는 것이라 진행 상태 · 오늘의 한일은 그대로다.
  *
  * 업무 · 카테고리는 숨길 수 있다(`cfHidden` — 머리띠의 [숨김] 패널에서 다시 가져온다). 숨긴 업무가 완료되면 목록에서 빠진다.
+ * 보드에 영역이 없는 카테고리(나중에 생긴 것 · 칩으로 바꾼 것 · 지운 영역)는 머리띠의 [카테고리] 패널에서 가져온다 —
+ * [가져오기] 또는 행을 캔버스로 끌어 놓기(`pullCategory`, `BoardCategoryPanel`).
+ * 머리띠의 [요청 검토] 는 메일(.eml — 보드에 끌어 놓아도 된다) · 글로 받은 요청을 위키에 비추어 검토하고, 결과를 새 업무 ·
+ * 서브업무 · 메모로 옮긴다(`ReviewModal`).
  * 클립보드의 그림은 Ctrl+V 로 붙는다(`업무 보드 이미지/`).
  *
  * 오른쪽 클릭은 그 자리의 메뉴(`BoardMenu`) — 업무 · 서브업무 · 메모 · 선 · 영역 · 인라인 카드 · 자유선 · 빈 곳 ·
@@ -40,8 +44,10 @@ import type { TaskMeta } from "../lib/api";
 import {
   BOARD_FILE,
   INK_WIDTHS,
+  NOTE_H,
   PRESETS,
   TASK_PREFIX,
+  absentCategories,
   arrangeGrid,
   bounds,
   catKeyOf,
@@ -67,12 +73,14 @@ import {
   isLive,
   isSubNode,
   isTaskNode,
+  newId,
   logOf,
   loggable,
   markable,
   memoLine,
   parseCanvas,
   parseSubId,
+  pullCategory,
   reconcileHidden,
   relayout,
   restack,
@@ -96,6 +104,7 @@ import {
   withLog,
   withTextStyle,
   zoomAt,
+  type AbsentCategory,
   type Camera,
   type CanvasDoc,
   type CanvasNode,
@@ -114,12 +123,23 @@ import type { ClipImage } from "../lib/images";
 import { parsePattern } from "../lib/inline";
 import { Box, Input, Popover } from "../lib/ui";
 import BoardCanvas, { type BoardCanvasHandle, type MenuTarget, type Tool } from "../components/BoardCanvas";
-import { InlineCard, type RegState } from "../components/BoardCards";
+import BoardCategoryPanel from "../components/BoardCategoryPanel";
+import ReviewModal from "../modals/ReviewModal";
+import { useReview } from "../store/reviewStore";
+import { InlineCard, activeMemoEditor, boldInTextarea, type RegState } from "../components/BoardCards";
 import { InlineDetailModal, InlineTip } from "../components/BoardInline";
 import BoardMenu, { type BoardMenuActions, type BoardMenuAt } from "../components/BoardMenu";
 import CategoryPicker from "../components/CategoryPicker";
 import { useInline } from "../store/inlineStore";
-import { emptyNewTask, isArchived, registerBoardFlush, reportObsidianOpen, useStore } from "../store/useStore";
+import {
+  emptyNewTask,
+  isArchived,
+  registerBoardFlush,
+  reportObsidianOpen,
+  useStore,
+  writeAttach,
+  type NewTaskAttach,
+} from "../store/useStore";
 
 const SAVE_MS = 600;
 const UNDO_CAP = 40;
@@ -212,6 +232,8 @@ export default function Board() {
   const [detail, setDetail] = useState<{ id: string; register: boolean } | null>(null);
   /** 숨긴 목록 패널. */
   const [hiddenOpen, setHiddenOpen] = useState(false);
+  /** 보드에 없는 카테고리 패널 — 숨긴 목록과 같은 자리라 하나만 연다. */
+  const [catsOpen, setCatsOpen] = useState(false);
   /** 머문 인라인 카드의 툴팁. */
   const [tip, setTip] = useState<{ id: string; rect: DOMRect } | null>(null);
   const tipTimer = useRef(0);
@@ -1104,6 +1126,121 @@ export default function Board() {
     flash([...back].filter((id) => next.nodes.some((n) => n.id === id)));
   };
 
+  /**
+   * [카테고리] 패널의 가져오기 — 영역을 만들고 그 카테고리 카드를 모은다(`pullCategory`). `client` 는 끌어 놓은 화면
+   * 좌표(캔버스 밖이면 놓지 않는다). 숨긴 카테고리는 숨길 때의 자리로 되돌린다. 끌어 놓지 않았으면 새 영역이 보이게
+   * 화면을 옮긴다.
+   */
+  const pullNow = (row: AbsentCategory, client?: { x: number; y: number }) => {
+    const d = docRef.current;
+    if (!d || broken) return;
+    if (row.hidden) {
+      unhideNow([{ kind: "cat", key: row.key }]);
+      return;
+    }
+    const name = row.label || "미분류";
+    let at: { x: number; y: number } | undefined;
+    if (client) {
+      const r = boxRef.current?.getBoundingClientRect();
+      const inside = r && client.x >= r.left && client.x <= r.right && client.y >= r.top && client.y <= r.bottom;
+      if (!r || !inside) {
+        s.toast("캔버스 위에 놓으세요", `‘${name}’ 영역은 놓은 자리에 생깁니다 — [가져오기] 는 내용 오른쪽에 둡니다`, TOAST.muted);
+        return;
+      }
+      at = { x: (client.x - r.left - cam.panX) / cam.zoom, y: (client.y - r.top - cam.panY) / cam.zoom };
+    }
+    const out = pullCategory(d, row.key, row.label, live, at);
+    if (out.doc === d) return;
+    begin();
+    update(out.doc);
+    flash([out.groupId, ...out.moved]);
+    if (!at) {
+      const g = out.doc.nodes.find((n) => n.id === out.groupId);
+      if (g) {
+        const { w, h } = vp();
+        const sx = g.x * cam.zoom + cam.panX;
+        const sy = g.y * cam.zoom + cam.panY;
+        const off = sx < 0 || sy < 0 || sx + g.width * cam.zoom > w || sy + 40 > h;
+        if (off) setCam({ ...cam, panX: w / 2 - (g.x + g.width / 2) * cam.zoom, panY: 48 - g.y * cam.zoom });
+      }
+    }
+    const cards = out.moved.filter((id) => isTaskNode({ id })).length;
+    s.toast(
+      `‘${name}’ 카테고리를 보드로 가져왔습니다`,
+      cards ? `업무 카드 ${cards}장을 영역에 모았습니다` : "빈 영역입니다 — 영역 안을 우클릭해 새 업무를 만들 수 있습니다",
+      TOAST.info,
+      { action: { label: "되돌리기", run: undo } },
+    );
+  };
+
+  // -- 요청 검토(`ReviewModal`) — 결과를 메모 · 서브업무 · 새 업무로 --------------------------------
+  const reviewOpen = useReview((x) => x.open);
+  /** 지금 화면 가운데의 캔버스 좌표. */
+  const viewCenter = () => {
+    const { w, h } = vp();
+    return { x: (w / 2 - cam.panX) / cam.zoom, y: (h / 2 - cam.panY) / cam.zoom };
+  };
+  /** 검토 결과 메모 — 화면 가운데에, 길이에 맞춘 크기로. 되돌릴 수 있다. */
+  const addReviewMemo = (text: string, limit: number) => {
+    const d = docRef.current;
+    if (!d || broken) return;
+    const width = limit <= 150 ? 260 : limit <= 300 ? 300 : 380;
+    // 한 줄에 들어가는 글자 수를 어림해(보통 글자 12.5px) 줄 수로 높이를 잡는다 — 넘치면 사용자가 늘린다.
+    const perLine = Math.max(8, Math.floor((width - 22) / 12.5));
+    const lines = text.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil([...l].length / perLine)), 0);
+    const height = Math.min(640, Math.max(NOTE_H, 22 + lines * 20));
+    const c = viewCenter();
+    const node: CanvasNode = {
+      id: newId(),
+      type: "text",
+      text,
+      x: Math.round(c.x - width / 2),
+      y: Math.round(c.y - height / 2),
+      width,
+      height,
+    };
+    begin();
+    update({ ...d, nodes: [...d.nodes, node] });
+    setSel([node.id]);
+    flash([node.id]);
+    s.toast("검토 결과를 메모로 붙였습니다", "화면 가운데 — Ctrl+Z 로 되돌립니다", TOAST.violet, { action: { label: "되돌리기", run: undo } });
+  };
+  /** 검토 결과 서브업무 — 업무 폴더에 노트(그림 · 원본 메일 포함)를 만들고 보드에 카드로 놓는다. */
+  const addReviewSub = async (t: TaskMeta, attach: NewTaskAttach) => {
+    try {
+      const made = await writeAttach(t.folder, attach);
+      if (useStore.getState().activeFolder === t.folder) await useStore.getState().refreshFiles({ quiet: true });
+      showSub(t, made, true);
+      s.toast("서브업무로 등록했습니다", `${t.title} · ${made}`, TOAST.violet, {
+        action: { label: "열기", run: () => void openSub(subNodeId(t, made)) },
+      });
+      return true;
+    } catch (e) {
+      s.fail(e, "서브업무를 만들지 못했습니다");
+      return false;
+    }
+  };
+  /** 검토 결과 새 업무 — 제안으로 채운 새 업무 창. 그 카테고리 영역이 없으면 화면 가운데에 놓는다. */
+  const reviewNewTask = (draft: { title: string; summary: string; tags: string[]; category: string; attach: NewTaskAttach }) => {
+    const key = topCategory(draft.category).toLowerCase();
+    const hasArea = !!docRef.current?.nodes.some((n) => catKeyOf(n) === key);
+    const c = viewCenter();
+    s.set({
+      newOpen: true,
+      nt: {
+        ...emptyNewTask(draft.category),
+        title: draft.title,
+        summary: draft.summary,
+        tags: draft.tags.join(", "),
+        attach: draft.attach,
+        ...(hasArea ? {} : { place: { x: Math.round(c.x), y: Math.round(c.y), cat: null } }),
+      },
+      ntRecs: [],
+      recTag: {},
+      ntRefs: [],
+    });
+  };
+
   const onMenu = (target: MenuTarget, client: { x: number; y: number }, at: { x: number; y: number }) => {
     setPop(null);
     window.clearTimeout(tipTimer.current);
@@ -1184,7 +1321,10 @@ export default function Board() {
   const textNow: TextStyle | null = showText ? textStyleOf(selMemos[0]) : null;
   const sameSize = showText && selMemos.every((n) => textStyleOf(n).size === textNow!.size);
   const sameColor = showText && selMemos.every((n) => textStyleOf(n).color === textNow!.color);
+  const sameBold = showText && selMemos.every((n) => textStyleOf(n).bold === textNow!.bold);
   const hiddenList = visibleHidden(hiddenOf(doc), s.tasks, live);
+  const absent = absentCategories(doc, s.tasks, live);
+  const absentLive = absent.filter((r) => r.run + r.hold > 0 || r.hidden).length;
   const curColor = edgeLive
     ? doc.edges.find((e) => e.id === edgeLive)?.color
     : one
@@ -1303,7 +1443,27 @@ export default function Board() {
           다시 배치
         </Bar>
         <Bar
-          onClick={() => setHiddenOpen((v) => !v)}
+          onClick={() => useReview.getState().openReview()}
+          off={!!broken}
+          title="메일(.eml) · 글로 받은 요청을 위키에 비추어 검토 — 결과를 새 업무 · 서브업무 · 메모로. 보드에 .eml 을 끌어 놓아도 연다"
+        >
+          요청 검토
+        </Bar>
+        <Bar
+          onClick={() => {
+            setCatsOpen((v) => !v);
+            setHiddenOpen(false);
+          }}
+          on={catsOpen}
+          title="보드에 영역이 없는 카테고리 — 가져오거나 캔버스로 끌어 놓는다"
+        >
+          카테고리 {absentLive}
+        </Bar>
+        <Bar
+          onClick={() => {
+            setHiddenOpen((v) => !v);
+            setCatsOpen(false);
+          }}
           on={hiddenOpen}
           title="숨긴 업무 · 카테고리 — 보드로 다시 가져온다"
         >
@@ -1367,6 +1527,9 @@ export default function Board() {
           reg={regInfo}
           imageSrc={imageSrc}
           onPasteImage={(img, at) => void onPasteImage(img, at)}
+          onBold={() => {
+            if (showText && textNow) setTextStyle(selMemos.map((n) => n.id), { bold: !(sameBold && textNow.bold) });
+          }}
         />
         {showText && textNow && (
           // 메모만 고른 채 — 글자 크기 · 색. 머리띠에 두면 줄이 넘어 캔버스가 밀리므로 캔버스 위에 띄운다.
@@ -1374,7 +1537,22 @@ export default function Board() {
             style={textNow}
             sameSize={sameSize}
             sameColor={sameColor}
+            sameBold={sameBold}
             onStyle={(patch) => setTextStyle(selMemos.map((n) => n.id), patch)}
+          />
+        )}
+        {catsOpen && (
+          <BoardCategoryPanel rows={absent} broken={!!broken} onPull={pullNow} onClose={() => setCatsOpen(false)} />
+        )}
+        {reviewOpen && (
+          <ReviewModal
+            tasks={live}
+            defaultTaskId={selLive.map((id) => tasksById.get(id)?.id).find((x): x is string => !!x) ?? null}
+            imageSrc={(p) => convertFileSrc(p)}
+            addMemo={addReviewMemo}
+            addSub={addReviewSub}
+            newTask={reviewNewTask}
+            onClose={() => useReview.getState().closeReview()}
           />
         )}
         {hiddenOpen && (
@@ -1766,18 +1944,31 @@ function Swatch({ on, color, onClick, title }: { on: boolean; color?: string; on
   );
 }
 
-/** 메모 글자 막대 — 크기 네 단계와 글자 색. 고른 메모 전체에 칠한다(되돌릴 수 있다). */
+/**
+ * 메모 글자 막대 — 크기 네 단계 · 글자 색 · 굵게. 고른 메모 전체에 칠한다(되돌릴 수 있다).
+ *
+ * [B] 는 메모를 고치는 중이면 **고른 부분**을 `**` 로 감싸거나 풀고(Ctrl+B 와 같다), 아니면 메모 전체의 굵게를 켜고
+ * 끈다. 누를 때 포커스를 빼앗지 않아(`mousedown` 기본 동작을 막는다) 고치던 선택이 그대로 남는다.
+ */
 function TextBar({
   style,
   sameSize,
   sameColor,
+  sameBold,
   onStyle,
 }: {
   style: TextStyle;
   sameSize: boolean;
   sameColor: boolean;
+  sameBold: boolean;
   onStyle: (patch: Partial<TextStyle>) => void;
 }) {
+  const boldOn = sameBold && style.bold;
+  const pressBold = () => {
+    const ed = activeMemoEditor();
+    if (ed) boldInTextarea(ed);
+    else onStyle({ bold: !boldOn });
+  };
   const chip = (key: string, on: boolean, title: string, onClick: () => void, body: React.ReactNode, extra?: React.CSSProperties) => (
     <Box
       key={key}
@@ -1861,6 +2052,43 @@ function TextBar({
           ),
         )}
       </div>
+      <span aria-hidden style={{ width: 1, height: 16, background: "#e2ddd3", margin: "0 3px" }} />
+      <Box
+        role="button"
+        aria-pressed={boldOn}
+        aria-label="굵게"
+        title="굵게 (Ctrl+B) — 고치는 중이면 고른 부분, 아니면 메모 전체"
+        tabIndex={0}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={pressBold}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            pressBold();
+          }
+        }}
+        className="cf-focus"
+        style={{
+          height: 22,
+          minWidth: 22,
+          padding: "0 3px",
+          boxSizing: "border-box",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          borderRadius: 4,
+          border: `1px solid ${boldOn ? "#3a6fd8" : "#ece8e0"}`,
+          background: boldOn ? "#eef3fd" : "#fff",
+          fontWeight: 800,
+          fontSize: 12.5,
+          color: "#3a3630",
+          cursor: "pointer",
+          userSelect: "none",
+        }}
+        hover={boldOn ? undefined : { background: "#f4f1ec" }}
+      >
+        B
+      </Box>
     </div>
   );
 }

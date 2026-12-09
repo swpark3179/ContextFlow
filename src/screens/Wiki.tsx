@@ -8,6 +8,8 @@ import { openCategoryHub, reportObsidianOpen, useStore } from "../store/useStore
 import { routeInfo, useAi } from "../store/aiStore";
 import { useWiki, type QueueItem } from "../store/wikiStore";
 import { AskPanel } from "./wiki/AskPanel";
+import { LearnPanel } from "./wiki/LearnPanel";
+import { useLearn } from "../store/learnStore";
 import { CorrectPanel, type CorrectInit } from "./wiki/CorrectPanel";
 import {
   catLabel,
@@ -19,12 +21,13 @@ import {
   smallBtn,
 } from "./wiki/WikiPanels";
 
-type Tab = "page" | "ask" | "lint";
+type Tab = "page" | "ask" | "lint" | "learn";
 
 const TABS: [Tab, string][] = [
   ["page", "페이지"],
   ["ask", "AI에게 묻기"],
   ["lint", "점검"],
+  ["learn", "파일 학습"],
 ];
 
 /** 분류 트리의 순서 — 색인(index.md)과 같다. 절차가 맨 앞이다. */
@@ -265,6 +268,20 @@ export default function Wiki() {
       return next;
     });
   };
+  // 사이드바 · 토스트에서 고른 탭(파일 학습 진행 보기 등).
+  const tabReq = useWiki((x) => x.tabReq);
+  useEffect(() => {
+    if (!tabReq) return;
+    pick(tabReq.tab);
+    useWiki.setState({ tabReq: null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabReq?.n]);
+  const learnItems = useLearn((x) => x.items);
+  const learnRunning = useLearn((x) => x.running);
+  const learnPaused = useLearn((x) => x.paused);
+  const learnOpen = learnItems.filter((i) => i.state === "queued" || i.state === "running").length;
+  const learnDone = learnItems.filter((i) => i.state === "done" || i.state === "failed" || i.state === "canceled").length;
+  const learnWork = learnItems.filter((i) => i.state !== "skipped").length;
   // 명령 팔레트에서 연 페이지.
   const nav = useWiki((x) => x.nav);
   useEffect(() => {
@@ -672,6 +689,24 @@ export default function Wiki() {
                 </Box>
               )}
             </div>
+            {learnItems.length > 0 && (
+              // 파일 학습은 따로 도는 큐다 — 여기서는 한 줄로만 보이고, 누르면 [파일 학습] 탭으로 간다.
+              <Box
+                role="button"
+                onClick={() => pick("learn")}
+                title="파일 학습 진행 보기 — 업무 반영과 따로 돈다"
+                style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, color: AI.fg, cursor: "pointer", padding: "2px 0" }}
+                hover={{ color: TEXT.ink }}
+              >
+                {learnRunning && <AiSignal size={5} />}
+                <span>파일 학습</span>
+                <span style={{ fontFamily: "'Roboto Mono',monospace", fontWeight: 600 }}>
+                  {learnDone}/{learnWork}
+                </span>
+                {learnPaused && learnOpen > 0 && <span style={{ color: TEXT.sub }}>· 일시정지</span>}
+                <span style={{ marginLeft: "auto" }}>▸</span>
+              </Box>
+            )}
             <div style={{ ...hint, fontSize: 11 }}>
               {ingest.run
                 ? `${ingest.name} · ${ingest.modelLabel} · ${depthText}`
@@ -766,6 +801,11 @@ export default function Wiki() {
               hover={tab === k ? undefined : { color: TEXT.ink }}
             >
               {label}
+              {k === "learn" && learnOpen > 0 && (
+                <span style={{ marginLeft: 5, fontFamily: "'Roboto Mono',monospace", fontSize: 11, color: AI.fg, fontWeight: 600 }}>
+                  {learnOpen}
+                </span>
+              )}
             </Box>
           ))}
           {bar && (
@@ -836,6 +876,9 @@ export default function Wiki() {
               <LintPanel onOpen={openPage} onCorrect={setCorrect} />
             </div>
           )}
+          <div className="cf-mv" style={panel("learn")} aria-hidden={tab !== "learn"}>
+            <LearnPanel onOpen={openPage} />
+          </div>
           {/* 정정 — 오른쪽에서 미끄러져 들어와 지금 패널 위에 덮인다. 닫으면 보던 패널 그대로. */}
           {correct && (
             <CorrectPanel

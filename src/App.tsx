@@ -38,6 +38,8 @@ import { useAi } from "./store/aiStore";
 import { useIwms } from "./store/iwmsStore";
 import { useAssist } from "./store/assistStore";
 import { useWiki } from "./store/wikiStore";
+import { useLearn } from "./store/learnStore";
+import { useReview } from "./store/reviewStore";
 import { useInline } from "./store/inlineStore";
 import { startIndexSync } from "./store/indexSync";
 
@@ -130,7 +132,15 @@ export default function App() {
           if (!st.dragOver) st.set({ dragOver: true });
         } else if (event.payload.type === "drop") {
           const paths = event.payload.paths ?? [];
-          if (st.activeFolder && paths.length) st.beginDrop(paths);
+          if (paths.length && st.screen === "wiki") {
+            // 위키 화면에 놓은 파일 · 폴더는 업무로 가져오지 않고 파일 학습 큐에 넣는다(하위 폴더 포함).
+            st.set({ dragOver: false });
+            void useLearn.getState().addPaths(paths);
+          } else if (paths.length && st.screen === "board" && paths.every((p) => /\.eml$/i.test(p))) {
+            // 업무 보드에 놓은 메일 파일은 요청 검토 창으로 연다(첫 파일).
+            st.set({ dragOver: false });
+            useReview.getState().openReview(paths[0]);
+          } else if (st.activeFolder && paths.length) st.beginDrop(paths);
           else st.set({ dragOver: false });
         } else {
           st.set({ dragOver: false });

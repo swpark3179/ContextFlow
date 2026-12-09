@@ -1,0 +1,105 @@
+{
+  "case": "ana_basic",
+  "provenance": "captured",
+  "captured_at": "2026-11-25",
+  "description": "분석 non-stream: content = 최종 답변, actions[0].response = I2T 직접 답변",
+  "notes": [],
+  "request": {
+    "method": "POST",
+    "path": "/openapi/chat/v1/messages-with-models",
+    "headers": {
+      "x-fabrix-client": "<FABRIX_CLIENT_KEY>",
+      "x-openapi-token": "Bearer <FABRIX_OPENAPI_TOKEN>"
+    },
+    "form": [
+      [
+        "modelIds",
+        "01900000-0000-7000-8000-000000000001"
+      ],
+      [
+        "modelIds",
+        "01900000-0000-7000-8000-000000000003"
+      ],
+      [
+        "contents",
+        "이 이미지에 있는 도형을 왼쪽부터 순서대로 색과 모양으로 알려줘. 한 줄로 짧게."
+      ],
+      [
+        "isStream",
+        "false"
+      ],
+      [
+        "llmConfig",
+        "{\"max_new_tokens\": 2024, \"temperature\": 0.4, \"top_p\": 0.94, \"top_k\": 14, \"repetition_penalty\": 1.04}"
+      ]
+    ],
+    "files": [
+      {
+        "field": "files",
+        "filename": "shapes.png",
+        "content_type": "image/png",
+        "bytes": 1955,
+        "sha256": "2c66e8ee5c5f9cc3"
+      }
+    ],
+    "json": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "userId": "<USER_ID>",
+      "modelType": "vllm_gpt-oss-120b-mid",
+      "content": "빨간색 원, 파란색 사각형, 초록색 삼각형입니다.",
+      "reasoningContent": null,
+      "processingContent": [],
+      "contentReferences": [
+        {
+          "plugin": "I2T",
+          "answer": "빨간색 원, 파란색 사각형, 초록색 삼각형입니다.",
+          "references": null,
+          "augmented_standalone_queries": null
+        }
+      ],
+      "truncated": false,
+      "finishReason": "stop",
+      "filterBlockReason": {
+        "ko": null,
+        "en": null,
+        "policyId": null,
+        "message": null,
+        "resultCode": "FR-201",
+        "filterLogId": null
+      },
+      "status": "SUCCESS",
+      "responseCode": "R20000",
+      "plugins": [
+        "analyze_image"
+      ],
+      "orchestratorType": null,
+      "parentMessageCreatedAt": "2026-11-25T12:54:41.428680+09:00",
+      "references": [],
+      "actions": [
+        {
+          "type": "API",
+          "plugin": "analyze_image",
+          "api": "analyze_image",
+          "params": {
+            "image_file_name": "shapes.png",
+            "prompt": "이미지에 있는 도형들을 왼쪽부터 순서대로 색상과 모양으로 나열해줘. 한 줄로 짧게 답해줘."
+          },
+          "responseType": 2,
+          "method": "post",
+          "httpStatus": 200,
+          "response": "빨간색 원, 파란색 사각형, 초록색 삼각형입니다.",
+          "properties": null,
+          "answer": "",
+          "question": null
+        }
+      ],
+      "recommendQueries": [],
+      "eventStatus": "CHUNK",
+      "eventData": ""
+    }
+  }
+}

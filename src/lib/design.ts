@@ -36,6 +36,10 @@ export const TEXT = {
 export const MARK = {
   soft: "#fff1bf",
   ink: "#7a5c00",
+  /** 업무 보드의 강조 카드 테두리 — 제목 형광펜만으로는 카드 더미 속에서 눈에 덜 띈다. */
+  ring: "#e0a800",
+  /** 강조 카드 바깥에 한 겹 더 두르는 고리(box-shadow). 골라서 테두리가 파래져도 남는다. */
+  halo: "rgba(255,205,64,.42)",
 } as const;
 
 /** AI 신호 점의 모양 — 설정(`settings.aiSignal`)에서 고르고 `AiSignal`(`lib/ui.tsx`)이 그린다. */

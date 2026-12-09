@@ -1,0 +1,310 @@
+{
+  "case": "models_all",
+  "provenance": "captured",
+  "captured_at": "2026-11-25",
+  "description": "GET /all-models — 텍스트+이미지 모델 (types: TEXT | T2I | I2T)",
+  "notes": [],
+  "request": {
+    "method": "GET",
+    "path": "/openapi/chat/v1/all-models",
+    "headers": {
+      "x-fabrix-client": "<FABRIX_CLIENT_KEY>",
+      "x-openapi-token": "Bearer <FABRIX_OPENAPI_TOKEN>"
+    },
+    "form": null,
+    "files": null,
+    "json": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": [
+      {
+        "modelId": "01900000-0000-7000-8000-000000000012",
+        "name": [
+          {
+            "languageCode": "ko",
+            "content": "DeepSeek-V4.1-Flash-1017"
+          },
+          {
+            "languageCode": "en",
+            "content": "DeepSeek-V4.1-Flash-1017"
+          }
+        ],
+        "description": [
+          {
+            "languageCode": "ko",
+            "content": "긴 문맥 추론과 코딩/에이전트 작업에 적합\n -Model Size: 763B\n -Context Length: 1M\n -Structure: MoE\n -Tool Calling: O"
+          },
+          {
+            "languageCode": "en",
+            "content": "Suitable for long-context reasoning and coding/agentic tasks\n -Model Size: 763B\n -Context Length: 1M\n -Structure: MoE\n -Tool Calling: O"
+          }
+        ],
+        "types": [
+          "TEXT"
+        ]
+      },
+      {
+        "modelId": "01900000-0000-7000-8000-000000000013",
+        "name": [
+          {
+            "languageCode": "ko",
+            "content": "Samsung 2.3 37B"
+          },
+          {
+            "languageCode": "en",
+            "content": "Samsung 2.3 37B"
+          }
+        ],
+        "description": [
+          {
+            "languageCode": "ko",
+            "content": "문서 작성·요약과 지식 활용을 돕는 업무용 모델 \n[Tools] Knowledge\n[Context] 32K\n[Cutoff] 2024-04-01\n[Speed] Medium\n[Price] High "
+          },
+          {
+            "languageCode": "en",
+            "content": "Work-focused model for document writing, summarization and knowledge utilization\n[Tools] Knowledge\n[Context] 32K\n[Cutoff] 2024-04-01\n[Speed] Medium\n[Price] High "
+          }
+        ],
+        "types": [
+          "TEXT"
+        ]
+      },
+      {
+        "modelId": "01900000-0000-7000-8000-000000000014",
+        "name": [
+          {
+            "languageCode": "ko",
+            "content": "Gemma4"
+          },
+          {
+            "languageCode": "en",
+            "content": "Gemma4"
+          }
+        ],
+        "description": [
+          {
+            "languageCode": "ko",
+            "content": "빠르고 경제적인 문서 요약·질의응답 모델\n[Tools] Function Calling, Knowledge\n[Context] 100K\n[Cutoff] 2025-01-01\n[Speed] Fast\n[Price] Low"
+          },
+          {
+            "languageCode": "en",
+            "content": "Fast and cost-effective model for document summarization and question-answering\n[Tools] Function Calling, Knowledge\n[Context] 100K\n[Cutoff] 2025-01-01\n[Speed] Fast\n[Price] Low"
+          }
+        ],
+        "types": [
+          "TEXT"
+        ]
+      },
+      {
+        "modelId": "01900000-0000-7000-8000-000000000015",
+        "name": [
+          {
+            "languageCode": "ko",
+            "content": "DeepSeek-V4-Flash-0731"
+          },
+          {
+            "languageCode": "en",
+            "content": "DeepSeek-V4-Flash-0731"
+          }
+        ],
+        "description": [
+          {
+            "languageCode": "ko",
+            "content": "긴 문서 분석·추론·코딩을 빠르게 지원하는 모델\n[Tools] Function Calling, Knowledge\n[Context] 400K\n[Speed] Fast\n[Price] Medium"
+          },
+          {
+            "languageCode": "en",
+            "content": "Fast model for long-document analysis, reasoning, and coding\n[Tools] Function Calling, Knowledge\n[Context] 400K\n[Speed] Fast\n[Price] Medium"
+          }
+        ],
+        "types": [
+          "TEXT"
+        ]
+      },
+      {
+        "modelId": "01900000-0000-7000-8000-000000000016",
+        "name": [
+          {
+            "languageCode": "ko",
+            "content": "GLM-5.3-Flash"
+          },
+          {
+            "languageCode": "en",
+            "content": "GLM-5.3-Flash"
+          }
+        ],
+        "description": [
+          {
+            "languageCode": "ko",
+            "content": "긴문맥·추론·코딩을 빠르고 경제적으로 지원하는 모델\n[Tools] Function Calling, Knowledge\n[Context] 750K\n[Cutoff] 미공개\n[Speed] Fast\n[Price] High"
+          },
+          {
+            "languageCode": "en",
+            "content": "Fast and cost-effective model for long context, reasoning and coding\n[Tools] Function Calling, Knowledge\n[Context] 750K\n[Cutoff] Undisclosed\n[Speed] Fast\n[Price] High"
+          }
+        ],
+        "types": [
+          "TEXT"
+        ]
+      },
+      {
+        "modelId": "01900000-0000-7000-8000-000000000001",
+        "name": [
+          {
+            "languageCode": "ko",
+            "content": "gpt-oss-120b(Mid)"
+          },
+          {
+            "languageCode": "en",
+            "content": "gpt-oss-120b(Mid)"
+          }
+        ],
+        "description": [
+          {
+            "languageCode": "ko",
+            "content": "추론·코딩을 빠르고 경제적으로 지원하는 모델\n[Tools] Function Calling, Knowledge\n[Context] 128K\n[Cutoff] 2024-06-01\n[Speed] Fast\n[Price] Low"
+          },
+          {
+            "languageCode": "en",
+            "content": "Fast and cost-effective model for reasoning and coding\n[Tools] Function Calling, Knowledge\n[Context] 128K\n[Cutoff] 2024-06-01\n[Speed] Fast\n[Price] Low"
+          }
+        ],
+        "types": [
+          "TEXT"
+        ]
+      },
+      {
+        "modelId": "01900000-0000-7000-8000-000000000017",
+        "name": [
+          {
+            "languageCode": "ko",
+            "content": "gpt-oss-120b(Low)"
+          },
+          {
+            "languageCode": "en",
+            "content": "gpt-oss-120b(Low)"
+          }
+        ],
+        "description": [
+          {
+            "languageCode": "ko",
+            "content": "추론·코딩을 빠르고 경제적으로 지원하는 모델\n[Tools] Function Calling, Knowledge\n[Context] 128K\n[Cutoff] 2024-06-01\n[Speed] Fast\n[Price] Low"
+          },
+          {
+            "languageCode": "en",
+            "content": "Fast and cost-effective model for reasoning and coding\n[Tools] Function Calling, Knowledge\n[Context] 128K\n[Cutoff] 2024-06-01\n[Speed] Fast\n[Price] Low"
+          }
+        ],
+        "types": [
+          "TEXT"
+        ]
+      },
+      {
+        "modelId": "01900000-0000-7000-8000-000000000018",
+        "name": [
+          {
+            "languageCode": "ko",
+            "content": "Auto Select (Chat)"
+          },
+          {
+            "languageCode": "en",
+            "content": "Auto Select (Chat)"
+          }
+        ],
+        "description": [
+          {
+            "languageCode": "ko",
+            "content": "질문에 적합한 AI 모델을 자동으로 선택해 답변"
+          },
+          {
+            "languageCode": "en",
+            "content": "Automatically selects the best AI model for your question"
+          }
+        ],
+        "types": [
+          "TEXT"
+        ]
+      },
+      {
+        "modelId": "01900000-0000-7000-8000-000000000019",
+        "name": [
+          {
+            "languageCode": "ko",
+            "content": "Glm 5.2"
+          },
+          {
+            "languageCode": "en",
+            "content": "Glm 5.2"
+          }
+        ],
+        "description": [
+          {
+            "languageCode": "ko",
+            "content": "복잡한 업무 분석과 도구 활용을 지원하는 모델\n[Tools] Function Calling, Knowledge\n[Context] 128K\n[Speed] Fast\n[Price] High"
+          },
+          {
+            "languageCode": "en",
+            "content": "Model for complex task analysis and tool use\n[Tools] Function Calling, Knowledge\n[Context] 128K\n[Speed] Fast\n[Price] High"
+          }
+        ],
+        "types": [
+          "TEXT"
+        ]
+      },
+      {
+        "modelId": "01900000-0000-7000-8000-000000000003",
+        "name": [
+          {
+            "languageCode": "ko",
+            "content": "Gemma4"
+          },
+          {
+            "languageCode": "en",
+            "content": "Gemma4"
+          }
+        ],
+        "description": [
+          {
+            "languageCode": "ko",
+            "content": "Google에서 만든 멀티모달 AI모델로, 텍스트와 이미지 입력을 모두 처리할 수 있고 140개 이상의 언어를 지원합니다.\n모델 제공사 : Google Deepmind"
+          },
+          {
+            "languageCode": "en",
+            "content": "Gemma 4 (31B) is a multimodal AI model created by Google that can process both text and image input and supports over 140 languages.\nModel developer : Google Deepmind"
+          }
+        ],
+        "types": [
+          "I2T"
+        ]
+      },
+      {
+        "modelId": "01900000-0000-7000-8000-000000000002",
+        "name": [
+          {
+            "languageCode": "ko",
+            "content": "Flux .2"
+          },
+          {
+            "languageCode": "en",
+            "content": "Flux .2"
+          }
+        ],
+        "description": [
+          {
+            "languageCode": "ko",
+            "content": "FabriX 멀티 모달 기능을 위해 제공되는 텍스트를 이미지로 생성해 주는 모델입니다.\n모델 제공사 : black forest labs"
+          },
+          {
+            "languageCode": "en",
+            "content": "This is a text-to-image model.\nModel developer : black forest labs"
+          }
+        ],
+        "types": [
+          "T2I"
+        ]
+      }
+    ]
+  }
+}

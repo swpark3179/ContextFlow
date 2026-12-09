@@ -41,6 +41,26 @@ export function clipboardImage(dt: DataTransfer | null): ClipImage | null {
   return null;
 }
 
+/**
+ * 웹뷰가 읽을 수 있는 그림(GIF · BMP · WebP …)을 PNG 바이트로 — FabriX 이미지 분석은 PNG · JPEG 만 받는다.
+ * `src` 는 `asset:` 주소(`convertFileSrc`)나 `blob:`/`data:` 주소. 움직이는 GIF 는 첫 장면만 남는다.
+ */
+export async function toPng(src: string): Promise<Uint8Array> {
+  const img = new Image();
+  img.decoding = "async";
+  img.src = src;
+  await img.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = img.naturalWidth || 1;
+  canvas.height = img.naturalHeight || 1;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("그림을 바꾸지 못했습니다(캔버스 없음)");
+  ctx.drawImage(img, 0, 0);
+  const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/png"));
+  if (!blob) throw new Error("그림을 PNG 로 바꾸지 못했습니다");
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
 /** 붙여넣은 파일을 가리키는 마크다운 한 줄. 공백 · 괄호는 링크를 끊으므로 인코딩한다. */
 export function imageMarkdown(name: string): string {
   // encodeURIComponent 는 괄호를 남기므로 직접 적는다.

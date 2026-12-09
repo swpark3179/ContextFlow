@@ -3,6 +3,7 @@ mod backup;
 mod browser;
 mod category;
 mod daylog;
+mod eml;
 mod error;
 mod exec;
 mod fabrix;
@@ -12,6 +13,7 @@ mod hub;
 mod iwms;
 mod prompts;
 mod recommend;
+mod review;
 mod run;
 mod shell;
 mod snapshot;
@@ -20,6 +22,7 @@ mod vault;
 mod wiki;
 mod wiki_search;
 mod wiki_edit;
+mod wiki_files;
 
 use ai_settings::{AiSettings, FabrixConfig, ModelSlots};
 use error::{AppError, Result};
@@ -889,6 +892,12 @@ pub fn run() {
             wiki::wiki_apply,
             wiki::wiki_relink,
             wiki::wiki_lint_local,
+            wiki_files::wiki_scan_paths,
+            wiki_files::wiki_read_file,
+            review::review_parse_eml,
+            review::review_save_image,
+            review::review_analyze_image,
+            review::review_cleanup,
             wiki_edit::wiki_edit,
             wiki_edit::wiki_history,
             wiki_edit::wiki_history_read,

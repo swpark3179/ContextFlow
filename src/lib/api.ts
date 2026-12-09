@@ -727,6 +727,21 @@ export interface WikiPageMeta {
   hash: string;
   /** 소스 페이지: 반영 뒤 사람이 고쳤다 — 재반영이 고친 내용을 유지하며 합친다. */
   edited?: boolean;
+  /** 파일 학습의 소스 페이지만: 원본 파일 경로 · 경로 키 · 학습 당시 서명. */
+  originPath?: string | null;
+  originKey?: string | null;
+  originSig?: string | null;
+}
+
+/** 학습한 파일 하나의 지금 상태 — `fresh` 그대로 · `stale` 원본이 바뀜 · `gone` 원본이 사라짐. */
+export interface WikiFileState {
+  key: string;
+  path: string;
+  page: string;
+  title: string;
+  sig: string;
+  updated: string;
+  state: "fresh" | "stale" | "gone";
 }
 
 export interface WikiSourceState {
@@ -749,6 +764,44 @@ export interface WikiStatus {
   orphans: string[];
   moved: string[];
   logTail: string[];
+  /** 파일 학습으로 만든 소스 페이지(`wiki_files.rs`). 백엔드는 늘 싣는다 — 옛 시험 fixture 를 위해 선택. */
+  files?: WikiFileState[];
+}
+
+/** 파일 학습 큐에 넣을 파일 하나(`wiki_scan_paths`). */
+export interface LearnFile {
+  /** 절대 경로(`/` 구분). */
+  path: string;
+  name: string;
+  /** 고른 폴더 기준 상대 경로(파일을 직접 골랐으면 이름). */
+  rel: string;
+  size: number;
+  kind: "text" | "eml";
+  key: string;
+  sig: string;
+}
+
+export interface LearnScan {
+  files: LearnFile[];
+  /** 읽지 않은 파일 — 확장자 · 사유별 건수. */
+  skipped: { ext: string; count: number; reason: string }[];
+  /** 한 번에 넣는 상한(2000개)에서 끊었다. */
+  truncated: boolean;
+  missing: string[];
+}
+
+/** 파일 학습의 원본 번들(`wiki_read_file`). */
+export interface WikiFileBundle {
+  origin: { path: string; name: string; size: number; modified: string };
+  key: string;
+  sig: string;
+  sourcePath: string;
+  sourceStem: string;
+  reingest: boolean;
+  kind: "text" | "eml";
+  text: string;
+  chars: number;
+  truncated: boolean;
 }
 
 export interface WikiSourceFile {
@@ -810,12 +863,14 @@ export interface WikiCorrectionNote {
 }
 
 export interface WikiApplyReq {
-  op: "ingest" | "query" | "lint" | "correct";
+  op: "ingest" | "query" | "lint" | "correct" | "learn";
   title: string;
   taskId?: string | null;
   pages: WikiPageWrite[];
   log?: string[];
   correction?: WikiCorrectionNote | null;
+  /** 파일 학습(`learn`)의 원본 — 경로와 읽을 때의 서명. */
+  origin?: { path: string; sig: string; modified?: string } | null;
 }
 
 /** 이전 판 하나(`.history/<stamp>/`). */
@@ -878,3 +933,49 @@ export const wikiRelink = (root: string, archDays: number) =>
   invoke<number>("wiki_relink", { root, archDays });
 export const wikiLintLocal = (root: string, archDays: number) =>
   invoke<WikiLintIssue[]>("wiki_lint_local", { root, archDays });
+// -- 업무 보드의 요청 검토 (`review.rs`) ------------------------------------------------
+
+/** 요청 검토의 그림 한 장 — 임시 폴더(`~/.contextflow/tmp/review/<회차>/`)에 있다. */
+export interface ReviewImageFile {
+  name: string;
+  mime: string;
+  path: string;
+  size: number;
+  /** 본문에 든 그림(cid · inline). */
+  inline: boolean;
+}
+
+export interface ParsedMail {
+  path: string;
+  /** 이 회차의 임시 폴더. */
+  dir: string;
+  subject: string;
+  from: string;
+  to: string[];
+  cc: string[];
+  date: string | null;
+  text: string;
+  images: ReviewImageFile[];
+  attachments: { name: string; mime: string; size: number }[];
+}
+
+/** I2T 분석 결과 — `text` 최종 답, `imageAnswer` I2T 의 직접 답. */
+export interface ImageAnswer {
+  text: string;
+  imageAnswer: string;
+}
+
+export const reviewParseEml = (path: string) => invoke<ParsedMail>("review_parse_eml", { path });
+/** 그림 바이트를 검토 임시 폴더에 둔다. `dir` 를 주면 그 회차에 이어 쓴다. */
+export const reviewSaveImage = (bytes: Uint8Array, ext: string, dir?: string | null) =>
+  invoke<{ path: string; dir: string }>("review_save_image", bytes, {
+    headers: { "x-cf-ext": ext, ...(dir ? { "x-cf-dir": encodeURIComponent(dir) } : {}) },
+  });
+/** 그림 한 장을 FabriX I2T 로 분석한다. 오류의 `kind` 는 FabriX 분류(`unsupported_image_format` · `content_filter` …). */
+export const reviewAnalyzeImage = (path: string, question: string) =>
+  invoke<ImageAnswer>("review_analyze_image", { path, question });
+export const reviewCleanup = (dir: string) => invoke<void>("review_cleanup", { dir });
+
+/** 고른 파일 · 폴더를 펼쳐 학습할 파일 목록으로(하위 폴더 포함 · 텍스트와 .eml 만). */
+export const wikiScanPaths = (paths: string[]) => invoke<LearnScan>("wiki_scan_paths", { paths });
+export const wikiReadFile = (root: string, path: string) => invoke<WikiFileBundle>("wiki_read_file", { root, path });

@@ -723,6 +723,150 @@ export function categoryAt(nodes: CanvasNode[], p: { x: number; y: number }): Ca
     .sort((a, b) => a.width * a.height - b.width * b.height)[0];
 }
 
+// ---- 보드에 없는 카테고리 ----------------------------------------------------------
+
+/**
+ * 보드에 영역이 없는 1단계 카테고리 — [카테고리] 패널의 한 줄. 영역은 첫 배치와 [다시 배치] 만 만든다(`syncTasks` 는
+ * 만들지 않는다). 그래서 나중에 생긴 카테고리, 칩으로 바꾼 카테고리, 지운 영역은 카드만 오른쪽 빈자리에 흩어져 있다.
+ */
+export interface AbsentCategory {
+  /** 1단계 카테고리 키(소문자). 미분류는 `""`. */
+  key: string;
+  /** 표시 철자 — 업무들이 가장 많이 쓴 것. 미분류는 `""`. */
+  label: string;
+  /** 진행 중 · 보류 업무 수(보드에 오르는 것). */
+  run: number;
+  hold: number;
+  /** 보드에서 숨긴 카테고리 — 가져오면 숨길 때의 자리로 돌아온다(`unhide`). */
+  hidden: boolean;
+}
+
+/** 문서에 있는 자동 카테고리 영역(`cf-cat-…`)의 키. */
+export function boardCatKeys(doc: CanvasDoc): Set<string> {
+  const out = new Set<string>();
+  for (const n of doc.nodes) {
+    const k = catKeyOf(n);
+    if (k !== null) out.add(k);
+  }
+  return out;
+}
+
+/**
+ * 보드에 영역이 없는 카테고리 — 업무 전체(진행 중 · 보관)의 1단계 카테고리 중 문서에 `cf-cat-…` 영역이 없는 것.
+ * 진행 중 업무가 있는 것이 앞(많은 순, 같으면 이름순)이고, 업무가 모두 끝난 것은 뒤(이름순 — 가져오면 빈 영역이다).
+ * 미분류는 보드에 오르는 업무가 있을 때만. 숨긴 카테고리도 여기 든다(`hidden`).
+ */
+export function absentCategories(
+  doc: CanvasDoc,
+  all: Pick<TaskMeta, "category">[],
+  live: Pick<TaskMeta, "category" | "status">[],
+): AbsentCategory[] {
+  const have = boardCatKeys(doc);
+  const hidden = new Map(hiddenOf(doc).filter((h) => h.kind === "cat").map((h) => [h.key, h.label]));
+  const acc = new Map<string, { spell: Map<string, number>; run: number; hold: number }>();
+  const touch = (cat: string | null) => {
+    const top = topCategory(cat);
+    const k = top.toLowerCase();
+    let a = acc.get(k);
+    if (!a) acc.set(k, (a = { spell: new Map(), run: 0, hold: 0 }));
+    a.spell.set(top, (a.spell.get(top) ?? 0) + 1);
+    return a;
+  };
+  for (const t of all) if (topCategory(t.category)) touch(t.category);
+  for (const t of live) {
+    const a = touch(t.category);
+    if (normalizeStatus(t.status) === "on-hold") a.hold++;
+    else a.run++;
+  }
+  for (const k of hidden.keys()) if (!acc.has(k) && k) acc.set(k, { spell: new Map(), run: 0, hold: 0 });
+
+  const out: AbsentCategory[] = [];
+  for (const [key, a] of acc) {
+    if (have.has(key)) continue;
+    if (key === "" && a.run + a.hold === 0 && !hidden.has("")) continue;
+    const spell = [...a.spell.entries()].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0], "ko"))[0]?.[0];
+    out.push({ key, label: spell ?? hidden.get(key) ?? key, run: a.run, hold: a.hold, hidden: hidden.has(key) });
+  }
+  const name = (c: AbsentCategory) => c.label || "￿";
+  return out.sort((x, y) => {
+    const nx = x.run + x.hold;
+    const ny = y.run + y.hold;
+    if (!nx !== !ny) return nx ? -1 : 1;
+    return ny - nx || name(x).localeCompare(name(y), "ko");
+  });
+}
+
+export interface PullResult {
+  doc: CanvasDoc;
+  /** 만든 영역의 노드 id. 이미 있었으면 그것. */
+  groupId: string;
+  /** 영역 안으로 옮긴 업무 · 서브업무 카드. */
+  moved: string[];
+}
+
+/**
+ * [카테고리 가져오기] — 보드에 그 카테고리의 영역(`cf-cat-…`)을 만들고 그 카테고리의 카드를 모은다.
+ *
+ * * 자리: `at`(패널에서 끌어 놓은 점 — 영역의 이름표 가운데)이 있으면 거기, 없으면 옮기지 않는 노드들의 오른쪽.
+ * * 모으는 카드: 그 카테고리의 업무 카드 중 **영역 밖에 흩어진 것**과 **다른 카테고리 영역 안에 든 것**(칩으로 바꾼 뒤
+ *   그 자리에 남은 카드). 사용자가 그린 영역 안의 카드는 일부러 둔 것이라 건드리지 않는다. 서브업무 카드는 부모 아래에
+ *   들여 쌓는다(`layoutColumns` 와 같은 모양). 카드의 크기 · 색 같은 나머지 키는 그대로다.
+ * * 모을 카드가 없으면(업무가 모두 끝났거나 숨겼다) 카드 한 장 들어갈 빈 영역 — 그 영역에서 새 업무를 만들 수 있다.
+ * * 영역이 이미 있으면 문서를 그대로 돌려준다.
+ */
+export function pullCategory(
+  doc: CanvasDoc,
+  key: string,
+  label: string,
+  live: Pick<TaskMeta, "id" | "category">[],
+  at?: { x: number; y: number },
+): PullResult {
+  const groupId = catId(key);
+  if (doc.nodes.some((n) => n.id === groupId)) return { doc, groupId, moved: [] };
+
+  const members: { card: CanvasNode; subs: CanvasNode[] }[] = [];
+  for (const t of live) {
+    if (taskCatKey(t) !== key) continue;
+    const card = doc.nodes.find((n) => n.id === taskNodeId(t));
+    if (!card) continue;
+    const holder = groupOf(doc.nodes, rectOf(card), card.id);
+    if (holder && catKeyOf(holder) === null) continue; // 사용자가 그린 영역 — 그대로 둔다
+    const subs = subsOf(doc.nodes, t.id).sort((a, b) => a.y - b.y || a.x - b.x);
+    members.push({ card, subs });
+  }
+  const moving = new Set(members.flatMap((m) => [m.card.id, ...m.subs.map((s) => s.id)]));
+  const width = Math.max(CARD_W, ...members.map((m) => m.card.width)) + PAD * 2;
+
+  let x0: number;
+  let y0: number;
+  if (at) {
+    x0 = Math.round(at.x - width / 2);
+    y0 = Math.round(at.y - HEAD / 2);
+  } else {
+    const rest = bounds(doc.nodes.filter((n) => !moving.has(n.id)));
+    x0 = rest ? rest.x + rest.w + COL_GAP : 0;
+    y0 = rest ? rest.y : 0;
+  }
+
+  const placed = new Map<string, CanvasNode>();
+  let y = y0 + HEAD;
+  for (const { card, subs } of members) {
+    placed.set(card.id, { ...card, x: x0 + PAD, y });
+    y += card.height;
+    for (const s of subs) {
+      y += SUB_GAP;
+      placed.set(s.id, { ...s, x: x0 + PAD + SUB_INDENT, y, width: card.width - SUB_INDENT, height: SUB_H });
+      y += SUB_H;
+    }
+    y += GAP;
+  }
+  const height = members.length ? y - GAP + PAD - y0 : HEAD + CARD_H + PAD;
+  const group: CanvasNode = { id: groupId, type: "group", label: label || "미분류", x: x0, y: y0, width, height };
+  // 영역은 맨 앞(아래 층)에 — 카드를 덮지 않는다.
+  const nodes = [group, ...doc.nodes.map((n) => placed.get(n.id) ?? n)];
+  return { doc: { ...doc, nodes }, groupId, moved: [...placed.keys()] };
+}
+
 // ---- 크기 · 자석 --------------------------------------------------------------------
 
 /** 크기 손잡이의 방향 — 변(n · s · e · w)과 모서리. */
@@ -1523,12 +1667,17 @@ export interface TextStyle {
   size: TextSize;
   /** `TEXT_COLORS` 의 키. 없으면 기본 글자색. */
   color: string | null;
+  /**
+   * 메모 전체 굵게(`cfTextBold`). 글 일부의 굵게는 본문의 `**…**` 가 맡는다(Obsidian 도 그렇게 읽는다) — 이것은
+   * 크기 · 색처럼 메모 하나 전체에 거는 모양이다.
+   */
+  bold: boolean;
 }
 
 export function textStyleOf(n: Readonly<Record<string, unknown>>): TextStyle {
   const size = n.cfTextSize === "s" || n.cfTextSize === "l" || n.cfTextSize === "xl" ? n.cfTextSize : "m";
   const color = typeof n.cfTextColor === "string" && TEXT_COLORS[n.cfTextColor] ? n.cfTextColor : null;
-  return { size, color };
+  return { size, color, bold: n.cfTextBold === true };
 }
 
 export const textPx = (size: TextSize) => TEXT_SIZES.find((t) => t.key === size)?.px ?? 12.5;
@@ -1542,6 +1691,9 @@ export function withTextStyle(n: CanvasNode, patch: Partial<TextStyle>): CanvasN
   else next.cfTextSize = size;
   if (color && TEXT_COLORS[color]) next.cfTextColor = color;
   else delete next.cfTextColor;
+  const bold = patch.bold ?? cur.bold;
+  if (bold) next.cfTextBold = true;
+  else delete next.cfTextBold;
   return next;
 }
 

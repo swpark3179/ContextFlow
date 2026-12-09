@@ -29,6 +29,7 @@ import {
 import type { TaskMeta } from "../lib/api";
 import { emptyNewTask, isArchived, openCategoryHub, useStore, type Screen } from "../store/useStore";
 import { useWiki } from "../store/wikiStore";
+import { openLearn, useLearn } from "../store/learnStore";
 import TodayAdd from "./TodayAdd";
 import { useInline } from "../store/inlineStore";
 
@@ -179,6 +180,13 @@ function MainSwitch({ archivedCount }: { archivedCount: number }) {
   const fresh = useWiki((w) => w.fresh);
   const main = screen === "workspace" || screen === "wiki" ? screen : null;
   const busy = running && total > 0;
+  // 파일 학습 큐 — 값마다 따로 고른다(객체를 돌려주는 selector 는 렌더마다 새 값이라 zustand 가 끝없이 다시 그린다).
+  const learnRunning = useLearn((l) => l.running);
+  const learnPaused = useLearn((l) => l.paused);
+  const learnTotal = useLearn((l) => l.progress?.total ?? 0);
+  const learnDone = useLearn((l) => l.progress?.done ?? 0);
+  const learnNow = useLearn((l) => l.items.find((i) => i.state === "running"));
+  const learnShown = (learnRunning || learnPaused) && learnTotal > 0;
 
   const seg = (k: "workspace" | "wiki") => {
     const on = main === k;
@@ -335,6 +343,52 @@ function MainSwitch({ archivedCount }: { archivedCount: number }) {
               <AiStep>
                 {current.title}
                 {current.step ? ` · ${current.step}` : ""}
+              </AiStep>
+            </div>
+          )}
+        </Box>
+      </Collapse>
+
+      {/* 파일 학습 — 업무 반영과 따로 도는 큐(`learnStore`). 도는 동안(또는 일시정지 중) 한 줄로 보이고, 누르면 위키의 [파일 학습] 탭. */}
+      <Collapse open={learnShown}>
+        <Box
+          role="button"
+          tabIndex={0}
+          onClick={openLearn}
+          onKeyDown={pressKeys(openLearn)}
+          title={learnPaused ? "파일 학습 일시정지 — 눌러서 진행 보기" : "파일 학습 중 — 눌러서 진행 보기"}
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 5,
+            padding: "6px 7px",
+            borderRadius: 5,
+            cursor: "pointer",
+            background: AI.soft,
+            borderWidth: 1,
+            borderStyle: "solid",
+            borderColor: AI.softBd,
+          }}
+          hover={{ borderColor: AI.bd }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, fontWeight: 600, color: AI.fg }}>
+            <span style={{ width: 12, display: "flex", justifyContent: "center" }}>{learnRunning ? <AiSignal size={6} /> : "Ⅱ"}</span>
+            파일 학습
+            <span style={{ marginLeft: "auto", flex: "0 0 auto", fontFamily: "'Roboto Mono',monospace", fontSize: 11.5, fontWeight: 500 }}>
+              {learnDone}/{learnTotal}
+            </span>
+          </div>
+          <div style={{ borderRadius: 1, overflow: "hidden" }}>
+            <AiRail pct={learnTotal ? learnDone / learnTotal : 0} />
+          </div>
+          {learnNow && (
+            <div
+              title={`${learnNow.rel}${learnNow.step ? ` · ${learnNow.step}` : ""}`}
+              style={{ fontSize: 11.5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+            >
+              <AiStep>
+                {learnNow.name}
+                {learnNow.step ? ` · ${learnNow.step}` : ""}
               </AiStep>
             </div>
           )}

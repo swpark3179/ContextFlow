@@ -21,7 +21,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// `timeout` 은 반드시 준다 — reqwest blocking 은 비워 두면 기본 30초를 헤더 대기 · 본문 읽기마다 건다.
-fn http(conn: &Conn, timeout: Duration) -> Result<reqwest::blocking::Client, FabrixError> {
+pub(crate) fn http(conn: &Conn, timeout: Duration) -> Result<reqwest::blocking::Client, FabrixError> {
     reqwest::blocking::Client::builder()
         .no_proxy()
         .connect_timeout(CONNECT_TIMEOUT)
@@ -31,12 +31,12 @@ fn http(conn: &Conn, timeout: Duration) -> Result<reqwest::blocking::Client, Fab
         .map_err(|e| FabrixError::new(500, None, format!("HTTP 클라이언트를 만들지 못했습니다: {e}")))
 }
 
-fn auth(req: reqwest::blocking::RequestBuilder, conn: &Conn) -> reqwest::blocking::RequestBuilder {
+pub(crate) fn auth(req: reqwest::blocking::RequestBuilder, conn: &Conn) -> reqwest::blocking::RequestBuilder {
     req.header("x-fabrix-client", conn.client_key.trim()).header("x-openapi-token", conn.token_header())
 }
 
 /// 연결 자체가 안 됐을 때(DNS · TLS · 타임아웃). 일시적일 수 있어 재시도 대상이다.
-fn send_error(conn: &Conn, e: reqwest::Error) -> FabrixError {
+pub(crate) fn send_error(conn: &Conn, e: reqwest::Error) -> FabrixError {
     let mut msg = format!("FabriX 에 연결하지 못했습니다: {e}");
     if e.is_timeout() {
         msg.push_str("\n→ 응답이 없습니다. 사내망에서 직접 연결되는지(프록시 없이), 엔드포인트가 맞는지 확인하세요.");
@@ -46,7 +46,7 @@ fn send_error(conn: &Conn, e: reqwest::Error) -> FabrixError {
     FabrixError::new(503, Some("connection"), msg)
 }
 
-fn retry_after(resp: &reqwest::blocking::Response) -> Option<String> {
+pub(crate) fn retry_after(resp: &reqwest::blocking::Response) -> Option<String> {
     resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(str::to_string)
 }
 

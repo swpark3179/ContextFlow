@@ -66,6 +66,9 @@ interface WikiState {
   /** 밖(명령 팔레트)에서 연 페이지 — 위키 화면이 받아 연다. `n` 은 같은 페이지를 다시 열 때도 바뀌게. */
   nav: { path: string; n: number } | null;
   navigate: (path: string) => void;
+  /** 밖(사이드바 · 토스트)에서 고른 위키 화면의 탭 — 위키 화면이 받아 연다. */
+  tabReq: { tab: "page" | "ask" | "lint" | "learn"; n: number } | null;
+  openTab: (tab: "page" | "ask" | "lint" | "learn") => void;
 }
 
 /** 지금 도는 반영의 취소 손잡이. 상태가 아니라 손잡이라 스토어 밖에 둔다. */
@@ -219,5 +222,7 @@ export const useWiki = create<WikiState>((set, get) => {
 
     nav: null,
     navigate: (path) => set((s) => ({ nav: { path, n: (s.nav?.n ?? 0) + 1 } })),
+    tabReq: null,
+    openTab: (tab) => set((s) => ({ tabReq: { tab, n: (s.tabReq?.n ?? 0) + 1 } })),
   };
 });

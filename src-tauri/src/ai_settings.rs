@@ -93,7 +93,7 @@ pub struct PromptConfig {
 /// 지점마다 그 요청의 **출력 계약 앞**에 붙는다. 시스템 프롬프트에는 주입하지 않는다 —
 /// 판단의 정체성을 사용자 지침이 통과하면 결과가 왜 기울었는지 추적할 수 없다
 /// (`src/lib/promptPacks.ts` 참조).
-pub const HOOKS: [&str; 10] = [
+pub const HOOKS: [&str; 12] = [
     "recommend.rank",
     "wiki.ingest",
     "wiki.query",
@@ -104,13 +104,15 @@ pub const HOOKS: [&str; 10] = [
     "task.guide",
     "task.brief",
     "task.issue",
+    "wiki.learn",
+    "board.review",
 ];
 
 /// 훅 하나에 붙일 수 있는 팩 수. 프롬프트가 무한정 길어지는 것을 막는 1차 방어선이다.
 pub const MAX_PACKS_PER_HOOK: usize = 5;
 
 /// 모델을 고를 수 있는 기능 — 프런트 `AI_FEATURES` 와 1:1. 기능별 기본 슬롯은 프런트가 정한다.
-pub const FEATURES: [&str; 10] = [
+pub const FEATURES: [&str; 13] = [
     "recommend",
     "wiki.ingest",
     "wiki.query",
@@ -121,6 +123,9 @@ pub const FEATURES: [&str; 10] = [
     "task.guide",
     "task.brief",
     "task.issue",
+    "wiki.learn",
+    "board.review",
+    "board.memo",
 ];
 
 /// 화면에 한 번 알릴 일(마이그레이션 결과). 사용자가 닫거나 연결을 다시 저장하면 지운다.
@@ -560,7 +565,7 @@ mod tests {
         assert_eq!(s.prompts.hooks["recommend.rank"].len(), MAX_PACKS_PER_HOOK);
         s.set_prompt_hook("recommend.rank", vec!["a.md".into(), " a.md ".into(), "b.md".into()]).unwrap();
         assert_eq!(s.prompts.hooks["recommend.rank"], vec!["a.md", "b.md"]);
-        for h in ["wiki.ingest", "wiki.query", "wiki.lint", "wiki.web", "wiki.correct", "task.guide", "task.brief", "task.issue"] {
+        for h in ["wiki.ingest", "wiki.query", "wiki.lint", "wiki.web", "wiki.correct", "task.guide", "task.brief", "task.issue", "wiki.learn", "board.review"] {
             s.set_prompt_hook(h, vec!["a.md".into()]).unwrap();
         }
         s.set_prompt_hook("recommend.rank", vec![]).unwrap();
