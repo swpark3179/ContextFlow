@@ -9,6 +9,7 @@ import { TEXT_COLORS, textPx, textStyleOf, type CanvasNode, type CheckData, type
 import { label as catLabel } from "../lib/category";
 import { normalizeStatus, statusOf } from "../lib/design";
 import { parsePattern } from "../lib/inline";
+import { applyEdit, boldSegments, toggleBold } from "../lib/memoText";
 
 type Pt = { x: number; y: number };
 
@@ -122,11 +123,46 @@ export function TaskCard({
   );
 }
 
-/** 메모 전체의 글자 크기 · 색(`cfTextSize` · `cfTextColor`) — 보기와 고치기가 같은 모양이다. */
+/** 메모 전체의 글자 크기 · 색 · 굵게(`cfTextSize` · `cfTextColor` · `cfTextBold`) — 보기와 고치기가 같은 모양이다. */
 export function noteFont(n: CanvasNode): CSSProperties {
   const st = textStyleOf(n);
   const px = textPx(st.size);
-  return { fontSize: px, lineHeight: px >= 15 ? 1.45 : 1.6, color: st.color ? TEXT_COLORS[st.color].fg : "#3a3630" };
+  return {
+    fontSize: px,
+    lineHeight: px >= 15 ? 1.45 : 1.6,
+    color: st.color ? TEXT_COLORS[st.color].fg : "#3a3630",
+    ...(st.bold ? { fontWeight: 600 } : {}),
+  };
+}
+
+/**
+ * 고치는 중인 메모 textarea 의 고른 부분을 굵게 감싸거나 푼다(`toggleBold`). `execCommand("insertText")` 로 바꿔
+ * 웹뷰의 되돌리기(Ctrl+Z)가 그대로 듣게 하고, 그것이 안 먹으면 값을 바로 바꾼다.
+ */
+export function boldInTextarea(el: HTMLTextAreaElement) {
+  const before = el.value;
+  const ed = toggleBold(before, el.selectionStart, el.selectionEnd);
+  const expected = applyEdit(before, ed);
+  if (expected === before) {
+    el.setSelectionRange(ed.start, ed.end);
+    return;
+  }
+  el.focus();
+  el.setSelectionRange(ed.from, ed.to);
+  let ok = false;
+  try {
+    ok = document.execCommand("insertText", false, ed.insert);
+  } catch {
+    ok = false;
+  }
+  if (!ok || el.value !== expected) el.value = expected;
+  el.setSelectionRange(ed.start, ed.end);
+}
+
+/** 고치는 중인 메모의 textarea(`NoteEditor`) — 글자 막대의 [B] 가 고른 부분에 적용할 곳을 찾는다. */
+export function activeMemoEditor(): HTMLTextAreaElement | null {
+  const el = document.activeElement;
+  return el instanceof HTMLTextAreaElement && el.dataset.cfMemo === "1" ? el : null;
 }
 
 export function NoteBody({ n }: { n: CanvasNode }) {
@@ -143,7 +179,17 @@ export function NoteBody({ n }: { n: CanvasNode }) {
         boxSizing: "border-box",
       }}
     >
-      {n.text || "더블클릭해서 적기"}
+      {n.text
+        ? boldSegments(n.text).map(([s, b], i) =>
+            b ? (
+              <strong key={i} style={{ fontWeight: 700 }}>
+                {s}
+              </strong>
+            ) : (
+              s
+            ),
+          )
+        : "더블클릭해서 적기"}
     </div>
   );
 }
@@ -159,14 +205,20 @@ export function NoteEditor({ value, font, onDone }: { value: string; font?: CSSP
   return (
     <textarea
       ref={ref}
+      data-cf-memo="1"
       defaultValue={value}
-      placeholder="메모 · 주석 — Esc 로 마침"
+      placeholder="메모 · 주석 — Ctrl+B 굵게 · Esc 로 마침"
       onMouseDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
       onBlur={(e) => onDone(e.currentTarget.value)}
       onKeyDown={(e) => {
         e.stopPropagation();
         if (e.key === "Escape") e.currentTarget.blur();
+        // 키 자리(code)로 본다 — 한글 자판이면 e.key 가 "ㅠ" 일 수 있다.
+        else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === "KeyB" && !e.nativeEvent.isComposing) {
+          e.preventDefault();
+          boldInTextarea(e.currentTarget);
+        }
       }}
       style={{
         width: "100%",

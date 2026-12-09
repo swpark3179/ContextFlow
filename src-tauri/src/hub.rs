@@ -642,6 +642,7 @@ mod tests {
                 pages,
                 log: vec![],
                 correction: None,
+                origin: None,
             },
         )
         .unwrap();
@@ -961,6 +962,9 @@ mod tests {
             links: vec![],
             hash: String::new(),
             edited: false,
+            origin_path: None,
+            origin_key: None,
+            origin_sig: None,
         }
     }
 

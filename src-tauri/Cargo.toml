@@ -27,7 +27,14 @@ urlencoding = "2"
 # AI 연결(FabriX Chat API)용. blocking 은 이 앱의 워커 스레드 관례와 맞고
 # (IPC 스레드에서는 절대 호출하지 않는다), native-tls 는 Windows 에서 schannel 이라
 # OS 인증서 저장소 — 사내 TLS 검사 프록시의 CA 가 사는 곳 — 를 그대로 신뢰한다.
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls", "multipart"] }
+# 요청 검토 · 파일 학습의 `.eml` 읽기(`eml.rs`). RFC 2047 머리글 · QP · base64 · multipart 를 직접 짜지 않는다.
+# `full_encoding` 은 사내 메일에 흔한 EUC-KR(ks_c_5601-1987)을 풀기 위한 것이다(encoding_rs). 1.x 는 rustc 1.98 을
+# 요구해 0.11 에 머문다.
+mail-parser = { version = "0.11", default-features = false, features = ["full_encoding"] }
+# 파일 학습(`wiki_files.rs`)의 글자 판별 — 한국어 Windows 의 메모장 · 엑셀 CSV 는 UTF-8 이 아니라 CP949 인 일이 흔하다.
+# mail-parser 가 이미 끌어오는 크레이트라 새로 받는 것은 없다.
+encoding_rs = "0.8"
 # 오늘의 한일 저장소(`daylog.rs`). `bundled` 은 SQLite C 소스를 함께 컴파일하므로 실행
 # 환경에 시스템 SQLite 가 없어도 된다 — msi/nsis 로 배포하는 앱에 외부 전제를 만들지 않는다.
 # 기본 기능을 끄는 이유는 그 안에 `ffi-sqlite-wasm-rs` 가 들어 있어서다: 웹 타깃용 FFI 라

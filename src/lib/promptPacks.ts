@@ -29,7 +29,9 @@ export type PromptHook =
   | "iwms.refine"
   | "task.guide"
   | "task.brief"
-  | "task.issue";
+  | "task.issue"
+  | "wiki.learn"
+  | "board.review";
 
 export const PROMPT_HOOKS: { id: PromptHook; label: string; note: string }[] = [
   { id: "recommend.rank", label: "추천 순위", note: "순위 요청의 출력 형식 앞" },
@@ -69,6 +71,16 @@ export const PROMPT_HOOKS: { id: PromptHook; label: string; note: string }[] = [
     id: "task.issue",
     label: "이슈 추가",
     note: "새 이슈를 정리하고 적을 곳을 고르는 요청의 출력 형식 앞 (예: 이슈 분류 기준 · 테스트 회신을 적는 문서)",
+  },
+  {
+    id: "wiki.learn",
+    label: "파일 학습",
+    note: "PC 의 파일 · 메일을 위키로 옮겨 쓰는 요청의 출력 형식 앞 (예: 문서에서 꼭 뽑을 항목 · 버릴 머리말)",
+  },
+  {
+    id: "board.review",
+    label: "요청 검토",
+    note: "보드에서 받은 요청(메일 · 글)을 위키로 검토하는 요청의 출력 형식 앞 (예: 검토 관점 · 회신 어투)",
   },
 ];
 

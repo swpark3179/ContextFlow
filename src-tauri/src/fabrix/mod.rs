@@ -9,6 +9,7 @@
 //! | `fabrix/convert.py` — 요청 본문 · 응답/스트림 해석 · 오류 매핑(진실의 원천) | [`convert`] |
 //! | `fabrix/client.py` — non-proxy 호출 | [`client`] |
 //! | `mock/fixtures/*.json` — 캡처한 실제 응답 | `fixtures/`(단위 테스트) |
+//! | 바탕화면 `ref-fabrix-image` — 이미지 분석(I2T, `messages-with-models`) | [`image`] (fixture 는 `fixtures/image_*`) |
 //!
 //! 예전에 있던 LLM 게이트웨이(api-llm, OpenAI 스타일)와 로컬 CLI(Claude Code · Codex) 연결은 걷어 냈다.
 //! FabriX Chat API 는 tool calling · JSON 모드를 지원하지 않는다 — 이 앱의 기능들은 처음부터 펜스 블록
@@ -17,5 +18,6 @@
 pub mod client;
 pub mod config;
 pub mod convert;
+pub mod image;
 
 pub use client::run_blocking;

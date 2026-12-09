@@ -15,7 +15,7 @@
  * 규약(`SCHEMA.md`)도 사용자 문서지만 맨 앞에 둔다 — 규약은 "무엇을 쓸지" 를, 출력 형식은
  * "어떻게 돌려줄지" 를 정하고, 둘이 부딪히면 뒤의 형식이 이긴다고 못박는다.
  */
-import type { WikiHit, WikiKind, WikiPageMeta, WikiSourceBundle } from "../api";
+import type { WikiFileBundle, WikiHit, WikiKind, WikiPageMeta, WikiSourceBundle } from "../api";
 import { label } from "../category";
 import { extractFencedJson } from "../fencedJson";
 import { escapeDelims } from "./blocks";
@@ -201,6 +201,103 @@ export function buildSourcePrompt(i: SourcePromptInput): string {
           "     사람에 관한 페이지는 만들지 않습니다.",
           "   - 이미 있는 페이지를 고칠 때는 action 을 update 로 하고 title 은 위 목록의 이름을 그대로 씁니다.",
           `   - 다른 페이지에서 이 업무를 인용할 때 쓰는 이름은 [[${stem}]] 입니다.`,
+        ].join("\n"),
+  ];
+  return parts.filter((p) => p !== "").join("\n");
+}
+
+/** 파일 학습의 원본 → 프롬프트 텍스트. 본문은 태그로 감싸고 구분자는 무력화한다. */
+export function renderFileBundle(b: WikiFileBundle): string {
+  const o = b.origin;
+  const attrs = b.truncated ? ` truncated="앞부분 ${[...b.text].length}자만 (전체 ${b.chars}자)"` : "";
+  return [
+    "# 원본 파일",
+    "",
+    `- 파일 이름: ${o.name}`,
+    `- 형식: ${b.kind === "eml" ? "메일(.eml) — 머리 줄 · 본문 · 첨부 이름으로 풀어 둔 것" : "텍스트"}`,
+    `- 수정: ${o.modified || "?"}`,
+    "",
+    `<file path="${escapeDelims(o.name)}"${attrs}>`,
+    escapeDelims(b.text),
+    "</file>",
+    "",
+  ].join("\n");
+}
+
+export interface FileSourcePromptInput {
+  schema: string;
+  bundle: WikiFileBundle;
+  related: WikiHit[];
+  pages: WikiPageMeta[];
+  depth: "light" | "full";
+  maxPages: number;
+  inject: string;
+  corrections?: string;
+  /** 이 파일의 소스 페이지를 사람이 고쳤다 — 그 본문. */
+  edited?: string;
+}
+
+/**
+ * 파일 학습의 호출 A — 소스 페이지 + 계획. 업무 반영(`buildSourcePrompt`)과 같은 출력 계약(`<<<PAGE source>>>` ·
+ * wikiplan)을 쓰고, 원본이 업무 기록이 아니라 문서 · 메일이라 섹션만 다르다.
+ */
+export function buildFileSourcePrompt(i: FileSourcePromptInput): string {
+  const b = i.bundle;
+  const stem = b.sourceStem;
+  const title = b.origin.name.replace(/\.[^.]+$/, "") || b.origin.name;
+  const parts = [
+    schemaBlock(i.schema),
+    "아래 파일을 위키에 학습시킵니다. 이 파일은 업무 기록이 아니라 PC 에 있던 문서 · 메일입니다.",
+    b.reingest ? "이 파일은 전에 학습한 적이 있고 그 뒤 내용이 바뀌었습니다. 소스 페이지를 지금 원본 기준으로 처음부터 다시 씁니다." : "",
+    "",
+    renderFileBundle(b),
+    relatedBlock(i.related, i.pages),
+    i.edited
+      ? [
+          "# 지금 소스 페이지 (사람이 고친 내용이 있습니다)",
+          "",
+          "아래는 지금 위키에 있는 이 파일의 소스 페이지입니다. 사람이 바로잡은 문장은 원본과 달라도 **그대로 유지**하고,",
+          "원본에서 새로 생긴 사실만 더해 소스 페이지 전체를 다시 씁니다.",
+          "",
+          `<page name="${stem}">`,
+          escapeDelims(cap(i.edited, EXISTING_PAGE_CAP)),
+          "</page>",
+          "",
+        ].join("\n")
+      : "",
+    i.corrections ?? "",
+    i.inject,
+    "# 출력 형식 (반드시 지킬 것)",
+    "",
+    "1. 먼저 이 파일의 소스 페이지 본문을 아래 구분자 사이에 씁니다. 구분자 줄은 그대로 씁니다.",
+    "",
+    "<<<PAGE source>>>",
+    `# ${title}`,
+    "(마크다운 본문)",
+    "<<<END>>>",
+    "",
+    "   - 섹션은 `## 한눈에` · `## 핵심 내용` · `## 절차` · `## 용어와 값` · `## 키워드` · `## 관련` 중 원본에 내용이 있는 것만, 이 순서로.",
+    "   - 메일이면 `## 한눈에` 에 누가 무엇을 요청 · 안내했는지를, `## 핵심 내용` 에 결정 · 일정 · 수치를 적습니다.",
+    "   - `## 관련` 에는 위 목록의 기존 페이지 중 실제로 관련된 것만 `[[이름|보이는 글]]` 로 적습니다.",
+    "   - 원본에 없는 내용을 지어내지 않습니다. 비밀번호 · 토큰 · 개인 연락처(메일 주소 · 전화번호)는 옮기지 않습니다.",
+    b.truncated ? "   - 원본이 길어 앞부분만 실었습니다. 실린 범위만 쓰고, 그 사실을 `## 한눈에` 끝에 한 줄로 적습니다." : "",
+    "",
+    `2. 맨 마지막에 \`\`\`${PLAN_LABEL} 펜스 하나를 둡니다. 펜스 뒤에는 아무것도 쓰지 않습니다.`,
+    "",
+    "```" + PLAN_LABEL,
+    '{"summary": "이 파일을 한 줄로 (80자 이내)", "tags": ["태그", "최대 5개"],',
+    ' "pages": [{"action": "create" | "update", "type": "procedure" | "topic" | "entity",',
+    '            "title": "페이지 제목", "reason": "왜 이 페이지를 고치나", "points": ["이 파일에서 옮길 요점"]}]}',
+    "```",
+    "",
+    i.depth === "light"
+      ? "   - 이번에는 소스 페이지만 씁니다. `pages` 는 빈 배열 `[]` 로 둡니다."
+      : [
+          `   - \`pages\` 는 최대 ${i.maxPages}개. 이 파일에서 배운 것이 **다른 일에도 쓰일 때만** 넣습니다(없으면 \`[]\`).`,
+          "   - 반복할 수 있는 작업 방법은 procedure, 배경 지식 · 개념은 topic, 시스템 · 서비스 · 도구는 entity.",
+          "     사람에 관한 페이지는 만들지 않습니다.",
+          "   - 이미 있는 페이지를 고칠 때는 action 을 update 로 하고 title 은 위 목록의 이름을 그대로 씁니다.",
+          `   - 다른 페이지에서 이 파일을 인용할 때 쓰는 이름은 [[${stem}]] 입니다.`,
         ].join("\n"),
   ];
   return parts.filter((p) => p !== "").join("\n");

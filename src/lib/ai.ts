@@ -58,7 +58,10 @@ export type AiFeature =
   | "iwms.refine"
   | "task.guide"
   | "task.brief"
-  | "task.issue";
+  | "task.issue"
+  | "wiki.learn"
+  | "board.review"
+  | "board.memo";
 
 /**
  * 기능과 기본 슬롯. 긴 입력을 오래 쓰는 일(반영 · 점검 · 정정 · 가이드)은 복잡한 분석, 한국어 문서를 쓰는 일
@@ -108,6 +111,24 @@ export const AI_FEATURES: { id: AiFeature; label: string; note: string; slot: Sl
     id: "task.issue",
     label: "이슈 추가",
     note: "새로 생긴 이슈를 정리해 새 파일을 만들거나 기존 파일에 적는 일",
+    slot: "writing",
+  },
+  {
+    id: "wiki.learn",
+    label: "파일 학습",
+    note: "PC 의 파일 · 폴더(텍스트 · 메일)를 읽어 위키 페이지를 쓰는 일 — 업무 반영과 따로 도는 큐",
+    slot: "complex",
+  },
+  {
+    id: "board.review",
+    label: "요청 검토",
+    note: "보드에서 받은 요청(메일 · 글)을 위키 근거로 검토하고 처리 방법을 제안하는 일",
+    slot: "complex",
+  },
+  {
+    id: "board.memo",
+    label: "검토 메모 요약",
+    note: "요청 검토 결과를 보드 메모 길이(150 · 300 · 600자)로 줄이는 일",
     slot: "writing",
   },
 ];

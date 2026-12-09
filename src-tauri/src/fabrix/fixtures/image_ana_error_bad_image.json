@@ -1,0 +1,72 @@
+{
+  "case": "ana_error_bad_image",
+  "provenance": "captured",
+  "captured_at": "2026-11-25",
+  "description": "이미지가 아닌 바이트를 image/png 로 → HTTP 200 status=ERROR (Image analysis error.)",
+  "notes": [],
+  "request": {
+    "method": "POST",
+    "path": "/openapi/chat/v1/messages-with-models",
+    "headers": {
+      "x-fabrix-client": "<FABRIX_CLIENT_KEY>",
+      "x-openapi-token": "Bearer <FABRIX_OPENAPI_TOKEN>"
+    },
+    "form": [
+      [
+        "modelIds",
+        "01900000-0000-7000-8000-000000000001"
+      ],
+      [
+        "modelIds",
+        "01900000-0000-7000-8000-000000000003"
+      ],
+      [
+        "contents",
+        "이 이미지를 설명해줘"
+      ],
+      [
+        "isStream",
+        "false"
+      ],
+      [
+        "llmConfig",
+        "{\"max_new_tokens\": 2024, \"temperature\": 0.4, \"top_p\": 0.94, \"top_k\": 14, \"repetition_penalty\": 1.04}"
+      ]
+    ],
+    "files": [
+      {
+        "field": "files",
+        "filename": "fake.png",
+        "content_type": "image/png",
+        "bytes": 58,
+        "sha256": "e68becf16e7918f4"
+      }
+    ],
+    "json": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "userId": "<USER_ID>",
+      "modelType": "vllm_gpt-oss-120b-mid",
+      "content": "Cannot analysis image file., Error occurred from orchestrator. reason: Cannot analysis image file.",
+      "reasoningContent": null,
+      "processingContent": [],
+      "contentReferences": null,
+      "truncated": null,
+      "finishReason": null,
+      "filterBlockReason": null,
+      "status": "ERROR",
+      "responseCode": "Image analysis error.",
+      "plugins": [],
+      "orchestratorType": null,
+      "parentMessageCreatedAt": "2026-11-25T12:55:11.584496+09:00",
+      "references": null,
+      "actions": null,
+      "recommendQueries": [],
+      "eventStatus": "CHUNK",
+      "eventData": ""
+    }
+  }
+}

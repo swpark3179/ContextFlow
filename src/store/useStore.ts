@@ -364,6 +364,43 @@ export interface NewTaskState {
    * `boardPlace` 로 넘어가 보드가 그 카드를 그 자리에 놓는다. 다른 곳에서 열면 없다(`emptyNewTask`).
    */
   place?: Omit<Place, "taskId">;
+  /**
+   * 업무 보드의 [요청 검토] 에서 연 새 업무 창 — 만든 업무 폴더에 함께 적을 노트 · 그림 · 원본 메일. 다른 곳에서 열면
+   * 없다(`emptyNewTask` 가 비운다 — 검토를 버리고 다른 데서 새 업무를 열어도 따라붙지 않는다).
+   */
+  attach?: NewTaskAttach;
+}
+
+/** 새 업무와 함께 적을 것(`NewTaskState.attach`). */
+export interface NewTaskAttach {
+  /** 업무 폴더 최상위에 만들 노트 이름(`.md`). 같은 이름이 있으면 `(2)` 가 붙는다. */
+  name: string;
+  /** 업무 폴더로 복사할 그림(절대 경로) — `images/` 로 간다. */
+  images: string[];
+  /** 업무 폴더로 복사할 원본 메일(절대 경로). */
+  eml?: string | null;
+  /** 복사한 그림 · 메일의 업무 폴더 기준 경로를 받아 노트 본문을 만든다. */
+  build: (files: { images: string[]; eml: string | null }) => string;
+}
+
+/**
+ * 업무 폴더에 검토 노트를 적는다(새 업무 · 서브업무 공통) — 그림은 `images/` 로, 원본 메일은 최상위로 복사한 뒤 그 경로로
+ * 본문을 만든다. 같은 이름의 노트가 있으면 `이름 (2).md` 처럼 비켜 간다. 만든 노트의 업무 폴더 기준 경로.
+ */
+export async function writeAttach(folder: string, a: NewTaskAttach): Promise<string> {
+  const images = a.images.length ? (await api.importIntoTask(folder, "images", a.images, "copy")).added : [];
+  const eml = a.eml ? ((await api.importIntoTask(folder, "", [a.eml], "copy")).added[0] ?? null) : null;
+  const base = a.name.replace(/\.md$/i, "");
+  let made = "";
+  for (let n = 1; n <= 9 && !made; n++) {
+    try {
+      made = await api.createTaskFile(folder, `${n === 1 ? base : `${base} (${n})`}.md`);
+    } catch (e) {
+      if (api.errKind(e) !== "already_exists" || n === 9) throw e;
+    }
+  }
+  await api.writeTextFile(joinPath(folder, made), a.build({ images, eml }));
+  return made;
 }
 
 /** 새 업무 대화상자를 열 때의 빈 칸. 여는 곳(사이드바 · 메뉴 · Ctrl+N)이 모두 이것을 쓴다. */
@@ -941,10 +978,10 @@ interface Actions {
   createTask: () => Promise<void>;
   /**
    * 업무 폴더 최상위에 노트(`rel`, `.md`)를 만든다 — 업무 보드의 [서브업무 만들기]. 열린 업무가 아니어도 된다.
-   * 첫 줄에 제목을 적는다. `log: false`(업무 보드)가 아니면 오늘의 한일에 그 업무를 남긴다. 만든 경로, 실패하면
+   * `content` 가 없으면 첫 줄에 제목만 적는다. `log: false`(업무 보드)가 아니면 오늘의 한일에 그 업무를 남긴다. 만든 경로, 실패하면
    * `null`(까닭은 토스트).
    */
-  createTaskNote: (folder: string, rel: string, opts?: { log?: boolean }) => Promise<string | null>;
+  createTaskNote: (folder: string, rel: string, opts?: { log?: boolean; content?: string }) => Promise<string | null>;
   doMerge: () => Promise<void>;
 
   /** 이 업무를 다른 업무에 편입하는 대화상자를 연다. */
@@ -3265,6 +3302,15 @@ export const useStore = create<State & Actions>((set, get) => ({
         get().fail(e, "참조 파일을 복사하지 못했습니다");
       }
 
+      // [요청 검토] 에서 왔으면 검토 노트 · 그림 · 원본 메일을 함께 적는다. 실패해도 업무 생성은 되돌리지 않는다.
+      if (nt.attach) {
+        try {
+          await writeAttach(created.folder, nt.attach);
+        } catch (e) {
+          get().fail(e, "검토 내용을 업무에 적지 못했습니다");
+        }
+      }
+
       // 업무 보드에서 만들었으면 보드에 남는다 — 카드가 우클릭한 자리(`place`)에 놓이고 한 번 빛난다. 업무는
       // 뒤에서 열어 두므로 보드를 떠나면 그 업무가 열려 있다.
       if (onBoard && nt.place) set({ boardPlace: { taskId: created.id, ...nt.place } });
@@ -3290,7 +3336,7 @@ export const useStore = create<State & Actions>((set, get) => ({
   createTaskNote: async (folder, rel, opts) => {
     try {
       const made = await api.createTaskFile(folder, rel);
-      await api.writeTextFile(joinPath(folder, made), `# ${subTitle(made)}\n\n`);
+      await api.writeTextFile(joinPath(folder, made), opts?.content ?? `# ${subTitle(made)}\n\n`);
       const task = get().tasks.find((t) => t.folder === folder);
       if (opts?.log !== false) get().noteToday(folder, task?.title);
       if (folder === get().activeFolder) await get().refreshFiles({ quiet: true });

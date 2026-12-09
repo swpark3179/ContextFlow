@@ -1107,6 +1107,33 @@ export function TextStyleRows({
             </Box>
           );
         })}
+        <Box
+          role="button"
+          aria-pressed={style.bold}
+          aria-label="메모 전체 굵게"
+          aria-disabled={broken || undefined}
+          title="메모 전체 굵게 — 글 일부는 고치는 중에 Ctrl+B"
+          onClick={() => {
+            if (!broken) act.setTextStyle(ids, { bold: !style.bold });
+          }}
+          style={{
+            flex: 1,
+            height: 24,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            borderRadius: 4,
+            border: `1px solid ${style.bold ? "#3a6fd8" : "#ece8e0"}`,
+            background: style.bold ? "#eef3fd" : "#fff",
+            fontSize: 13,
+            fontWeight: 800,
+            color: style.bold ? "#2f5cbb" : "#4e4a43",
+            cursor: broken ? "default" : "pointer",
+          }}
+          hover={broken || style.bold ? undefined : { background: "#f4f1ec" }}
+        >
+          B
+        </Box>
       </div>
       <div role="radiogroup" aria-label="글자 색" style={{ display: "flex", alignItems: "center", gap: 5 }}>
         <span style={{ fontSize: 12, color: "#3a3630", width: 34 }}>색</span>

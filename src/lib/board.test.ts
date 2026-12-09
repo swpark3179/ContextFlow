@@ -63,6 +63,9 @@ import {
   withHiddenMerged,
   withLog,
   withTextStyle,
+  absentCategories,
+  boardCatKeys,
+  pullCategory,
   type LinkedObject,
   nearestSide,
   overlaps,
@@ -868,10 +871,16 @@ describe("예정일 · 글자 · 기록 링크", () => {
 
   it("글자 — 보통 · 기본색은 키를 두지 않고, 모르는 색은 버린다", () => {
     const n = withTextStyle(box("m", 0, 0), { size: "xl", color: "red" });
-    expect(textStyleOf(n)).toEqual({ size: "xl", color: "red" });
+    expect(textStyleOf(n)).toEqual({ size: "xl", color: "red", bold: false });
     const back = withTextStyle(n, { size: "m", color: null });
     expect("cfTextSize" in back || "cfTextColor" in back).toBe(false);
-    expect(textStyleOf({ cfTextSize: "huge", cfTextColor: "pink" })).toEqual({ size: "m", color: null });
+    expect(textStyleOf({ cfTextSize: "huge", cfTextColor: "pink" })).toEqual({ size: "m", color: null, bold: false });
+    // 메모 전체 굵게 — 켜면 `cfTextBold: true`, 끄면 키를 지운다. 크기 · 색은 그대로.
+    const bold = withTextStyle(n, { bold: true });
+    expect(bold.cfTextBold).toBe(true);
+    expect(textStyleOf(bold)).toEqual({ size: "xl", color: "red", bold: true });
+    expect("cfTextBold" in withTextStyle(bold, { bold: false })).toBe(false);
+    expect(textStyleOf({ cfTextBold: "yes" }).bold).toBe(false);
   });
 
   it("기록 링크 — 하루에 하나, 오래된 날부터 · 인라인 카드의 옛 entry/day 도 읽고 새 등록으로 맞춘다", () => {
@@ -1103,5 +1112,83 @@ describe("숨기기", () => {
     // 카테고리의 업무가 모두 끝나면 항목도 걷는다.
     const done = reconcileHidden(outDoc, [b], () => true).doc;
     expect(hiddenOf(done)).toEqual([]);
+  });
+});
+
+describe("보드에 없는 카테고리 가져오기", () => {
+  const card = (t: TaskMeta, x = 0, y = 0) => box(taskNodeId(t), x, y, 260, 104, "file");
+  const area = (top: string, x: number, y: number, w = 300, h = 400): CanvasNode => ({
+    id: `${CAT_PREFIX}${encodeURIComponent(top.toLowerCase())}`,
+    type: "group",
+    label: top,
+    x,
+    y,
+    width: w,
+    height: h,
+  });
+
+  it("목록 — 영역 없는 카테고리만, 진행 중이 있는 것부터 · 끝난 카테고리 · 숨긴 카테고리 · 미분류는 업무가 있을 때만", () => {
+    const a = task(1, { category: "인프라/DNS" });
+    const b = task(2, { category: "개발" });
+    const c = task(3, { category: "개발", status: "on-hold" });
+    const d = task(4, { category: "보안" });
+    const done = task(5, { category: "교육", status: "completed" });
+    const doc: CanvasDoc = { nodes: [area("인프라", 0, 0), card(a, 20, 40), card(b, 900, 0), card(c, 900, 120), card(d, 900, 240)], edges: [] };
+    const hid = { ...doc, cfHidden: [{ kind: "cat", key: "보안", label: "보안", at: "t", nodes: [card(d)], edges: [] }] };
+    hid.nodes = hid.nodes.filter((n) => n.id !== taskNodeId(d));
+    const list = absentCategories(hid, [a, b, c, d, done], [a, b, c, d]);
+    expect(list.map((r) => r.key)).toEqual(["개발", "보안", "교육"]);
+    expect(list[0]).toEqual({ key: "개발", label: "개발", run: 1, hold: 1, hidden: false });
+    expect(list[1].hidden).toBe(true);
+    expect(list[2]).toMatchObject({ run: 0, hold: 0 });
+    // 미분류 — 보드에 오르는 업무가 있을 때만, 이름은 비어 있다(화면이 "미분류" 로 적는다).
+    const none = task(6);
+    expect(absentCategories(doc, [none], [none]).map((r) => r.key)).toContain("");
+    expect(absentCategories(doc, [none], []).map((r) => r.key)).not.toContain("");
+    expect(boardCatKeys(doc)).toEqual(new Set(["인프라"]));
+  });
+
+  it("흩어진 카드와 다른 카테고리 영역 안의 카드를 모은다 · 사용자 영역 안의 카드는 둔다 · 서브업무는 부모 아래로", () => {
+    const loose = task(1, { category: "개발/웹" });
+    const stray = task(2, { category: "개발" });
+    const kept = task(3, { category: "개발" });
+    const other = task(4, { category: "인프라" });
+    const userBox: CanvasNode = { id: "mine", type: "group", label: "내 묶음", x: 2000, y: 0, width: 400, height: 300 };
+    const sub: CanvasNode = { id: subNodeId(loose, "회의록.md"), type: "file", file: subFile(loose, "회의록.md"), x: 1200, y: 200, width: 236, height: 76 };
+    const doc: CanvasDoc = {
+      nodes: [area("인프라", 0, 0), card(other, 20, 40), card(stray, 20, 160), userBox, card(kept, 2020, 40), card(loose, 1200, 0), sub],
+      edges: [],
+    };
+    const { doc: out, groupId, moved } = pullCategory(doc, "개발", "개발", [loose, stray, kept, other]);
+    const g = out.nodes.find((n) => n.id === groupId)!;
+    expect(out.nodes[0].id).toBe(groupId);
+    expect(g).toMatchObject({ type: "group", label: "개발" });
+    expect(moved.sort()).toEqual([taskNodeId(loose), sub.id, taskNodeId(stray)].sort());
+    const at = (id: string) => out.nodes.find((n) => n.id === id)!;
+    // 목록 순서대로 쌓이고 모두 새 영역 안에 든다 — 서브업무는 부모 바로 아래, 들여서.
+    expect(at(taskNodeId(loose)).y).toBeLessThan(at(sub.id).y);
+    expect(at(sub.id).y).toBeLessThan(at(taskNodeId(stray)).y);
+    expect(at(sub.id).x).toBe(at(taskNodeId(loose)).x + 24);
+    for (const id of moved) expect(contained(out, g).map((n) => n.id)).toContain(id);
+    // 사용자 영역 안의 카드 · 다른 카테고리 카드는 그대로.
+    expect(at(taskNodeId(kept))).toEqual(card(kept, 2020, 40));
+    expect(at(taskNodeId(other))).toEqual(card(other, 20, 40));
+    // 새 영역은 옮기지 않은 것들의 오른쪽 — 겹치지 않는다.
+    expect(g.x).toBeGreaterThanOrEqual(2400);
+    // 두 번 가져와도 그대로.
+    expect(pullCategory(out, "개발", "개발", [loose, stray, kept, other]).doc).toBe(out);
+  });
+
+  it("끌어 놓은 점에 이름표 가운데가 오고 · 업무가 없으면 빈 영역 · 미분류 키", () => {
+    const a = task(1, { category: "교육" });
+    const doc: CanvasDoc = { nodes: [card(a, 500, 500)], edges: [] };
+    const { doc: out, groupId } = pullCategory(doc, "교육", "교육", [a], { x: 1000, y: 100 });
+    const g = out.nodes.find((n) => n.id === groupId)!;
+    expect(g.x + g.width / 2).toBeCloseTo(1000, 0);
+    expect(g.y).toBe(100 - 18);
+    const empty = pullCategory({ nodes: [], edges: [] }, "보안", "보안", []);
+    expect(empty.moved).toEqual([]);
+    expect(empty.doc.nodes[0]).toMatchObject({ type: "group", label: "보안", height: 36 + CARD_H + 20 });
+    expect(catKeyOf(pullCategory({ nodes: [], edges: [] }, "", "", []).doc.nodes[0])).toBe("");
   });
 });

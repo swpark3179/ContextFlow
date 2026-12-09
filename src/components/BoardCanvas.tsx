@@ -91,6 +91,7 @@ import {
   type Side,
   type StackOp,
 } from "../lib/board";
+import { MARK, normalizeStatus } from "../lib/design";
 import { clipboardImage, type ClipImage } from "../lib/images";
 import {
   ChecklistBody,
@@ -220,6 +221,8 @@ export interface BoardCanvasProps {
   imageSrc: (file: string) => string;
   /** 클립보드의 그림을 붙였다 — `at` 은 놓을 캔버스 좌표(그림의 가운데). */
   onPasteImage: (img: ClipImage, at: Pt) => void;
+  /** Ctrl+B(고치는 중이 아닐 때) — 고른 메모 전체의 굵게를 켜고 끈다. 메모만 골랐을 때만 부르는 쪽이 칠한다. */
+  onBold?: () => void;
   /** 오른쪽 클릭(끌지 않음) · 메뉴 키 — `client` 는 메뉴를 띄울 화면 좌표, `at` 은 그 캔버스 좌표. */
   onMenu: (target: MenuTarget, client: Pt, at: Pt) => void;
   onStatus: (t: TaskMeta, at: DOMRect) => void;
@@ -885,6 +888,12 @@ export default function BoardCanvas(p: BoardCanvasProps) {
       p.setSel(doc.nodes.map((n) => n.id));
       return;
     }
+    // 메모 전체 굵게 — 한글 자판이어도 듣게 키 자리(`code`)로. 글 일부의 굵게는 고치는 창이 받는다(`NoteEditor`).
+    if (mod && !e.shiftKey && !e.altKey && e.code === "KeyB") {
+      e.preventDefault();
+      p.onBold?.();
+      return;
+    }
     // 겹침 순서 — 자판 배열과 무관하게 키 자리(`code`)로.
     if (mod && (e.code === "BracketRight" || e.code === "BracketLeft")) {
       e.preventDefault();
@@ -1227,6 +1236,7 @@ export default function BoardCanvas(p: BoardCanvasProps) {
               reg={p.reg.get(n.id)}
               due={dueOf(n)}
               done={doneOf(n) && markable(n) && edit?.id !== n.id}
+              marked={!!t && t.highlight && normalizeStatus(t.status) === "in-progress"}
               selected={selected}
               snap={snapNow?.id === n.id}
               fresh={p.fresh.has(n.id)}
@@ -1470,6 +1480,7 @@ function NodeShell({
   reg,
   due,
   done,
+  marked,
   selected,
   snap,
   fresh,
@@ -1495,6 +1506,8 @@ function NodeShell({
   due: string | null;
   /** 완료 표시 — 사선 한 줄 · 내용을 흐리게. 위 테두리의 표는 흐리지 않는다. */
   done: boolean;
+  /** 강조한 진행 중 업무 — 금색 테두리 + 바깥 고리 한 겹(제목 형광펜과 같은 규칙: `TaskCard` 의 `marked`). */
+  marked: boolean;
   selected: boolean;
   /** 끄는 선의 끝이 여기에 붙는다. */
   snap: boolean;
@@ -1513,7 +1526,16 @@ function NodeShell({
   const bd =
     selected || snap
       ? "#3a6fd8"
-      : (c?.bd ?? (note ? "#e8dfb8" : sub ? "#d3dcef" : inline ? "#c9d7f2" : check ? "#cfe5d7" : image ? "#e2ddd3" : "#ddd8cf"));
+      : marked
+        ? MARK.ring
+        : (c?.bd ?? (note ? "#e8dfb8" : sub ? "#d3dcef" : inline ? "#c9d7f2" : check ? "#cfe5d7" : image ? "#e2ddd3" : "#ddd8cf"));
+  const shadow = snap
+    ? "0 0 0 4px rgba(58,111,216,.28)"
+    : fresh
+      ? "0 0 0 4px rgba(58,111,216,.25), 0 4px 14px rgba(35,33,30,.12)"
+      : selected
+        ? "0 6px 18px rgba(35,33,30,.14)"
+        : "0 1px 3px rgba(35,33,30,.08)";
   return (
     <div
       data-node={n.id}
@@ -1541,14 +1563,9 @@ function NodeShell({
                 : image
                   ? "#f6f4f0"
                   : "#fff",
-        border: `${selected ? 2 : 1}px ${sub && !selected ? "dashed" : "solid"} ${bd}`,
-        boxShadow: snap
-          ? "0 0 0 4px rgba(58,111,216,.28)"
-          : fresh
-            ? "0 0 0 4px rgba(58,111,216,.25), 0 4px 14px rgba(35,33,30,.12)"
-            : selected
-              ? "0 6px 18px rgba(35,33,30,.14)"
-              : "0 1px 3px rgba(35,33,30,.08)",
+        border: `${selected || marked ? 2 : 1}px ${sub && !selected ? "dashed" : "solid"} ${bd}`,
+        // 강조 카드는 테두리 바깥에 금색 고리를 한 겹 더 — 맨 앞에 두어 고름 · 새 카드의 파란 빛 위에서도 보인다.
+        boxShadow: marked ? `0 0 0 3px ${MARK.halo}, ${shadow}` : shadow,
         opacity: dim ? 0.28 : 1,
         transition: "opacity 160ms linear, box-shadow 600ms ease-out",
         cursor: "grab",

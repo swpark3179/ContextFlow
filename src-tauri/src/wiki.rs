@@ -147,6 +147,10 @@ pub struct PageMeta {
     /// 소스 페이지: 반영(AI) 뒤에 사람이 고쳤다(본문 해시 ≠ `ingest_body`). 재반영이 이 페이지를 덮어쓰지 않고
     /// 고친 내용을 유지하며 합친다.
     pub edited: bool,
+    /// 파일 학습의 소스 페이지만: 원본 파일의 절대 경로 · 경로 키 · 학습 당시 서명(`wiki_files.rs`).
+    pub origin_path: Option<String>,
+    pub origin_key: Option<String>,
+    pub origin_sig: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -176,6 +180,21 @@ pub struct WikiStatus {
     pub moved: Vec<String>,
     /// log.md 의 최근 항목 머리줄(새 것이 앞).
     pub log_tail: Vec<String>,
+    /// 파일 학습으로 만든 소스 페이지와 원본 파일의 지금 상태.
+    pub files: Vec<FileSourceState>,
+}
+
+/// 학습한 파일 하나 — `fresh` 학습 뒤 그대로 · `stale` 원본이 바뀜 · `gone` 원본이 사라짐.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSourceState {
+    pub key: String,
+    pub path: String,
+    pub page: String,
+    pub title: String,
+    pub sig: String,
+    pub updated: String,
+    pub state: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -266,6 +285,57 @@ pub struct ApplyReq {
     /// 정정이면 그 내용 — `CORRECTIONS.md` 에 남긴다.
     #[serde(default)]
     pub correction: Option<CorrectionNote>,
+    /// 파일 학습(`learn`)이면 원본 파일 — 소스 페이지 경로 · frontmatter · 꼬리말을 여기서 만든다.
+    #[serde(default)]
+    pub origin: Option<OriginReq>,
+}
+
+/// 파일 학습의 원본 — 경로와, 읽을 때의 서명(`wiki_read_file` 이 준 것). 키 · 이름은 경로에서 다시 만든다 — 앱이
+/// 보낸 값을 그대로 믿으면 다른 파일의 소스 페이지를 덮어쓸 수 있다.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OriginReq {
+    pub path: String,
+    pub sig: String,
+    #[serde(default)]
+    pub modified: String,
+}
+
+/// `OriginReq` 를 푼 것.
+struct Origin {
+    path: String,
+    name: String,
+    key: String,
+    sig: String,
+    modified: String,
+    rel: String,
+    stem: String,
+}
+
+impl Origin {
+    fn from_req(o: &OriginReq) -> Result<Origin> {
+        let path = o.path.trim().replace('\\', "/");
+        let name = Path::new(&path)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| AppError::new("invalid_path", format!("원본 파일 경로가 아닙니다: {path}")))?;
+        let key = crate::wiki_files::origin_key(&path);
+        Ok(Origin {
+            rel: crate::wiki_files::file_source_rel(&name, &key),
+            stem: crate::wiki_files::file_stem(&name, &key),
+            sig: o.sig.trim().to_string(),
+            modified: o.modified.trim().to_string(),
+            path,
+            name,
+            key,
+        })
+    }
+
+    /// 이 원본을 근거로 쓴 페이지의 `sources` 항목.
+    fn source_id(&self) -> String {
+        format!("file:{}", self.key)
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -306,19 +376,19 @@ pub struct LintIssue {
 
 /// FNV-1a 64. 암호학적 해시가 필요 없고(바뀌었나만 본다) 크레이트를 늘리지 않으려는 것.
 /// `DefaultHasher` 는 Rust 판마다 값이 달라질 수 있어 파일에 남기는 서명으로 못 쓴다.
-struct Fnv(u64);
+pub(crate) struct Fnv(u64);
 
 impl Fnv {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Fnv(0xcbf2_9ce4_8422_2325)
     }
-    fn write(&mut self, bytes: &[u8]) {
+    pub(crate) fn write(&mut self, bytes: &[u8]) {
         for b in bytes {
             self.0 ^= *b as u64;
             self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
         }
     }
-    fn hex(&self) -> String {
+    pub(crate) fn hex(&self) -> String {
         format!("{:016x}", self.0)
     }
 }
@@ -496,6 +566,9 @@ fn page_meta(rel: &str, text: &str) -> PageMeta {
         },
         hash: content_hash(text),
         edited: fm_str(&doc, "ingest_body").map(|h| h != body_hash(&doc.body)).unwrap_or(false),
+        origin_path: fm_str(&doc, "origin_path"),
+        origin_key: fm_str(&doc, "origin_key"),
+        origin_sig: fm_str(&doc, "origin_sig"),
     }
 }
 
@@ -678,11 +751,13 @@ pub fn read_source(root: &Path, task_id: &str) -> Result<SourceBundle> {
             continue;
         }
         let name = e.rel.rsplit('/').next().unwrap_or(&e.rel);
-        if !crate::fsops::is_text(name) {
+        // 메일 파일은 MIME 그대로 실으면 base64 덩어리다 — 머리 줄 · 본문 · 첨부 이름으로 풀어서 싣는다(`eml.rs`).
+        let mail = crate::fsops::ext_of(name) == "eml";
+        if !mail && !crate::fsops::is_text(name) {
             files.push(skip("바이너리 · 문서 파일 — 이름만"));
             continue;
         }
-        if e.size > READ_LIMIT {
+        if e.size > if mail { crate::eml::EML_READ_LIMIT } else { READ_LIMIT } {
             files.push(skip("파일이 커서 읽지 않음"));
             continue;
         }
@@ -694,7 +769,14 @@ pub fn read_source(root: &Path, task_id: &str) -> Result<SourceBundle> {
             files.push(skip("읽지 못함"));
             continue;
         };
-        let raw = String::from_utf8_lossy(&bytes);
+        let raw: std::borrow::Cow<str> = if mail {
+            match crate::eml::parse(&bytes) {
+                Some(m) => crate::eml::to_text(&m).into(),
+                None => String::from_utf8_lossy(&bytes),
+            }
+        } else {
+            String::from_utf8_lossy(&bytes)
+        };
         let room = FILE_CAP.min(TOTAL_CAP - total);
         let (text, cut) = take_chars(raw.trim(), room);
         total += text.chars().count();
@@ -772,9 +854,33 @@ pub fn status(root: &Path, arch_days: i64) -> Result<WikiStatus> {
         });
     }
     let known: HashSet<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
-    let orphans = pages
+    // 파일 학습의 소스 페이지 — 원본이 업무가 아니라 PC 의 파일이다. 지금 서명만 잰다(내용은 읽지 않는다).
+    let files: Vec<FileSourceState> = pages
         .iter()
         .filter(|p| p.kind == "source")
+        .filter_map(|p| {
+            let key = p.origin_key.clone()?;
+            let path = p.origin_path.clone().unwrap_or_default();
+            let sig = p.origin_sig.clone().unwrap_or_default();
+            let state = match crate::wiki_files::current_sig(&path) {
+                None => "gone",
+                Some(now) if now == sig => "fresh",
+                Some(_) => "stale",
+            };
+            Some(FileSourceState {
+                key,
+                path,
+                page: p.path.clone(),
+                title: p.title.clone(),
+                sig,
+                updated: p.updated.clone(),
+                state: state.to_string(),
+            })
+        })
+        .collect();
+    let orphans = pages
+        .iter()
+        .filter(|p| p.kind == "source" && p.origin_key.is_none())
         .filter(|p| {
             p.task_id
                 .as_deref()
@@ -792,6 +898,7 @@ pub fn status(root: &Path, arch_days: i64) -> Result<WikiStatus> {
         orphans,
         moved,
         log_tail: log_tail(root),
+        files,
     })
 }
 
@@ -1084,6 +1191,17 @@ fn source_footer(task: &TaskMeta) -> String {
     s
 }
 
+/// 파일 학습 소스 페이지의 꼬리말 — 원본 파일로 가는 길(Obsidian 이 `file:///` 링크를 연다).
+fn file_footer(o: &Origin) -> String {
+    let url = format!("file:///{}", o.path.trim_start_matches('/').replace(' ', "%20"));
+    let mut s = format!("{SOURCE_FOOTER}\n## 원본 파일\n\n- [{}](<{url}>)", o.name.replace(['[', ']'], " "));
+    if !o.modified.is_empty() {
+        s.push_str(&format!(" · 수정 {}", o.modified));
+    }
+    s.push_str(&format!("\n- 경로: `{}`\n", o.path));
+    s
+}
+
 fn strip_footer(body: &str) -> &str {
     match body.find(SOURCE_FOOTER) {
         Some(i) => body[..i].trim_end(),
@@ -1124,7 +1242,12 @@ pub(crate) fn prune_history(root: &Path) {
     }
 }
 
+/// `apply` 를 한 번에 하나씩 — 업무 반영 큐와 파일 학습 큐는 따로 돌아서 둘이 거의 동시에 끝날 수 있다. 읽은 뒤
+/// 바뀐 페이지는 `base_hash` 가 걸러 주지만, 쓰기 · 백업 · 색인 · 기록이 섞이지 않게 통째로 줄 세운다.
+static APPLY: Mutex<()> = Mutex::new(());
+
 pub fn apply(root: &Path, req: &ApplyReq) -> Result<ApplyResult> {
+    let _turn = APPLY.lock().unwrap_or_else(|e| e.into_inner());
     init(root)?;
     let dir = wiki_dir(root);
     let stamp = vault::now_stamp();
@@ -1132,6 +1255,12 @@ pub fn apply(root: &Path, req: &ApplyReq) -> Result<ApplyResult> {
         Some(id) if req.op == "ingest" => Some(find_task(root, id)?),
         _ => None,
     };
+    let origin = match &req.origin {
+        Some(o) if req.op == "learn" => Some(Origin::from_req(o)?),
+        _ => None,
+    };
+    // 반영 · 학습이 쓰는 소스 페이지 — 사람이 고쳤는지 · 기록 해시를 같은 규칙으로 다룬다.
+    let feeding = req.op == "ingest" || req.op == "learn";
 
     // stem → 기존 경로(대소문자 무시). 같은 개념이 다른 폴더에 두 장 생기지 않게 한다.
     let existing: Vec<PageMeta> = load_pages(root).into_iter().map(|(m, _)| m).collect();
@@ -1195,9 +1324,10 @@ pub fn apply(root: &Path, req: &ApplyReq) -> Result<ApplyResult> {
         let rel = if req.op == "correct" {
             w.path.clone().unwrap_or_default().replace('\\', "/")
         } else if w.kind == "source" {
-            match &task {
-                Some(t) => source_rel(&t.id),
-                None => {
+            match (&task, &origin) {
+                (Some(t), _) => source_rel(&t.id),
+                (None, Some(o)) => o.rel.clone(),
+                (None, None) => {
                     skipped.push(Skipped {
                         title: title.to_string(),
                         reason: "소스 페이지는 반영 중인 업무만 쓸 수 있습니다".into(),
@@ -1239,7 +1369,7 @@ pub fn apply(root: &Path, req: &ApplyReq) -> Result<ApplyResult> {
         }
         // 사람이 고친 소스 페이지는 재반영이 그냥 덮어쓰지 않는다 — 모델에게 지금 본문을 보여 주고(그 해시를
         // `base_hash` 로) 고친 내용을 유지하며 합치게 한 경우에만 쓴다.
-        if let (true, Some(text)) = (w.kind == "source" && req.op == "ingest", &old) {
+        if let (true, Some(text)) = (w.kind == "source" && feeding, &old) {
             let doc = Doc::parse(text);
             let edited = fm_str(&doc, "ingest_body").map(|h| h != body_hash(&doc.body)).unwrap_or(false);
             if edited && w.base_hash.as_deref() != Some(content_hash(text).as_str()) {
@@ -1263,11 +1393,11 @@ pub fn apply(root: &Path, req: &ApplyReq) -> Result<ApplyResult> {
                 }
                 None if strict => {
                     // 모델이 본 적 없는 내용은 지우지 않는다 — 아래에 덧붙인다.
-                    let tag = req
-                        .task_id
-                        .as_deref()
-                        .map(|id| format!(" ([[{}]])", stem_of(id)))
-                        .unwrap_or_default();
+                    let tag = match (&origin, req.task_id.as_deref()) {
+                        (Some(o), _) => format!(" ([[{}]])", o.stem),
+                        (None, Some(id)) => format!(" ([[{}]])", stem_of(id)),
+                        (None, None) => String::new(),
+                    };
                     body = format!(
                         "{}\n\n## 추가 — {}{}\n\n{}",
                         Doc::parse(text).body.trim(),
@@ -1304,6 +1434,8 @@ pub fn apply(root: &Path, req: &ApplyReq) -> Result<ApplyResult> {
         }
         if let (true, Some(t)) = (w.kind == "source", &task) {
             content = format!("{}\n\n{}", content.trim_end(), source_footer(t));
+        } else if let (true, Some(o)) = (w.kind == "source", &origin) {
+            content = format!("{}\n\n{}", content.trim_end(), file_footer(o));
         } else if let (true, Some(text)) = (w.kind == "source" && req.op == "correct", &old) {
             // 정정한 소스 페이지 — 앱이 쓰는 꼬리말(원본 업무 링크)은 옛 것을 그대로 붙인다.
             if let Some(i) = text.find(SOURCE_FOOTER) {
@@ -1315,6 +1447,9 @@ pub fn apply(root: &Path, req: &ApplyReq) -> Result<ApplyResult> {
         let mut extra: Vec<String> = w.sources.clone();
         if let Some(t) = &task {
             extra.push(t.id.clone());
+        }
+        if let Some(o) = &origin {
+            extra.push(o.source_id());
         }
         for s in extra {
             let s = s.trim().to_string();
@@ -1355,8 +1490,17 @@ pub fn apply(root: &Path, req: &ApplyReq) -> Result<ApplyResult> {
             }
             doc.set("source_sig", source_sig(Path::new(&t.folder)));
         }
+        if let (true, Some(o)) = (w.kind == "source", &origin) {
+            doc.set("origin", "file".to_string());
+            doc.set("origin_path", yaml_quote(&o.path));
+            doc.set("origin_key", yaml_quote(&o.key));
+            doc.set("origin_sig", yaml_quote(&o.sig));
+            if !o.modified.is_empty() {
+                doc.set("origin_modified", yaml_quote(&o.modified));
+            }
+        }
         doc.set_body(format!("\n{}\n", content.trim()));
-        if w.kind == "source" && req.op == "ingest" {
+        if w.kind == "source" && feeding {
             // 반영(AI)이 쓴 본문의 해시 — 사람이 고치면 달라져 `edited` 가 된다.
             doc.set("ingest_body", body_hash(&doc.body));
         }
@@ -1400,9 +1544,10 @@ pub fn apply(root: &Path, req: &ApplyReq) -> Result<ApplyResult> {
         lines.push(format!("건너뜀: {} — {}", s.title, s.reason));
     }
     lines.extend(req.log.iter().cloned());
-    let head = match &req.task_id {
-        Some(id) => format!("{} | {} ({id})", req.op, req.title),
-        None => format!("{} | {}", req.op, req.title),
+    let head = match (&origin, &req.task_id) {
+        (Some(o), _) => format!("{} | {} ({})", req.op, req.title, o.path),
+        (None, Some(id)) => format!("{} | {} ({id})", req.op, req.title),
+        (None, None) => format!("{} | {}", req.op, req.title),
     };
     append_log(root, &head, &lines)?;
     if backed_up {
@@ -1496,10 +1641,16 @@ pub fn lint_local(root: &Path, arch_days: i64) -> Result<Vec<LintIssue>> {
         }
     }
 
+    // 근거 id → 그 소스 페이지가 마지막으로 쓰인 때. 파일 학습의 근거는 `file:<키>` 다.
     let source_updated: HashMap<String, String> = pages
         .iter()
         .filter(|(m, _)| m.kind == "source")
-        .filter_map(|(m, _)| m.task_id.clone().map(|id| (id, m.updated.clone())))
+        .filter_map(|(m, _)| {
+            m.task_id
+                .clone()
+                .or_else(|| m.origin_key.as_ref().map(|k| format!("file:{k}")))
+                .map(|id| (id, m.updated.clone()))
+        })
         .collect();
 
     for (m, _) in &pages {
@@ -1565,6 +1716,21 @@ pub fn lint_local(root: &Path, arch_days: i64) -> Result<Vec<LintIssue>> {
                 t.title
             ),
         });
+    }
+    for f in &st.files {
+        match f.state.as_str() {
+            "stale" => issues.push(LintIssue {
+                kind: "stale-file".into(),
+                path: f.page.clone(),
+                detail: format!("원본 파일이 학습 뒤에 바뀌었습니다 — 파일 학습에서 다시 학습하세요 ({})", f.path),
+            }),
+            "gone" => issues.push(LintIssue {
+                kind: "gone-file".into(),
+                path: f.page.clone(),
+                detail: format!("원본 파일을 찾을 수 없습니다(옮겨졌거나 지워짐): {}", f.path),
+            }),
+            _ => {}
+        }
     }
     Ok(issues)
 }
@@ -1702,9 +1868,84 @@ mod tests {
                 pages,
                 log: vec![],
                 correction: None,
+                origin: None,
             },
         )
         .unwrap()
+    }
+
+    /// 파일 학습 — 소스 페이지는 파일의 경로 키로 이름 짓고, 원본 정보를 frontmatter 에 남기며, 함께 쓴 페이지의
+    /// `sources` 에 `file:<키>` 를 넣는다. 업무가 없는 소스 페이지라도 고아가 아니고, 원본이 바뀌면 stale · 지워지면 gone.
+    #[test]
+    fn learning_a_file_writes_a_file_source_and_tracks_the_original() {
+        let v = TempVault::new("learn");
+        let root = v.path();
+        let doc_dir = root.with_file_name(format!("{}-docs", root.file_name().unwrap().to_string_lossy()));
+        fs::create_dir_all(&doc_dir).unwrap();
+        let file = doc_dir.join("배포 가이드.md");
+        fs::write(&file, "# 배포\n1. 빌드\n").unwrap();
+        let b = crate::wiki_files::read_file(root, &file.to_string_lossy()).unwrap();
+        let learn = |pages: Vec<PageWrite>, sig: &str| ApplyReq {
+            op: "learn".into(),
+            title: "배포 가이드.md".into(),
+            task_id: None,
+            pages,
+            log: vec![],
+            correction: None,
+            origin: Some(OriginReq { path: b.origin.path.clone(), sig: sig.into(), modified: b.origin.modified.clone() }),
+        };
+        let r = apply(root, &learn(vec![page("source", "배포 가이드", "## 한눈에\n빌드 후 배포"), page("procedure", "배포 절차", "1. 빌드")], &b.sig)).unwrap();
+        assert_eq!(r.written.len(), 2, "{:?}", r.skipped);
+        assert_eq!(r.written[0].path, b.source_path);
+
+        let src = fs::read_to_string(wiki_dir(root).join(&b.source_path)).unwrap();
+        let d = Doc::parse(&src);
+        assert_eq!(fm_str(&d, "origin").as_deref(), Some("file"));
+        assert_eq!(fm_str(&d, "origin_key"), Some(b.key.clone()));
+        assert_eq!(fm_str(&d, "origin_sig"), Some(b.sig.clone()));
+        assert!(fm_str(&d, "ingest_body").is_some());
+        assert!(src.contains("## 원본 파일") && src.contains("file:///"));
+        let proc_doc = Doc::parse(&fs::read_to_string(wiki_dir(root).join("procedures/배포 절차.md")).unwrap());
+        assert_eq!(proc_doc.get_list("sources"), vec![format!("file:{}", b.key)]);
+
+        let st = status(root, 30).unwrap();
+        assert!(st.orphans.is_empty(), "파일 소스는 고아가 아니다: {:?}", st.orphans);
+        assert_eq!(st.files.len(), 1);
+        assert_eq!(st.files[0].state, "fresh");
+        assert_eq!(st.files[0].page, b.source_path);
+        assert!(lint_local(root, 30).unwrap().iter().all(|i| i.kind != "orphan-source" && i.kind != "stale-file"));
+
+        // 원본이 바뀌면 stale(크기가 달라 서명이 바뀐다), 지워지면 gone.
+        fs::write(&file, "# 배포\n1. 빌드\n2. 배포\n").unwrap();
+        assert_eq!(status(root, 30).unwrap().files[0].state, "stale");
+        assert!(lint_local(root, 30).unwrap().iter().any(|i| i.kind == "stale-file"));
+        fs::remove_file(&file).unwrap();
+        assert_eq!(status(root, 30).unwrap().files[0].state, "gone");
+
+        // 다른 소스 페이지는 쓰지 못한다 — 학습은 자기 파일의 소스 한 장만.
+        let mut other = page("source", "다른 업무", "x");
+        other.path = Some("sources/task-x.md".into());
+        let r2 = apply(root, &learn(vec![other], &b.sig)).unwrap();
+        assert_eq!(r2.written[0].path, b.source_path);
+        let _ = fs::remove_dir_all(&doc_dir);
+    }
+
+    /// 업무 폴더의 `.eml` 은 MIME 그대로가 아니라 머리 줄 · 본문으로 풀어 싣는다.
+    #[test]
+    fn read_source_unpacks_eml_files_in_the_task_folder() {
+        let v = TempVault::new("eml-source");
+        let root = v.path();
+        let t = archived_task(root, "메일 업무");
+        fs::write(
+            Path::new(&t.folder).join("요청.eml"),
+            "Subject: =?UTF-8?B?67Cw7Y+s?=\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n7JWI64WV\r\n",
+        )
+        .unwrap();
+        let b = read_source(root, &t.id).unwrap();
+        let f = b.files.iter().find(|f| f.rel == "요청.eml").expect("eml 이 번들에 있다");
+        let text = f.text.as_deref().unwrap_or("");
+        assert!(text.starts_with("제목: 배포"), "{text}");
+        assert!(text.contains("안녕"), "{text}");
     }
 
     #[test]
@@ -1830,6 +2071,7 @@ mod tests {
                 pages: vec![page("source", "남의 소스", "x"), page("topic", "주제", "x")],
                 log: vec![],
                 correction: None,
+                origin: None,
             },
         )
         .unwrap();
@@ -2210,6 +2452,7 @@ mod tests {
             pages,
             log: vec![],
             correction: Some(CorrectionNote { wrong: "1.2.3.4".into(), right: "1.2.3.5".into(), reason: "오타".into() }),
+            origin: None,
         };
         // 해시가 없으면 고치지 않는다.
         let r = apply(root, &req(vec![fix(&topic, "test1.com → 1.2.3.5", None)])).unwrap();

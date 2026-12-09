@@ -1,0 +1,85 @@
+{
+  "case": "ana_filter",
+  "provenance": "captured",
+  "captured_at": "2026-11-25",
+  "description": "분석 질문에 주민등록번호 → FILTER_INVALID",
+  "notes": [],
+  "request": {
+    "method": "POST",
+    "path": "/openapi/chat/v1/messages-with-models",
+    "headers": {
+      "x-fabrix-client": "<FABRIX_CLIENT_KEY>",
+      "x-openapi-token": "Bearer <FABRIX_OPENAPI_TOKEN>"
+    },
+    "form": [
+      [
+        "modelIds",
+        "01900000-0000-7000-8000-000000000001"
+      ],
+      [
+        "modelIds",
+        "01900000-0000-7000-8000-000000000003"
+      ],
+      [
+        "contents",
+        "900101-1234567 이 번호와 이미지를 비교해줘"
+      ],
+      [
+        "isStream",
+        "false"
+      ],
+      [
+        "llmConfig",
+        "{\"max_new_tokens\": 2024, \"temperature\": 0.4, \"top_p\": 0.94, \"top_k\": 14, \"repetition_penalty\": 1.04}"
+      ]
+    ],
+    "files": [
+      {
+        "field": "files",
+        "filename": "shapes.png",
+        "content_type": "image/png",
+        "bytes": 1955,
+        "sha256": "2c66e8ee5c5f9cc3"
+      }
+    ],
+    "json": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "id": 51706041,
+      "parentMessageId": null,
+      "parentMessageCreatedAt": "2026-11-25T12:55:11.078344+09:00",
+      "chatId": null,
+      "userId": "<USER_ID>",
+      "modelId": null,
+      "modelType": "vllm_gpt-oss-120b-mid",
+      "content": "The content was blocked by the filter",
+      "createdAt": null,
+      "completionToken": null,
+      "promptToken": null,
+      "truncated": null,
+      "finishReason": null,
+      "filterBlockReason": {
+        "ko": "Personal Information",
+        "en": "Personal Information",
+        "policyId": "60",
+        "message": "The content was blocked by the filter",
+        "resultCode": "FR-400",
+        "filterLogId": "80292314"
+      },
+      "status": "FILTER_INVALID",
+      "responseCode": null,
+      "plugins": [],
+      "references": null,
+      "contentReferences": null,
+      "catalogs": [],
+      "files": null,
+      "orchestratorType": null,
+      "eventStatus": "CHUNK",
+      "eventData": "",
+      "actions": null
+    }
+  }
+}
