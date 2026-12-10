@@ -23,7 +23,7 @@ pub const MAX_FILES: usize = 2000;
 /// 소스 한 장에 싣는 원본 글자 수. 업무 반영은 파일 여럿을 합쳐 16,000자지만 여기는 파일 하나가 원본 전부라 더 넉넉히.
 pub const FILE_SOURCE_CAP: usize = 24_000;
 /// 텍스트 파일 크기 상한 — 로그 덤프 · 내보낸 데이터는 읽지 않는다.
-const TEXT_LIMIT: u64 = 2_000_000;
+pub const TEXT_LIMIT: u64 = 2_000_000;
 /// 폴더 깊이 상한.
 const MAX_DEPTH: usize = 12;
 /// 내려가지 않는 폴더(점 폴더는 따로 거른다) — 빌드 산출물 · 의존성.
@@ -179,6 +179,41 @@ fn entry(path: &Path, rel: String, meta: &fs::Metadata, kind: &str) -> LearnFile
     }
 }
 
+/// 폴더 아래의 파일을 이름순으로 걷는다(하위 폴더 포함, 깊이 `MAX_DEPTH`). 점 폴더 · 점 파일 · 오피스 임시 파일(`~$…`) ·
+/// `SKIP_DIRS` · 심볼릭 링크는 건너뛴다. `f(경로, 폴더 기준 상대 경로)` 가 `false` 를 돌려주면 멈추고 `false` 를 돌려준다.
+/// 파일 학습(`scan`)과 요청 분석(`review::review_scan`)이 함께 쓴다.
+pub fn walk_dir(root: &Path, mut f: impl FnMut(&Path, String) -> bool) -> bool {
+    let walker = WalkDir::new(root)
+        .follow_links(false)
+        .max_depth(MAX_DEPTH)
+        .sort_by(|a, b| a.file_name().to_ascii_lowercase().cmp(&b.file_name().to_ascii_lowercase()))
+        .into_iter()
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            let n = e.file_name().to_string_lossy();
+            if n.starts_with('.') || n.starts_with('~') {
+                return false; // .git · .obsidian · 오피스 임시 파일(~$…)
+            }
+            !(e.file_type().is_dir() && SKIP_DIRS.iter().any(|d| n.eq_ignore_ascii_case(d)))
+        });
+    for e in walker.flatten() {
+        if !e.file_type().is_file() {
+            continue;
+        }
+        let rel = e
+            .path()
+            .strip_prefix(root)
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| e.file_name().to_string_lossy().to_string());
+        if !f(e.path(), rel) {
+            return false;
+        }
+    }
+    true
+}
+
 /// 고른 파일 · 폴더를 펼친다. 폴더는 하위 폴더까지(점 폴더 · `SKIP_DIRS` · 심볼릭 링크 제외). 같은 파일은 한 번만.
 pub fn scan(paths: &[String]) -> ScanResult {
     let mut files = Vec::new();
@@ -234,34 +269,9 @@ pub fn scan(paths: &[String]) -> ScanResult {
         if !meta.is_dir() {
             continue;
         }
-        let walker = WalkDir::new(&root)
-            .follow_links(false)
-            .max_depth(MAX_DEPTH)
-            .sort_by(|a, b| a.file_name().to_ascii_lowercase().cmp(&b.file_name().to_ascii_lowercase()))
-            .into_iter()
-            .filter_entry(|e| {
-                if e.depth() == 0 {
-                    return true;
-                }
-                let n = e.file_name().to_string_lossy();
-                if n.starts_with('.') || n.starts_with('~') {
-                    return false; // .git · .obsidian · 오피스 임시 파일(~$…)
-                }
-                !(e.file_type().is_dir() && SKIP_DIRS.iter().any(|d| n.eq_ignore_ascii_case(d)))
-            });
-        for e in walker.flatten() {
-            if !e.file_type().is_file() {
-                continue;
-            }
-            let rel = e
-                .path()
-                .strip_prefix(&root)
-                .map(|r| r.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_else(|_| e.file_name().to_string_lossy().to_string());
-            if !take(e.path(), rel, &mut files, &mut skipped) {
-                truncated = true;
-                break 'outer;
-            }
+        if !walk_dir(&root, |path, rel| take(path, rel, &mut files, &mut skipped)) {
+            truncated = true;
+            break 'outer;
         }
     }
     skipped.sort_by(|a, b| b.count.cmp(&a.count).then(a.ext.cmp(&b.ext)));

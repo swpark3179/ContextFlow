@@ -132,14 +132,18 @@ export default function App() {
           if (!st.dragOver) st.set({ dragOver: true });
         } else if (event.payload.type === "drop") {
           const paths = event.payload.paths ?? [];
-          if (paths.length && st.screen === "wiki") {
+          if (paths.length && useReview.getState().open) {
+            // 요청 분석 창이 열려 있으면 무엇을 놓든(파일 · 폴더 · 메일) 그 창의 첨부가 된다.
+            st.set({ dragOver: false });
+            useReview.getState().addPaths(paths);
+          } else if (paths.length && st.screen === "wiki") {
             // 위키 화면에 놓은 파일 · 폴더는 업무로 가져오지 않고 파일 학습 큐에 넣는다(하위 폴더 포함).
             st.set({ dragOver: false });
             void useLearn.getState().addPaths(paths);
           } else if (paths.length && st.screen === "board" && paths.every((p) => /\.eml$/i.test(p))) {
-            // 업무 보드에 놓은 메일 파일은 요청 검토 창으로 연다(첫 파일).
+            // 업무 보드에 놓은 메일 파일은 요청 분석 창의 첨부로 연다(모두).
             st.set({ dragOver: false });
-            useReview.getState().openReview(paths[0]);
+            useReview.getState().openReview(paths);
           } else if (st.activeFolder && paths.length) st.beginDrop(paths);
           else st.set({ dragOver: false });
         } else {

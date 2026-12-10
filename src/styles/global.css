@@ -722,6 +722,264 @@ svg {
   animation: cfSpin 1.1s linear infinite;
 }
 /*
+ * 요청 분석 창의 도형 애니메이션 — `components/FlowAnim.tsx`. 바탕 자리가 끝 상태이고 애니메이션은 시작 상태에서
+ * 그리로 온다(`--dx` · `--dy` 는 시작 자리까지의 거리). 그래서 동작 줄이기에서 애니메이션을 끄면 끝 그림이 남는다.
+ */
+@keyframes cfFlowPulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.22);
+  }
+}
+@keyframes cfFlowFly {
+  0% {
+    transform: translate(0, 0) scale(1);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate(var(--dx), var(--dy)) scale(0.35);
+    opacity: 0;
+  }
+}
+@keyframes cfFlowPop {
+  0% {
+    transform: scale(0.6);
+  }
+  60% {
+    transform: scale(1.15);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+@keyframes cfFlowDrop {
+  from {
+    transform: translateY(-7px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+@keyframes cfFlowFill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+@keyframes cfFlowDraw {
+  0% {
+    stroke-dashoffset: 1;
+  }
+  45%,
+  85% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0.25;
+  }
+}
+@keyframes cfFlowSettle {
+  0% {
+    transform: translate(var(--dx), var(--dy)) scale(1.25);
+    opacity: 0;
+  }
+  15% {
+    transform: translate(var(--dx), var(--dy)) scale(1.1);
+    opacity: 1;
+  }
+  62%,
+  100% {
+    transform: none;
+    opacity: 1;
+  }
+}
+@keyframes cfFlowFold {
+  0%,
+  100% {
+    transform: none;
+    opacity: 1;
+  }
+  20%,
+  70% {
+    transform: scale(0.45, 0.15);
+    opacity: 0.25;
+  }
+}
+@keyframes cfFlowGlow {
+  0%,
+  58%,
+  100% {
+    opacity: 0;
+  }
+  72% {
+    opacity: 0.9;
+  }
+}
+@keyframes cfFlowSweep {
+  0%,
+  100% {
+    transform: none;
+  }
+  50% {
+    transform: translateY(var(--dy));
+  }
+}
+@keyframes cfFlowPart {
+  from {
+    transform: translateY(var(--dy));
+  }
+  to {
+    transform: none;
+  }
+}
+@keyframes cfFlowGrowY {
+  0%,
+  35% {
+    transform: scaleY(0);
+    opacity: 0;
+  }
+  100% {
+    transform: none;
+    opacity: 1;
+  }
+}
+@keyframes cfFlowGrow {
+  0%,
+  45% {
+    transform: scaleX(0.58);
+  }
+  100% {
+    transform: none;
+  }
+}
+@keyframes cfFlowBurst {
+  0% {
+    transform: translate(var(--dx), var(--dy)) scale(0.3);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  40%,
+  100% {
+    transform: none;
+    opacity: 1;
+  }
+}
+@keyframes cfFlowLink {
+  0%,
+  30% {
+    stroke-dashoffset: 1;
+    opacity: 1;
+  }
+  60%,
+  88% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0;
+  }
+}
+@keyframes cfFlowShrink {
+  0%,
+  100% {
+    transform: none;
+  }
+  40%,
+  70% {
+    transform: scaleX(0.42);
+  }
+}
+@keyframes cfFlowFadeOut {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  40%,
+  70% {
+    opacity: 0.12;
+  }
+}
+.cf-flow-pulse,
+.cf-flow-pop {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.cf-flow-pulse {
+  animation: cfFlowPulse 1.1s ease-in-out infinite;
+}
+.cf-flow-pop {
+  animation: cfFlowPop 0.35s ease-out;
+}
+.cf-flow-fly {
+  animation: cfFlowFly 1.1s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+.cf-flow-drop {
+  animation: cfFlowDrop 0.4s ease-out;
+}
+.cf-flow-fill {
+  animation: cfFlowFill 0.45s ease-out;
+}
+.cf-flow-draw {
+  stroke-dasharray: 1;
+  animation: cfFlowDraw 1.8s ease-in-out infinite;
+}
+.cf-flow-orbit {
+  animation: cfSpin 6s linear infinite;
+}
+.cf-flow-settle {
+  animation: cfFlowSettle 2s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+}
+.cf-flow-fold {
+  animation: cfFlowFold 2s ease-in-out infinite;
+}
+.cf-flow-glow {
+  opacity: 0;
+  animation: cfFlowGlow 2s ease-out infinite;
+}
+.cf-flow-sweep {
+  animation: cfFlowSweep 2.6s ease-in-out infinite;
+}
+.cf-flow-part {
+  animation: cfFlowPart 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.cf-flow-grow-y {
+  animation: cfFlowGrowY 0.9s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.cf-flow-grow {
+  animation: cfFlowGrow 1.4s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.cf-flow-burst {
+  animation: cfFlowBurst 2.8s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+}
+.cf-flow-link {
+  stroke-dasharray: 1;
+  animation: cfFlowLink 2.8s ease-in-out infinite;
+}
+.cf-flow-shrink {
+  animation: cfFlowShrink 2.2s ease-in-out infinite;
+}
+.cf-flow-fade-out {
+  animation: cfFlowFadeOut 2.2s ease-in-out infinite;
+}
+/*
  * 동작 줄이기 — 움직임은 전부 느린 깜빡임 하나로 접는다. 신호 자체는 남겨야 멈춘 것과 갈린다.
  * OS 설정(`prefers-reduced-motion`)과 앱 설정(설정 → AI 작업 표시 → 항상 줄이기,
  * 루트의 `data-motion="reduce"`)이 같은 규칙을 쓴다.
@@ -750,6 +1008,34 @@ svg {
   .cf-up {
     animation: none;
   }
+  /* 도형 애니메이션 — 옮겨 다니는 것은 끄고(끝 그림이 남는다) 계속 도는 신호만 깜빡임으로. */
+  .cf-flow-fly {
+    display: none;
+  }
+  .cf-flow-pop,
+  .cf-flow-drop,
+  .cf-flow-fill,
+  .cf-flow-settle,
+  .cf-flow-fold,
+  .cf-flow-part,
+  .cf-flow-grow-y,
+  .cf-flow-grow,
+  .cf-flow-burst,
+  .cf-flow-shrink,
+  .cf-flow-fade-out {
+    animation: none;
+  }
+  .cf-flow-draw,
+  .cf-flow-link {
+    animation: none;
+    stroke-dashoffset: 0;
+  }
+  .cf-flow-pulse,
+  .cf-flow-orbit,
+  .cf-flow-glow,
+  .cf-flow-sweep {
+    animation: cfFade 2s ease-in-out infinite;
+  }
 }
 :root[data-motion="reduce"] .cf-ring {
   display: none;
@@ -773,6 +1059,33 @@ svg {
 }
 :root[data-motion="reduce"] .cf-up {
   animation: none;
+}
+:root[data-motion="reduce"] .cf-flow-fly {
+  display: none;
+}
+:root[data-motion="reduce"] .cf-flow-pop,
+:root[data-motion="reduce"] .cf-flow-drop,
+:root[data-motion="reduce"] .cf-flow-fill,
+:root[data-motion="reduce"] .cf-flow-settle,
+:root[data-motion="reduce"] .cf-flow-fold,
+:root[data-motion="reduce"] .cf-flow-part,
+:root[data-motion="reduce"] .cf-flow-grow-y,
+:root[data-motion="reduce"] .cf-flow-grow,
+:root[data-motion="reduce"] .cf-flow-burst,
+:root[data-motion="reduce"] .cf-flow-shrink,
+:root[data-motion="reduce"] .cf-flow-fade-out {
+  animation: none;
+}
+:root[data-motion="reduce"] .cf-flow-draw,
+:root[data-motion="reduce"] .cf-flow-link {
+  animation: none;
+  stroke-dashoffset: 0;
+}
+:root[data-motion="reduce"] .cf-flow-pulse,
+:root[data-motion="reduce"] .cf-flow-orbit,
+:root[data-motion="reduce"] .cf-flow-glow,
+:root[data-motion="reduce"] .cf-flow-sweep {
+  animation: cfFade 2s ease-in-out infinite;
 }
 
 /* Native window chrome is disabled; this makes the custom title bar draggable. */

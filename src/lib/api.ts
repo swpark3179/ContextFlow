@@ -933,9 +933,9 @@ export const wikiRelink = (root: string, archDays: number) =>
   invoke<number>("wiki_relink", { root, archDays });
 export const wikiLintLocal = (root: string, archDays: number) =>
   invoke<WikiLintIssue[]>("wiki_lint_local", { root, archDays });
-// -- 업무 보드의 요청 검토 (`review.rs`) ------------------------------------------------
+// -- 업무 보드의 요청 분석 (`review.rs`) ------------------------------------------------
 
-/** 요청 검토의 그림 한 장 — 임시 폴더(`~/.contextflow/tmp/review/<회차>/`)에 있다. */
+/** 요청 분석의 그림 한 장 — 임시 폴더(`~/.contextflow/tmp/review/<회차>/`)에 있다. */
 export interface ReviewImageFile {
   name: string;
   mime: string;
@@ -975,6 +975,47 @@ export const reviewSaveImage = (bytes: Uint8Array, ext: string, dir?: string | n
 export const reviewAnalyzeImage = (path: string, question: string) =>
   invoke<ImageAnswer>("review_analyze_image", { path, question });
 export const reviewCleanup = (dir: string) => invoke<void>("review_cleanup", { dir });
+
+/** 첨부 경로에서 찾은 파일 하나 — `kind` 는 확장자로만 가른 형식. */
+export type ReviewFileKind = "text" | "eml" | "office" | "image" | "other";
+export interface ReviewScanFile {
+  path: string;
+  /** 첨부 경로 기준 상대 경로(파일을 직접 골랐으면 이름). */
+  rel: string;
+  name: string;
+  size: number;
+  kind: ReviewFileKind;
+  ext: string;
+}
+/** 첨부 경로 하나를 펼친 것 — 폴더는 하위까지 이름순. */
+export interface ReviewScanRoot {
+  path: string;
+  name: string;
+  isDir: boolean;
+  files: ReviewScanFile[];
+  truncated: boolean;
+  missing: boolean;
+}
+/** 읽지 못한 까닭 — `drm` 은 짐작이다(사유 글에 그렇게 적혀 있다). */
+export type ReviewSkipCode = "drm" | "unsupported" | "too_large" | "empty" | "failed";
+export interface ReviewReadOut {
+  path: string;
+  name: string;
+  kind: ReviewFileKind;
+  /** 형식 이름(`Word 문서` · `텍스트` …). */
+  label: string;
+  text: string;
+  chars: number;
+  truncated: boolean;
+  /** 그림 — 검토 임시 폴더로 복사한 것(이미지 분석은 그 안의 파일만 받는다). */
+  image: { path: string; dir: string; size: number } | null;
+  skip: { code: ReviewSkipCode; reason: string } | null;
+}
+/** 첨부 경로들을 펼친다(하위 폴더 포함 — 점 폴더 · 빌드 폴더 · 오피스 임시 파일 제외). */
+export const reviewScan = (paths: string[]) => invoke<ReviewScanRoot[]>("review_scan", { paths });
+/** 파일 하나를 읽는다. 실패 · DRM 은 오류가 아니라 `skip` 으로 온다. `dir` 는 그림을 복사할 검토 임시 회차. */
+export const reviewReadFile = (path: string, dir?: string | null) =>
+  invoke<ReviewReadOut>("review_read_file", { path, dir: dir ?? null });
 
 /** 고른 파일 · 폴더를 펼쳐 학습할 파일 목록으로(하위 폴더 포함 · 텍스트와 .eml 만). */
 export const wikiScanPaths = (paths: string[]) => invoke<LearnScan>("wiki_scan_paths", { paths });
