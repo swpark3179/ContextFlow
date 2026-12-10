@@ -18,8 +18,8 @@
  * 업무 · 카테고리는 숨길 수 있다(`cfHidden` — 머리띠의 [숨김] 패널에서 다시 가져온다). 숨긴 업무가 완료되면 목록에서 빠진다.
  * 보드에 영역이 없는 카테고리(나중에 생긴 것 · 칩으로 바꾼 것 · 지운 영역)는 머리띠의 [카테고리] 패널에서 가져온다 —
  * [가져오기] 또는 행을 캔버스로 끌어 놓기(`pullCategory`, `BoardCategoryPanel`).
- * 머리띠의 [요청 검토] 는 메일(.eml — 보드에 끌어 놓아도 된다) · 글로 받은 요청을 위키에 비추어 검토하고, 결과를 새 업무 ·
- * 서브업무 · 메모로 옮긴다(`ReviewModal`).
+ * 머리띠의 [요청 분석] 은 글과 첨부(메일 · 파일 · 폴더 여러 개 — 보드에 .eml 을 끌어 놓아도 연다)로 받은 요청을 위키에 비추어
+ * 분석하고, 종합 리포트를 새 업무 · 기존 업무(알맞은 자리 · 새 서브업무 노트) · 위키 · 메모로 옮긴다(`ReviewModal`).
  * 클립보드의 그림은 Ctrl+V 로 붙는다(`업무 보드 이미지/`).
  *
  * 오른쪽 클릭은 그 자리의 메뉴(`BoardMenu`) — 업무 · 서브업무 · 메모 · 선 · 영역 · 인라인 카드 · 자유선 · 빈 곳 ·
@@ -1173,14 +1173,14 @@ export default function Board() {
     );
   };
 
-  // -- 요청 검토(`ReviewModal`) — 결과를 메모 · 서브업무 · 새 업무로 --------------------------------
+  // -- 요청 분석(`ReviewModal`) — 결과를 메모 · 서브업무 · 기존 업무 · 새 업무로 ----------------------
   const reviewOpen = useReview((x) => x.open);
   /** 지금 화면 가운데의 캔버스 좌표. */
   const viewCenter = () => {
     const { w, h } = vp();
     return { x: (w / 2 - cam.panX) / cam.zoom, y: (h / 2 - cam.panY) / cam.zoom };
   };
-  /** 검토 결과 메모 — 화면 가운데에, 길이에 맞춘 크기로. 되돌릴 수 있다. */
+  /** 분석 결과 메모 — 화면 가운데에, 길이에 맞춘 크기로. 되돌릴 수 있다. */
   const addReviewMemo = (text: string, limit: number) => {
     const d = docRef.current;
     if (!d || broken) return;
@@ -1203,9 +1203,9 @@ export default function Board() {
     update({ ...d, nodes: [...d.nodes, node] });
     setSel([node.id]);
     flash([node.id]);
-    s.toast("검토 결과를 메모로 붙였습니다", "화면 가운데 — Ctrl+Z 로 되돌립니다", TOAST.violet, { action: { label: "되돌리기", run: undo } });
+    s.toast("분석 결과를 메모로 붙였습니다", "화면 가운데 — Ctrl+Z 로 되돌립니다", TOAST.violet, { action: { label: "되돌리기", run: undo } });
   };
-  /** 검토 결과 서브업무 — 업무 폴더에 노트(그림 · 원본 메일 포함)를 만들고 보드에 카드로 놓는다. */
+  /** 분석 결과 서브업무 — 업무 폴더에 노트(그림 · 원본 메일 포함)를 만들고 보드에 카드로 놓는다. */
   const addReviewSub = async (t: TaskMeta, attach: NewTaskAttach) => {
     try {
       const made = await writeAttach(t.folder, attach);
@@ -1220,7 +1220,30 @@ export default function Board() {
       return false;
     }
   };
-  /** 검토 결과 새 업무 — 제안으로 채운 새 업무 창. 그 카테고리 영역이 없으면 화면 가운데에 놓는다. */
+  /**
+   * 분석 결과를 기존 업무에 넣었다 — 서브업무 카드 미리보기를 다시 읽히고(`infoTick`), 그 업무 · 서브 카드를 빛내고 알린다.
+   * [열기] 는 그 업무와 처음 쓴 파일을 연다.
+   */
+  const reviewPlaced = (t: TaskMeta, paths: string[]) => {
+    setInfoTick((n) => n + 1);
+    const ids = [taskNodeId(t), ...paths.map((p) => subNodeId(t, p))];
+    const on = ids.filter((id) => docRef.current?.nodes.some((n) => n.id === id));
+    if (on.length) flash(on);
+    s.toast("기존 업무에 넣었습니다", `${t.title} · ${paths.join(", ")}`, TOAST.violet, {
+      action: {
+        label: "열기",
+        run: () => {
+          void saveRef.current();
+          void (async () => {
+            await useStore.getState().selectTask(t.folder);
+            const st = useStore.getState();
+            if (st.activeFolder === t.folder && paths[0]) await st.defaultOpen(paths[0], false);
+          })();
+        },
+      },
+    });
+  };
+  /** 분석 결과 새 업무 — 제안으로 채운 새 업무 창. 그 카테고리 영역이 없으면 화면 가운데에 놓는다. */
   const reviewNewTask = (draft: { title: string; summary: string; tags: string[]; category: string; attach: NewTaskAttach }) => {
     const key = topCategory(draft.category).toLowerCase();
     const hasArea = !!docRef.current?.nodes.some((n) => catKeyOf(n) === key);
@@ -1445,9 +1468,9 @@ export default function Board() {
         <Bar
           onClick={() => useReview.getState().openReview()}
           off={!!broken}
-          title="메일(.eml) · 글로 받은 요청을 위키에 비추어 검토 — 결과를 새 업무 · 서브업무 · 메모로. 보드에 .eml 을 끌어 놓아도 연다"
+          title="글 · 메일 · 파일 · 폴더로 받은 요청을 위키에 비추어 분석 — 리포트를 새 업무 · 기존 업무 · 위키 · 메모로. 보드에 .eml 을 끌어 놓아도 연다"
         >
-          요청 검토
+          요청 분석
         </Bar>
         <Bar
           onClick={() => {
@@ -1551,6 +1574,7 @@ export default function Board() {
             imageSrc={(p) => convertFileSrc(p)}
             addMemo={addReviewMemo}
             addSub={addReviewSub}
+            onPlaced={reviewPlaced}
             newTask={reviewNewTask}
             onClose={() => useReview.getState().closeReview()}
           />

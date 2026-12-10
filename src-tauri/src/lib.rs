@@ -6,6 +6,7 @@ mod daylog;
 mod eml;
 mod error;
 mod exec;
+mod extract;
 mod fabrix;
 mod frontmatter;
 mod fsops;
@@ -898,6 +899,8 @@ pub fn run() {
             review::review_save_image,
             review::review_analyze_image,
             review::review_cleanup,
+            review::review_scan,
+            review::review_read_file,
             wiki_edit::wiki_edit,
             wiki_edit::wiki_history,
             wiki_edit::wiki_history_read,

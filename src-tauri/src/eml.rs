@@ -5,7 +5,7 @@
 //! EUC-KR(ks_c_5601-1987)이 흔해 `full_encoding` 으로 encoding_rs 를 켠다.
 //!
 //! 본문은 text/plain 을 우선하고, 없으면 HTML 을 글로 바꾼다(`body_text`). 이미지 파트는 바이트째로 꺼낸다 —
-//! 요청 검토가 이미지 분석(FabriX I2T)에 보낸다. 학습 · 반영은 이미지를 보지 않고 이름만 적는다.
+//! 요청 분석이 이미지 분석(FabriX I2T)에 보낸다. 학습 · 반영은 이미지를 보지 않고 이름만 적는다.
 
 use mail_parser::{Address, MessageParser, MimeHeaders, PartType};
 

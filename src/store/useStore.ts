@@ -365,7 +365,7 @@ export interface NewTaskState {
    */
   place?: Omit<Place, "taskId">;
   /**
-   * 업무 보드의 [요청 검토] 에서 연 새 업무 창 — 만든 업무 폴더에 함께 적을 노트 · 그림 · 원본 메일. 다른 곳에서 열면
+   * 업무 보드의 [요청 분석] 에서 연 새 업무 창 — 만든 업무 폴더에 함께 적을 노트 · 그림 · 원본 메일. 다른 곳에서 열면
    * 없다(`emptyNewTask` 가 비운다 — 검토를 버리고 다른 데서 새 업무를 열어도 따라붙지 않는다).
    */
   attach?: NewTaskAttach;
@@ -377,19 +377,33 @@ export interface NewTaskAttach {
   name: string;
   /** 업무 폴더로 복사할 그림(절대 경로) — `images/` 로 간다. */
   images: string[];
-  /** 업무 폴더로 복사할 원본 메일(절대 경로). */
-  eml?: string | null;
-  /** 복사한 그림 · 메일의 업무 폴더 기준 경로를 받아 노트 본문을 만든다. */
-  build: (files: { images: string[]; eml: string | null }) => string;
+  /** 업무 폴더로 복사할 원본 메일(절대 경로) — 최상위로 간다. */
+  emls: string[];
+  /** 복사한 그림 · 메일의 업무 폴더 기준 경로(원래 경로 → 복사한 경로)를 받아 노트 본문을 만든다. */
+  build: (files: { images: Record<string, string>; emls: Record<string, string> }) => string;
+}
+
+/** 하나씩 복사한다 — 원래 경로와 복사한 경로를 짝지으려면(같은 이름은 비켜 가므로 이름으로는 못 짝짓는다). 못 옮긴 것은 뺀다. */
+async function copyEach(folder: string, target: string, paths: string[]): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const src of new Set(paths)) {
+    try {
+      const got = (await api.importIntoTask(folder, target, [src], "copy")).added[0];
+      if (got) out[src] = got;
+    } catch {
+      // 지워졌거나 읽을 수 없는 원본 — 노트에는 원래 경로 링크가 남는다.
+    }
+  }
+  return out;
 }
 
 /**
- * 업무 폴더에 검토 노트를 적는다(새 업무 · 서브업무 공통) — 그림은 `images/` 로, 원본 메일은 최상위로 복사한 뒤 그 경로로
+ * 업무 폴더에 분석 노트를 적는다(새 업무 · 서브업무 공통) — 그림은 `images/` 로, 원본 메일은 최상위로 복사한 뒤 그 경로로
  * 본문을 만든다. 같은 이름의 노트가 있으면 `이름 (2).md` 처럼 비켜 간다. 만든 노트의 업무 폴더 기준 경로.
  */
 export async function writeAttach(folder: string, a: NewTaskAttach): Promise<string> {
-  const images = a.images.length ? (await api.importIntoTask(folder, "images", a.images, "copy")).added : [];
-  const eml = a.eml ? ((await api.importIntoTask(folder, "", [a.eml], "copy")).added[0] ?? null) : null;
+  const images = a.images.length ? await copyEach(folder, "images", a.images) : {};
+  const emls = a.emls.length ? await copyEach(folder, "", a.emls) : {};
   const base = a.name.replace(/\.md$/i, "");
   let made = "";
   for (let n = 1; n <= 9 && !made; n++) {
@@ -399,7 +413,7 @@ export async function writeAttach(folder: string, a: NewTaskAttach): Promise<str
       if (api.errKind(e) !== "already_exists" || n === 9) throw e;
     }
   }
-  await api.writeTextFile(joinPath(folder, made), a.build({ images, eml }));
+  await api.writeTextFile(joinPath(folder, made), a.build({ images, emls }));
   return made;
 }
 
@@ -3302,7 +3316,7 @@ export const useStore = create<State & Actions>((set, get) => ({
         get().fail(e, "참조 파일을 복사하지 못했습니다");
       }
 
-      // [요청 검토] 에서 왔으면 검토 노트 · 그림 · 원본 메일을 함께 적는다. 실패해도 업무 생성은 되돌리지 않는다.
+      // [요청 분석] 에서 왔으면 분석 노트 · 그림 · 원본 메일을 함께 적는다. 실패해도 업무 생성은 되돌리지 않는다.
       if (nt.attach) {
         try {
           await writeAttach(created.folder, nt.attach);

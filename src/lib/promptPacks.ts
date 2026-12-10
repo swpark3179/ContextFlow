@@ -79,8 +79,8 @@ export const PROMPT_HOOKS: { id: PromptHook; label: string; note: string }[] = [
   },
   {
     id: "board.review",
-    label: "요청 검토",
-    note: "보드에서 받은 요청(메일 · 글)을 위키로 검토하는 요청의 출력 형식 앞 (예: 검토 관점 · 회신 어투)",
+    label: "요청 분석",
+    note: "보드에서 받은 요청 · 첨부(글 · 메일 · 파일 · 폴더)를 위키로 분석하는 요청의 출력 형식 앞 (예: 검토 관점 · 회신 어투)",
   },
 ];
 

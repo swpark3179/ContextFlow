@@ -73,15 +73,43 @@ const PAGE = {
   hash: "h",
 };
 
-const MAIL = {
+const MAIL_M = {
+  id: "m2",
   kind: "eml" as const,
-  subject: "운영 배포 요청",
-  from: "홍길동",
-  to: ["kim@example.com"],
-  date: "2026-12-08 09:30",
-  body: "금요일에 v2 배포 부탁드립니다. 연락은 010-1234-5678 로.",
-  attachments: [{ name: "spec.pdf", size: 10 }],
+  name: "요청.eml",
+  type: "메일",
+  path: "C:/메일/요청.eml",
+  root: 0,
+  status: "ok" as const,
+  text: "금요일에 v2 배포 부탁드립니다. 연락은 010-1234-5678 로.",
+  mail: {
+    subject: "운영 배포 요청",
+    from: "홍길동",
+    to: ["kim@example.com"],
+    date: "2026-12-08 09:30",
+    attachments: [{ name: "spec.pdf", size: 10 }],
+    emlPath: "C:/메일/요청.eml",
+  },
+  images: [
+    { path: "/tmp/review/1/01-화면.png", name: "화면.png", text: "오류 코드 E42" },
+    { path: "/tmp/review/1/02-x.gif", name: "x.gif", text: "", error: "실패" },
+  ],
 };
+const TEXT_M = { id: "m1", kind: "text" as const, name: "입력한 글", type: "글", root: -1, status: "ok" as const, text: "검토 부탁드립니다" };
+const DRM_M = {
+  id: "m3",
+  kind: "file" as const,
+  name: "자료/보고서.docx",
+  type: "Word 문서",
+  path: "C:/자료/보고서.docx",
+  root: 1,
+  status: "skip" as const,
+  code: "drm",
+  reason: "DRM(SoftCamp) 으로 암호화된 파일로 보입니다",
+  text: "",
+};
+const MAIL = { subject: "운영 배포 요청", materials: [MAIL_M] };
+const ALL = { subject: "운영 배포 요청", materials: [TEXT_M, MAIL_M, DRM_M] };
 
 const REVIEW = [
   "## 요청 요약",
@@ -107,8 +135,10 @@ beforeEach(() => {
 });
 
 describe("요청 글 · 질문", () => {
-  it("머리 줄과 본문, 그림 설명을 싣고 연락처는 가린다", () => {
-    const t = r.requestText(MAIL, [{ path: "a", name: "화면.png", text: "오류 코드 E42" }, { path: "b", name: "x.gif", text: "", error: "실패" }]);
+  it("자료마다 머리 줄 · 본문 · 그림 설명을 싣고 연락처는 가리며, 읽지 못한 자료는 사유와 함께", () => {
+    const t = r.requestText(ALL);
+    expect(t).toContain('<material id="m1" kind="글" name="입력한 글">');
+    expect(t).toContain('<material id="m2" kind="메일" name="요청.eml">');
     expect(t).toContain("- 제목: 운영 배포 요청");
     expect(t).toContain("- 첨부: spec.pdf");
     expect(t).toContain("(메일 주소)");
@@ -116,10 +146,31 @@ describe("요청 글 · 질문", () => {
     expect(t).not.toContain("010-1234-5678");
     expect(t).toContain('<image n="1" name="화면.png">');
     expect(t).not.toContain("x.gif");
+    expect(t).toContain("자료 3건(읽음 2)");
+    expect(t).toContain("## 읽지 못한 자료");
+    expect(t).toContain("- 자료/보고서.docx — DRM(SoftCamp)");
+    expect(t).not.toContain('id="m3"');
     // 그림 질문에는 제목만 — 본문 · 주소를 싣지 않는다.
-    const q = r.imageQuestion(MAIL);
-    expect(q).toContain("운영 배포 요청");
+    const q = r.imageQuestion("운영 배포 요청", "메일");
+    expect(q).toContain("'운영 배포 요청' 메일");
     expect(q).not.toContain("010");
+  });
+
+  it("자료 합계 상한 — 짧은 것은 다 싣고 긴 것끼리 나눈다, 요약이 있으면 요약을", () => {
+    expect(r.allocate([10, 1000, 1000], 610)).toEqual([10, 300, 300]);
+    expect(r.allocate([5, 5], 100)).toEqual([5, 5]);
+    const big = (id: string, n: number) => ({ ...TEXT_M, id, name: id, kind: "file" as const, type: "텍스트", text: "가".repeat(n) });
+    const t = r.requestText({ subject: "x", materials: [big("a", 30_000), big("b", 30_000), { ...big("c", 9_000), digest: "요약본" }] });
+    expect(t).toContain("요약본");
+    expect(t).toContain('요약="원본');
+    expect([...t].length).toBeLessThan(r.MATERIALS_CAP + 2_000);
+    expect(t.match(/…\(이하 생략\)/g)).toHaveLength(2);
+  });
+
+  it("제목 — 입력 첫 줄, 없으면 첫 메일 제목 · 첫 첨부 이름", () => {
+    expect(r.subjectOf("  배포 요청\n본문", ["x"])).toBe("배포 요청");
+    expect(r.subjectOf("", ["", "메일 제목"])).toBe("메일 제목");
+    expect(r.subjectOf("", [])).toBe("요청");
   });
 
   it("reviewtask — 제목을 자르고 태그의 # 을 떼고, 카테고리는 지금 쓰는 것만", () => {
@@ -153,7 +204,7 @@ describe("그림 분석", () => {
         { path: "/tmp/review/1/03-b.png", name: "b.png", size: 10, inline: true },
         { path: "/tmp/review/1/04-c.png", name: "c.png", size: 10, inline: true },
       ],
-      input: MAIL,
+      question: r.imageQuestion("운영 배포 요청", "메일"),
       dir: "/tmp/review/1",
       src: (p) => `asset://${p}`,
       onStep: () => steps++,
@@ -178,7 +229,7 @@ describe("검토", () => {
     pages = [PAGE];
     replies = ['```reviewfind\n{"summary":"금요일 배포 요청","keywords":["배포","승인"],"pages":[]}\n```', REVIEW];
     const partial: string[] = [];
-    const out = await r.reviewRequest({ root: "/v", input: MAIL, notes: [], route, ai, categories: ["인프라"], onPartial: (t) => partial.push(t) });
+    const out = await r.reviewRequest({ root: "/v", input: MAIL, route, ai, categories: ["인프라"], onPartial: (t) => partial.push(t) });
     expect(out.summary).toBe("금요일 배포 요청");
     expect(out.used.map((p) => p.stem)).toEqual(["배포 절차"]);
     expect(out.cited.map((p) => p.stem)).toEqual(["배포 절차"]);
@@ -190,34 +241,61 @@ describe("검토", () => {
     expect(runs).toHaveLength(2);
     expect(runs[1]).toContain('<page name="배포 절차"');
     expect(runs[1]).toContain("# 지금 쓰는 업무 카테고리");
+    // 자료가 하나면 자료별 핵심 섹션을 시키지 않는다.
+    expect(runs[1]).not.toContain("## 자료별 핵심");
     // 검색어로 찾았다.
     expect(calls.find((c) => c.cmd === "wiki_search")!.args.query).toBe("배포 승인");
   });
 
   it("위키가 비어도 근거 없이 검토한다(요청 분석 · 검색을 건너뛴다)", async () => {
     replies = [REVIEW];
-    const out = await r.reviewRequest({ root: "/v", input: MAIL, notes: [], route, ai, categories: [] });
+    const out = await r.reviewRequest({ root: "/v", input: MAIL, route, ai, categories: [] });
     expect(out.empty).toBe(true);
     expect(calls.filter((c) => c.cmd === "run_agent")).toHaveLength(1);
     expect(calls.some((c) => c.cmd === "wiki_search")).toBe(false);
   });
 
-  it("등록 노트 — 할 일 체크박스 · 검토 · 받은 요청 · 그림", () => {
-    const outcome = { answer: "## 요청 요약\n- x", suggestion: r.parseReviewTask(REVIEW, ["인프라"]), cited: [], used: [], empty: false, summary: "" };
+  it("자료가 여럿이면 자료별 핵심을 시킨다", async () => {
+    replies = [REVIEW];
+    await r.reviewRequest({ root: "/v", input: ALL, route, ai, categories: [] });
+    const prompt = (calls.find((c) => c.cmd === "run_agent")!.args.args as { prompt: string }).prompt;
+    expect(prompt).toContain("## 자료별 핵심");
+    expect(prompt).toContain("## 읽지 못한 자료");
+  });
+
+  it("긴 자료 요약 — 펜스 · 제목 표시를 걷는다", async () => {
+    replies = ["```\n## 요약\n- 배포는 금요일\n```"];
+    const d = await r.digestMaterial({ subject: "배포", material: { ...TEXT_M, text: "가".repeat(5000) }, route });
+    expect(d).toBe("요약\n- 배포는 금요일");
+    const prompt = (calls.find((c) => c.cmd === "run_agent")!.args.args as { prompt: string }).prompt;
+    expect(prompt).toContain("1,200자 이내");
+  });
+
+  it("등록 노트 — 할 일 체크박스 · 분석 · 받은 자료 · 그림 · 읽지 못한 자료", () => {
+    const outcome = { answer: "## 요약\n- x", suggestion: r.parseReviewTask(REVIEW, ["인프라"]), cited: [], used: [], empty: false, summary: "" };
     const md = r.reviewNote({
       title: "v2 운영 배포",
-      input: MAIL,
-      notes: [{ path: "a", name: "화면.png", text: "오류 E42" }],
+      input: ALL,
       outcome,
-      images: ["images/01-화면.png"],
-      eml: "요청.eml",
+      images: { "/tmp/review/1/01-화면.png": "images/01-화면.png" },
+      emls: { "C:/메일/요청.eml": "요청.eml" },
       at: "2026-12-09 10:00",
     });
     expect(md.startsWith("# v2 운영 배포\n")).toBe(true);
+    expect(md).toContain("자료 3건(읽지 못함 1)");
     expect(md).toContain("- [ ] 승인 받기");
+    expect(md).toContain("### 1. 입력한 글");
+    expect(md).toContain("### 2. 요청.eml — 메일");
     expect(md).toContain("- 원본 메일: [요청.eml](");
     expect(md).toContain("> 금요일에 v2 배포 부탁드립니다.");
     expect(md).toContain("![](images/01-화면.png)");
     expect(md).toContain("**화면.png** — 이미지 분석");
+    expect(md).toContain("**x.gif** — 분석하지 못함: 실패");
+    expect(md).toContain("## 읽지 못한 자료");
+    expect(md).toContain("- 자료/보고서.docx — DRM(SoftCamp) 으로 암호화된 파일로 보입니다 ([원본](file:///C:/");
+    // 위키 등록 — 복사하지 않았으면 원본 경로로 잇는다.
+    const wiki = r.reviewNote({ title: "x", input: MAIL, outcome, at: "2026-12-09 10:00", via: "요청 분석" });
+    expect(wiki).toContain("(file:///C:/%EB%A9%94%EC%9D%BC/%EC%9A%94%EC%B2%AD.eml)");
+    expect(r.fileUrl("/home/a b/(x).md")).toBe("file:///home/a%20b/%28x%29.md");
   });
 });
