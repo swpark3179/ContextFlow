@@ -6,6 +6,10 @@
  *   처리 제안은 할 일로, 진행 사실은 `진행 기록` 에 넣는 안을 만든다(`placeRound`). 파일마다 바뀌는 줄을 보고(켜기 · 끄기) [적용].
  *   덧붙이기만 한다 — 지우거나 고치지 않고, 같은 줄은 두 번 넣지 않으며, Run Log 와 frontmatter 는 건드리지 않는다.
  * * [새 서브업무 노트로] — 리포트 전체를 그 업무 폴더의 노트로 만들고 보드에 서브업무 카드로 놓는다(그림 · 원본 메일 포함).
+ *   파일별 리포트가 있으면 창에서 고른 범위(요약 · 원본 · 둘 다)로 싣는다.
+ * * 파일별 리포트가 있으면 [AI 가 알맞은 자리에] 에도 "리포트 원본도 노트로 남기기" — 핵심은 자리에 넣고, 전문은 서브업무 노트로.
+ *
+ * [적용] · [서브업무 만들기] 는 창이 숨고 리포트가 잔상으로 그 업무 카드(또는 새 서브 카드)로 날아가는 동안 쓴다(`launch`).
  *
  * 적용은 열린 업무면 편집기와 같은 길(`applyToTaskFile` — 고치던 글 위에 얹는다)로, 아니면 디스크를 다시 읽어 그 위에 얹는다.
  * 그 업무에 저장하지 않은 고침이 있으면 쓰지 않는다(덮어쓰게 되므로).
@@ -17,7 +21,9 @@ import { applyBriefFile, planFiles, type BriefPlan } from "../lib/assist/brief";
 import { placeCandidates, placeRound, type PlaceRoundResult } from "../lib/assist/place";
 import { subCandidates } from "../lib/board";
 import { label as catLabel } from "../lib/category";
+import type { ReportScope } from "../lib/wiki/review";
 import { AI, DANGER, TEXT } from "../lib/design";
+import type { FlightKind } from "../lib/flight";
 import { joinPath, today } from "../lib/format";
 import { overviewOf } from "../lib/iwms/material";
 import { injectionFor } from "../lib/promptPacks";
@@ -31,7 +37,7 @@ import { useStore, type NewTaskAttach } from "../store/useStore";
 import { Notice, RouteLabel, chipStyle } from "./AssistParts";
 import { GhostButton, PrimaryButton, inputFocus, inputStyle, labelStyle } from "./Modal";
 
-type Phase = "pick" | "plan" | "preview" | "apply" | "note";
+type Phase = "pick" | "plan" | "preview" | "note";
 
 export interface ReviewPlaceProps {
   tasks: TaskMeta[];
@@ -40,16 +46,19 @@ export interface ReviewPlaceProps {
   title: string;
   /** 넣을 리포트(마크다운). */
   report: string;
-  /** 새 서브업무 노트로 만들 때의 노트. */
-  attach: (name: string) => NewTaskAttach;
-  addSub: (task: TaskMeta, attach: NewTaskAttach) => Promise<boolean>;
-  /** 썼다 — 보드가 카드를 빛내고 토스트를 띄운다. */
-  onPlaced: (task: TaskMeta, paths: string[]) => void;
-  /** 끝났다 — 창을 닫는다. */
-  onDone: () => void;
+  /** 새 서브업무 노트로 만들 때의 노트 — `scope` 가 없으면 창에서 고른 범위. */
+  attach: (name: string, scope?: ReportScope) => NewTaskAttach;
+  /** 파일별 리포트가 있다 — 원본을 노트로도 남길지 묻는다. */
+  hasReports: boolean;
+  /** 창에서 고른 범위의 이름(노트 안내에) — 리포트가 없으면 빈 글. */
+  scopeLabel: string;
+  /** 노트를 만들고 서브업무 카드로 놓는다 — 카드 id(실패하면 `null`). */
+  addSub: (task: TaskMeta, attach: NewTaskAttach) => Promise<string | null>;
+  /** 썼다 — 보드가 미리보기를 다시 읽고 알린다. 내려앉을 카드 id 들. */
+  onPlaced: (task: TaskMeta, paths: string[]) => string[];
+  /** 창을 숨기고 `work` 동안 리포트 잔상을 띄웠다가 돌려받은 카드로 날린다. 실패하면 오류 글(창이 다시 펴진다). */
+  launch: (o: { kind: FlightKind; label: string; note: string; work: () => Promise<string[]> }) => Promise<string | null>;
   onCancel: () => void;
-  /** 쓰는 중 — 창이 Esc 로 닫히지 않게. */
-  onBusy: (busy: boolean) => void;
 }
 
 /** 다른 업무(열리지 않은)의 파일 하나에 계획을 얹어 쓴다. 저장하지 않은 고침이 있으면 던진다. */
@@ -97,8 +106,9 @@ export default function ReviewPlace(props: ReviewPlaceProps) {
   const [on, setOn] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [noteName, setNoteName] = useState(props.title);
-  /** 쓰는 중인 것 — 애니메이션 모양. */
-  const [doing, setDoing] = useState<"place" | "note">("place");
+  /** [AI 가 알맞은 자리에] 와 함께 파일별 리포트 원본을 서브업무 노트로도 남긴다. */
+  const [keepFull, setKeepFull] = useState(false);
+  const [busy, setBusy] = useState(false);
   const ctrl = useRef<AbortController | null>(null);
   useEffect(() => () => ctrl.current?.abort(), []);
 
@@ -184,86 +194,77 @@ export default function ReviewPlace(props: ReviewPlaceProps) {
     const keep = new Set(res.changes.filter((x) => on.has(x.path)).map((x) => x.path));
     if (!keep.size) return;
     const p = onlyPaths(res.plan, keep);
-    setDoing("place");
-    setPhase("apply");
+    const full = keepFull && props.hasReports;
     setError(null);
-    props.onBusy(true);
-    try {
-      await atLeast(
-        (async () => {
-          if (useStore.getState().activeFolder === task.folder) {
-            await applyBrief(task.folder, p);
-          } else {
-            for (const f of planFiles(p)) {
-              try {
-                await writeClosed(task.folder, f.path, p);
-              } catch (e) {
-                const msg = api.errMessage(e);
-                throw new Error(msg.includes(f.path) ? msg : `${f.path} — ${msg}`);
-              }
+    setBusy(true);
+    const err = await props.launch({
+      kind: "place",
+      label: task.title,
+      note: `${keep.size}개 파일에 넣는 중${full ? " · 리포트 원본 노트" : ""}`,
+      work: async () => {
+        if (useStore.getState().activeFolder === task.folder) {
+          await applyBrief(task.folder, p);
+        } else {
+          for (const f of planFiles(p)) {
+            try {
+              await writeClosed(task.folder, f.path, p);
+            } catch (e) {
+              const msg = api.errMessage(e);
+              throw new Error(msg.includes(f.path) ? msg : `${f.path} — ${msg}`);
             }
-            if (keep.has("index.md")) await useStore.getState().resyncIndexDocs([task.folder]);
           }
-        })(),
-        1300,
-      );
-      props.onPlaced(task, [...keep]);
-      props.onDone();
-    } catch (e) {
-      setError(`${api.errMessage(e)} — 앞서 쓴 파일은 그대로 두었습니다. 다시 눌러도 같은 줄은 겹치지 않습니다`);
-      setPhase("preview");
-    } finally {
-      props.onBusy(false);
-    }
+          if (keep.has("index.md")) await useStore.getState().resyncIndexDocs([task.folder]);
+        }
+        const ids = props.onPlaced(task, [...keep]);
+        if (full) {
+          const sub = await props.addSub(task, props.attach(`${props.title} — 파일별 리포트`, "full"));
+          if (sub) ids.push(sub);
+        }
+        return ids;
+      },
+    });
+    setBusy(false);
+    if (err) setError(`${err} — 앞서 쓴 파일은 그대로 두었습니다. 다시 눌러도 같은 줄은 겹치지 않습니다`);
   };
 
   const makeNote = async () => {
     if (!task || !noteName.trim()) return;
-    setDoing("note");
-    setPhase("apply");
     setError(null);
-    props.onBusy(true);
-    try {
-      if (await atLeast(props.addSub(task, props.attach(noteName.trim())), 1100)) props.onDone();
-      else setPhase("note");
-    } finally {
-      props.onBusy(false);
-    }
+    setBusy(true);
+    const err = await props.launch({
+      kind: "sub",
+      label: noteName.trim(),
+      note: "서브업무 노트를 만드는 중",
+      work: async () => {
+        const id = await props.addSub(task, props.attach(noteName.trim()));
+        if (!id) throw new Error("서브업무를 만들지 못했습니다 — 위 알림의 사유를 확인하세요");
+        return [id];
+      },
+    });
+    setBusy(false);
+    if (err) setError(err);
   };
 
   const draft = res?.draft ?? null;
   const shown = res?.changes ?? [];
   const missed = shown.reduce((n, x) => n + x.missed, 0);
   const fellBack = shown.reduce((n, x) => n + x.fellBack, 0);
-  const noteMode = phase === "apply" && doing === "note";
 
-  // ── 진행 애니메이션 ─────────────────────────────────────
-  if (phase === "plan" || phase === "apply") {
-    const caption =
-      phase === "plan"
-        ? `${task?.title ?? ""} 문서를 다시 읽고 넣을 자리를 찾는 중`
-        : noteMode
-          ? "서브업무 노트를 만들어 보드에 놓는 중"
-          : `${[...on].length}개 파일에 넣고 진행 기록에 반영하는 중`;
+  // ── 자리 찾는 중 — AI 를 기다린다(창 안 애니메이션) ─────────────────────────────
+  if (phase === "plan") {
     return (
       <div style={panel}>
-        {noteMode ? (
-          <FlowAnim kind="task" sub title={noteName} zone={task?.category ? catLabel(task.category) : (task?.title ?? "")} caption={caption} />
-        ) : (
-          <FlowAnim kind="place" title={task?.title ?? ""} phase={phase === "plan" ? "plan" : "apply"} caption={caption} />
-        )}
-        {phase === "plan" && (
-          <div style={{ display: "flex", justifyContent: "flex-end" }}>
-            <GhostButton
-              onClick={() => {
-                ctrl.current?.abort();
-                setPhase("pick");
-              }}
-            >
-              멈추기
-            </GhostButton>
-          </div>
-        )}
+        <FlowAnim kind="place" title={task?.title ?? ""} phase="plan" caption={`${task?.title ?? ""} 문서를 다시 읽고 넣을 자리를 찾는 중`} />
+        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+          <GhostButton
+            onClick={() => {
+              ctrl.current?.abort();
+              setPhase("pick");
+            }}
+          >
+            멈추기
+          </GhostButton>
+        </div>
       </div>
     );
   }
@@ -320,7 +321,8 @@ export default function ReviewPlace(props: ReviewPlaceProps) {
               {phase === "note" ? (
                 <>
                   <div style={{ fontSize: 11.5, color: TEXT.sub, lineHeight: 1.55 }}>
-                    리포트 전체를 그 업무 폴더의 노트로 만들고(그림 · 원본 메일 포함) 보드에 서브업무 카드로 놓습니다.
+                    리포트 전체를 그 업무 폴더의 노트로 만들고(그림 · 원본 메일 포함{props.scopeLabel ? ` · 파일별 리포트는 ${props.scopeLabel}` : ""}) 보드에
+                    서브업무 카드로 놓습니다.
                   </div>
                   <div style={labelStyle}>노트 이름</div>
                   <Input value={noteName} onChange={(e) => setNoteName(e.target.value)} style={inputStyle} focusStyle={inputFocus} />
@@ -343,6 +345,7 @@ export default function ReviewPlace(props: ReviewPlaceProps) {
                     {!task && <span style={{ fontSize: 11.5, color: TEXT.hint }}>업무를 먼저 고르세요</span>}
                     {task && notes?.folder === task.folder && !notes.list.length && <span style={{ fontSize: 11.5, color: TEXT.hint }}>서브 노트가 없습니다 — index.md 에 넣습니다</span>}
                   </div>
+                  {props.hasReports && <KeepFull on={keepFull} set={setKeepFull} />}
                 </>
               )}
             </div>
@@ -353,6 +356,7 @@ export default function ReviewPlace(props: ReviewPlaceProps) {
 
       {phase === "preview" && res && task && (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {props.hasReports && <KeepFull on={keepFull} set={setKeepFull} />}
           <div style={{ fontSize: 12.5, color: TEXT.ink, lineHeight: 1.6 }}>
             <b>{task.title}</b>
             {draft?.summary ? ` — ${draft.summary}` : ""}
@@ -424,18 +428,28 @@ export default function ReviewPlace(props: ReviewPlaceProps) {
         {phase === "preview" && (
           <>
             <GhostButton onClick={() => void plan()}>다시 만들기</GhostButton>
-            <PrimaryButton onClick={() => void apply()} disabled={!res?.changes.some((x) => on.has(x.path))}>
+            <PrimaryButton onClick={() => void apply()} disabled={busy || !res?.changes.some((x) => on.has(x.path))}>
               적용
             </PrimaryButton>
           </>
         )}
         {phase === "note" && (
-          <PrimaryButton onClick={() => void makeNote()} disabled={!task || !noteName.trim()}>
+          <PrimaryButton onClick={() => void makeNote()} disabled={busy || !task || !noteName.trim()}>
             서브업무 만들기
           </PrimaryButton>
         )}
       </div>
     </div>
+  );
+}
+
+/** "리포트 원본도 노트로 남기기" — 핵심은 업무 문서의 자리에, 파일별 리포트 전문은 서브업무 노트로. */
+function KeepFull({ on, set }: { on: boolean; set: (v: boolean) => void }) {
+  return (
+    <Box role="checkbox" aria-checked={on} onClick={() => set(!on)} style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 11.5, color: on ? AI.fg : TEXT.sub, cursor: "pointer" }}>
+      <span style={{ fontWeight: 600 }}>{on ? "☑" : "☐"}</span>
+      리포트 원본도 이 업무의 서브업무 노트로 남기기 <span style={{ color: TEXT.hint }}>— 자리에는 핵심 요약만 넣습니다</span>
+    </Box>
   );
 }
 

@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEve
 import type { TaskMeta } from "../lib/api";
 import { TEXT_COLORS, textPx, textStyleOf, type CanvasNode, type CheckData, type CheckMode, type InlineData } from "../lib/board";
 import { label as catLabel } from "../lib/category";
-import { normalizeStatus, statusOf } from "../lib/design";
+import { NOW, normalizeStatus, statusOf } from "../lib/design";
 import { parsePattern } from "../lib/inline";
 import { applyEdit, boldSegments, toggleBold } from "../lib/memoText";
 
@@ -456,6 +456,69 @@ export function DueBox({ due, done = false }: { due: string; done?: boolean }) {
       }}
     >
       {due}
+    </span>
+  );
+}
+
+/**
+ * 지금 하는 업무의 고리 — 카드 바로 바깥을 청록 · 파랑 빛이 돈다(`global.css` `.cf-now-ring`). 카드 **앞에** 형제로 그려
+ * 카드의 바탕이 가운데를 덮고 테두리 바깥 `w` 만 보인다(영역 위 · 앞선 카드 위에 그려진다 — z-index 를 쓰지 않는다).
+ * 고리 굵기는 축소해도 보이게 `inv`(1/zoom)로 늘린다. 돌아가는 판은 카드 대각선 길이의 정사각이라 어느 각도에서도 모서리가
+ * 비지 않는다. 눌리지 않는다.
+ */
+export function NowRing({ n, inv, dim }: { n: CanvasNode; inv: number; dim?: boolean }) {
+  const w = Math.max(3, 3 * Math.min(inv, 3));
+  const side = Math.ceil(Math.hypot(n.width + 2 * w, n.height + 2 * w)) + 4;
+  return (
+    <div
+      aria-hidden
+      className="cf-now-ring"
+      style={
+        {
+          position: "absolute",
+          left: n.x - w,
+          top: n.y - w,
+          width: n.width + 2 * w,
+          height: n.height + 2 * w,
+          borderRadius: 7 + w,
+          pointerEvents: "none",
+          opacity: dim ? 0.35 : 1,
+          "--now-side": `${side}px`,
+          "--now-glow": `${Math.round(6 * Math.min(inv, 2.5))}px`,
+        } as CSSProperties
+      }
+    />
+  );
+}
+
+/** 지금 하는 업무 카드의 아래 테두리 왼쪽 표 — 패널의 순번과 같다. */
+export function NowTab({ order }: { order: number }) {
+  return (
+    <span
+      title="지금 하는 업무 — 왼쪽 패널에 모여 있다 · 우클릭 → 지금 하는 업무에서 빼기"
+      style={{
+        position: "absolute",
+        left: 10,
+        bottom: -8,
+        height: 15,
+        lineHeight: "15px",
+        padding: "0 6px 0 5px",
+        display: "flex",
+        alignItems: "center",
+        gap: 3,
+        borderRadius: 4,
+        background: NOW.dot,
+        color: "#fff",
+        fontSize: 9.5,
+        fontWeight: 600,
+        whiteSpace: "nowrap",
+        boxSizing: "border-box",
+        boxShadow: "0 1px 3px rgba(18,107,122,.3)",
+        userSelect: "none",
+      }}
+    >
+      <span className="cf-now-beat" style={{ width: 5, height: 5, borderRadius: "50%", background: "#fff" }} />
+      지금 {order}
     </span>
   );
 }

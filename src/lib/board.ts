@@ -1641,6 +1641,56 @@ export function withDone(n: CanvasNode, on: boolean): CanvasNode {
   return next;
 }
 
+// ---- 지금 하는 업무 ------------------------------------------------------------------------
+
+/**
+ * 지금 하는 업무 — 보드에 오른 업무 · 서브업무 카드 중 지금 손대는 2~3장(`.canvas` 최상위 키 `cfNow`, 노드 id 목록). 업무의
+ * 강조(frontmatter `highlight`, 개수 제한 없음)와는 따로다 — 보드 전용이고 `NOW_MAX` 장까지. 왼쪽 패널(`BoardNowPanel`)에
+ * 모이고 캔버스에서는 도는 고리로 그린다. Obsidian 이 이 키를 버리면 고른 것이 풀릴 뿐이다.
+ */
+export const NOW_KEY = "cfNow";
+export const NOW_MAX = 3;
+
+/** 지금 하는 업무로 고를 수 있는 카드 — 업무 · 서브업무. */
+export const nowable = (n: Pick<CanvasNode, "id">) => isTaskNode(n) || isSubNode(n);
+
+/** 고른 카드 id — 문서에 있는 업무 · 서브업무 카드만, 중복 없이, 고른 순서대로 `NOW_MAX` 장까지. */
+export function nowOf(doc: CanvasDoc): string[] {
+  const raw = doc[NOW_KEY];
+  if (!Array.isArray(raw)) return [];
+  const ids = new Set(doc.nodes.filter(nowable).map((n) => n.id));
+  const out: string[] = [];
+  for (const id of raw) {
+    if (typeof id !== "string" || !ids.has(id) || out.includes(id)) continue;
+    out.push(id);
+    if (out.length === NOW_MAX) break;
+  }
+  return out;
+}
+
+/** 목록을 통째로 바꾼다 — 비면 키를 두지 않는다. */
+export function withNow(doc: CanvasDoc, ids: string[]): CanvasDoc {
+  const next: CanvasDoc = { ...doc };
+  const list = [...new Set(ids)].slice(0, NOW_MAX);
+  if (list.length) next[NOW_KEY] = list;
+  else delete next[NOW_KEY];
+  return next;
+}
+
+/**
+ * 하나를 넣거나 뺀다. 가득 찼으면 넣지 않고 `full`. 바뀐 것이 없으면 같은 문서를 돌려준다(되돌리기 지점을 찍지 않게).
+ * 문서에 없는 id(완료 · 숨김으로 빠진 카드)는 이때 함께 걷힌다.
+ */
+export function toggleNow(doc: CanvasDoc, id: string, on: boolean): { doc: CanvasDoc; full: boolean } {
+  const cur = nowOf(doc);
+  const has = cur.includes(id);
+  if (on === has) return { doc, full: false };
+  if (!on) return { doc: withNow(doc, cur.filter((x) => x !== id)), full: false };
+  if (!doc.nodes.some((n) => n.id === id && nowable(n))) return { doc, full: false };
+  if (cur.length >= NOW_MAX) return { doc, full: true };
+  return { doc: withNow(doc, [...cur, id]), full: false };
+}
+
 // ---- 메모 글자 -----------------------------------------------------------------------
 
 /** 메모 하나 전체의 글자 크기. 보통(`m`)은 키를 두지 않는다. */

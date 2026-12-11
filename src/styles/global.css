@@ -980,6 +980,93 @@ svg {
   animation: cfFlowFadeOut 2.2s ease-in-out infinite;
 }
 /*
+ * 지금 하는 업무(`cfNow`) — 카드 둘레를 청록 · 파랑 빛이 돈다(`NowRing`). 판은 overflow 로 잘린 고리 상자 안에서 도는
+ * 정사각 conic-gradient 다(transform 회전 — @property 없이 어디서나 돈다). 바깥 빛은 천천히 숨쉰다. 패널 · 표의 점은 맥박.
+ */
+@keyframes cfNowSpin {
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+@keyframes cfNowGlow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(43, 179, 198, 0);
+  }
+  50% {
+    box-shadow: 0 0 var(--now-glow, 6px) 1px rgba(43, 179, 198, 0.38);
+  }
+}
+@keyframes cfNowBeat {
+  0%,
+  100% {
+    transform: scale(0.75);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+.cf-now-ring {
+  overflow: hidden;
+  background: #bfe5eb;
+  animation: cfNowGlow 2.6s ease-in-out infinite;
+}
+.cf-now-ring::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: var(--now-side, 400px);
+  height: var(--now-side, 400px);
+  transform: translate(-50%, -50%);
+  background: conic-gradient(
+    from 0deg,
+    rgba(43, 179, 198, 0.15) 0deg,
+    #2bb3c6 70deg,
+    #3a6fd8 125deg,
+    rgba(58, 111, 216, 0.15) 180deg,
+    rgba(43, 179, 198, 0.15) 190deg,
+    #2bb3c6 250deg,
+    #3a6fd8 305deg,
+    rgba(43, 179, 198, 0.15) 360deg
+  );
+  animation: cfNowSpin 3.2s linear infinite;
+}
+.cf-now-beat {
+  animation: cfNowBeat 1.4s ease-in-out infinite;
+}
+/* 요청 분석 진행 알약(`ReviewPill`) — 들어올 때 아래에서 떠오른다. */
+@keyframes cfPillIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+.cf-pill-in {
+  animation: cfPillIn var(--m-screen) var(--e-out) backwards;
+}
+/* 리포트가 날아와 내려앉은 자리 — 위키 학습 칩 · 알약이 한 번 뛴다. */
+@keyframes cfLand {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.12);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.cf-land {
+  animation: cfLand 420ms var(--e-pop);
+}
+/*
  * 동작 줄이기 — 움직임은 전부 느린 깜빡임 하나로 접는다. 신호 자체는 남겨야 멈춘 것과 갈린다.
  * OS 설정(`prefers-reduced-motion`)과 앱 설정(설정 → AI 작업 표시 → 항상 줄이기,
  * 루트의 `data-motion="reduce"`)이 같은 규칙을 쓴다.
@@ -1036,6 +1123,20 @@ svg {
   .cf-flow-sweep {
     animation: cfFade 2s ease-in-out infinite;
   }
+  /* 지금 하는 업무 — 고리는 멈춘 채 남고 천천히 깜빡인다. */
+  .cf-now-ring::before {
+    animation: none;
+  }
+  .cf-now-ring,
+  .cf-now-beat {
+    animation: cfFade 2.4s ease-in-out infinite;
+  }
+  .cf-pill-in {
+    animation: cfFadeIn 120ms linear backwards;
+  }
+  .cf-land {
+    animation: none;
+  }
 }
 :root[data-motion="reduce"] .cf-ring {
   display: none;
@@ -1086,6 +1187,19 @@ svg {
 :root[data-motion="reduce"] .cf-flow-glow,
 :root[data-motion="reduce"] .cf-flow-sweep {
   animation: cfFade 2s ease-in-out infinite;
+}
+:root[data-motion="reduce"] .cf-now-ring::before {
+  animation: none;
+}
+:root[data-motion="reduce"] .cf-now-ring,
+:root[data-motion="reduce"] .cf-now-beat {
+  animation: cfFade 2.4s ease-in-out infinite;
+}
+:root[data-motion="reduce"] .cf-pill-in {
+  animation: cfFadeIn 120ms linear backwards;
+}
+:root[data-motion="reduce"] .cf-land {
+  animation: none;
 }
 
 /* Native window chrome is disabled; this makes the custom title bar draggable. */

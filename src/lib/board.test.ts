@@ -85,6 +85,11 @@ import {
   syncTasks,
   taskFile,
   taskNodeId,
+  NOW_KEY,
+  NOW_MAX,
+  nowOf,
+  toggleNow,
+  withNow,
   type CanvasDoc,
   type CanvasNode,
 } from "./board";
@@ -1190,5 +1195,47 @@ describe("보드에 없는 카테고리 가져오기", () => {
     expect(empty.moved).toEqual([]);
     expect(empty.doc.nodes[0]).toMatchObject({ type: "group", label: "보안", height: 36 + CARD_H + 20 });
     expect(catKeyOf(pullCategory({ nodes: [], edges: [] }, "", "", []).doc.nodes[0])).toBe("");
+  });
+});
+describe("지금 하는 업무 — cfNow", () => {
+  const a = task(1);
+  const b = task(2);
+  const c = task(3);
+  const d = task(4);
+  const node = (t: TaskMeta, x = 0): CanvasNode => ({ id: taskNodeId(t), type: "file", file: `x/${t.id}.md`, x, y: 0, width: 260, height: 104 });
+  const sub: CanvasNode = { id: subNodeId(a, "회의록.md"), type: "file", file: subFile(a, "회의록.md"), x: 0, y: 120, width: 236, height: 76 };
+  const memo: CanvasNode = { id: "m1", type: "text", text: "메모", x: 0, y: 300, width: 200, height: 80 };
+  const base: CanvasDoc = { nodes: [node(a), node(b, 300), node(c, 600), node(d, 900), sub, memo], edges: [] };
+
+  it("업무 · 서브업무 카드를 넣고 빼고, 메모는 넣지 않는다", () => {
+    let doc = toggleNow(base, taskNodeId(a), true).doc;
+    doc = toggleNow(doc, sub.id, true).doc;
+    expect(nowOf(doc)).toEqual([taskNodeId(a), sub.id]);
+    expect(toggleNow(doc, "m1", true).doc).toBe(doc);
+    const off = toggleNow(doc, taskNodeId(a), false).doc;
+    expect(nowOf(off)).toEqual([sub.id]);
+    // 이미 든 것을 또 넣거나 없는 것을 빼면 같은 문서.
+    expect(toggleNow(off, sub.id, true).doc).toBe(off);
+    expect(toggleNow(off, taskNodeId(b), false).doc).toBe(off);
+    // 다 빼면 키도 없다 — 파일을 어지럽히지 않게.
+    expect(NOW_KEY in toggleNow(off, sub.id, false).doc).toBe(false);
+  });
+
+  it(`${NOW_MAX}장까지 — 넘치면 full 이고 그대로`, () => {
+    let doc = base;
+    for (const t of [a, b, c]) doc = toggleNow(doc, taskNodeId(t), true).doc;
+    const r = toggleNow(doc, taskNodeId(d), true);
+    expect(r.full).toBe(true);
+    expect(r.doc).toBe(doc);
+    expect(nowOf(doc)).toHaveLength(NOW_MAX);
+  });
+
+  it("문서에 없는 카드 · 중복 · 모양이 틀린 값은 읽을 때 걸러지고, 고칠 때 걷힌다", () => {
+    const doc: CanvasDoc = { ...base, [NOW_KEY]: ["gone", taskNodeId(b), taskNodeId(b), 3, "m1", taskNodeId(c)] };
+    expect(nowOf(doc)).toEqual([taskNodeId(b), taskNodeId(c)]);
+    expect(nowOf({ ...base, [NOW_KEY]: "x" })).toEqual([]);
+    const next = toggleNow(doc, taskNodeId(a), true).doc;
+    expect(next[NOW_KEY]).toEqual([taskNodeId(b), taskNodeId(c), taskNodeId(a)]);
+    expect(withNow(base, [taskNodeId(a), taskNodeId(a)])[NOW_KEY]).toEqual([taskNodeId(a)]);
   });
 });

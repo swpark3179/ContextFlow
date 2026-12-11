@@ -42,6 +42,19 @@ export const MARK = {
   halo: "rgba(255,205,64,.42)",
 } as const;
 
+/**
+ * 지금 하는 업무 — 업무 보드에서 지금 손대는 2~3장(`cfNow`). 파랑(조작 · 진행 중) · 초록(완료) · 주황(보류) · 보라(AI) ·
+ * 노랑(강조)과 겹치지 않게 청록이다. 카드 둘레를 도는 고리(`global.css` `.cf-now-ring`)와 왼쪽 패널(`BoardNowPanel`)이 쓴다.
+ * `ink` 는 `soft` 위에서 5.6:1.
+ */
+export const NOW = {
+  dot: "#1f9bb0",
+  ring: "#2bb3c6",
+  ink: "#126b7a",
+  soft: "#e6f6f8",
+  bd: "#bfe5eb",
+} as const;
+
 /** AI 신호 점의 모양 — 설정(`settings.aiSignal`)에서 고르고 `AiSignal`(`lib/ui.tsx`)이 그린다. */
 export type AiSignalKind = "pulse" | "dots" | "orbit";
 

@@ -989,7 +989,8 @@ interface Actions {
   cancelRecommend: () => void;
   /** 새 업무 대화상자에서 템플릿을 골랐다 — 카테고리 칸을 그 템플릿의 기본값으로 맞춘다(`templatePrefill`). */
   setNtTemplate: (id: string) => void;
-  createTask: () => Promise<void>;
+  /** 새 업무 창(`nt`)으로 업무를 만든다 — 만든 업무의 id(실패 · 빈 제목이면 `null`). 요청 분석이 새 카드를 찾을 때 쓴다. */
+  createTask: () => Promise<string | null>;
   /**
    * 업무 폴더 최상위에 노트(`rel`, `.md`)를 만든다 — 업무 보드의 [서브업무 만들기]. 열린 업무가 아니어도 된다.
    * `content` 가 없으면 첫 줄에 제목만 적는다. `log: false`(업무 보드)가 아니면 오늘의 한일에 그 업무를 남긴다. 만든 경로, 실패하면
@@ -3266,10 +3267,13 @@ export const useStore = create<State & Actions>((set, get) => ({
   createTask: async () => {
     const { nt, settings, ntRefs, tasks, ntBusy } = get();
     const title = nt.title.trim();
-    if (!title || ntBusy) return;
+    if (!title || ntBusy) return null;
     // 폴더를 만들기 전에 거른다 — 백엔드도 같은 검사를 하지만 그때는 이미 늦은 것처럼 보인다.
     const cat = categoryInput(nt.category, tasks);
-    if (cat.error) return get().fail(cat.error, "업무를 만들지 못했습니다");
+    if (cat.error) {
+      get().fail(cat.error, "업무를 만들지 못했습니다");
+      return null;
+    }
     set({ ntBusy: true });
     const tags = nt.tags
       .split(",")
@@ -3340,8 +3344,10 @@ export const useStore = create<State & Actions>((set, get) => ({
         });
       }
       await get().reloadTemplates();
+      return created.id;
     } catch (e) {
       get().fail(e, "업무를 만들지 못했습니다");
+      return null;
     } finally {
       set({ ntBusy: false });
     }

@@ -299,3 +299,99 @@ describe("검토", () => {
     expect(r.fileUrl("/home/a b/(x).md")).toBe("file:///home/a%20b/%28x%29.md");
   });
 });
+
+describe("파일별 상세 리포트", () => {
+  const route = { model: "m", connection: "c" } as never;
+  const FILE_M = {
+    id: "m3",
+    kind: "file" as const,
+    name: "자료/절차.docx",
+    type: "Word 문서",
+    path: "C:/자료/절차.docx",
+    root: 1,
+    status: "ok" as const,
+    text: "배포 절차 본문",
+    chars: 8,
+  };
+
+  it("문단 경계로 나누고, 부분 상한을 넘으면 cut", () => {
+    const para = (c: string, n: number) => c.repeat(n);
+    const text = [para("가", 60), para("나", 60), para("다", 60)].join("\n\n");
+    const { parts, cut } = r.splitParts(text, 100, 4);
+    expect(parts).toEqual([para("가", 60), para("나", 60), para("다", 60)]);
+    expect(cut).toBe(false);
+    const over = r.splitParts(text, 100, 2);
+    expect(over.parts.length).toBe(2);
+    expect(over.cut).toBe(true);
+    // 경계가 없으면 그 자리에서 자른다.
+    expect(r.splitParts("가".repeat(250), 100, 4).parts.map((p) => p.length)).toEqual([100, 100, 50]);
+    expect(r.reportCalls({ ...FILE_M, text: "가".repeat(r.REPORT_PART_CHARS * 2 + 10) })).toBe(4);
+    expect(r.reportCalls(FILE_M)).toBe(1);
+    expect(r.reportCalls({ ...FILE_M, kind: "image", text: "" })).toBe(0);
+  });
+
+  it("리포트 응답 — 펜스를 떼고 핵심 요약을 꺼낸다, 펜스가 없으면 본문 앞부분", () => {
+    const got = r.parseFileReport('## 개요\n- 배포 절차\n\n```filereport\n{"summary": "금요일 배포 절차"}\n```');
+    expect(got).toEqual({ body: "## 개요\n- 배포 절차", summary: "금요일 배포 절차" });
+    expect(r.parseFileReport("## 개요\n배포 절차를 적은 문서").summary).toBe("배포 절차를 적은 문서");
+    expect(r.demote("## 개요\n### 1장\n본문 ## 아님", 2)).toBe("#### 개요\n##### 1장\n본문 ## 아님");
+  });
+
+  it("짧은 자료는 한 번, 긴 자료는 부분마다 쓰고 합친다(실패한 부분은 사유만)", async () => {
+    replies = ['## 개요\n- 한 번\n```filereport\n{"summary":"한 번 요약"}\n```'];
+    const one = await r.fileReport({ material: FILE_M, subject: "배포", request: "검토 부탁", route });
+    expect(one).toMatchObject({ body: "## 개요\n- 한 번", summary: "한 번 요약", parts: 1 });
+    const prompt = (calls.find((c) => c.cmd === "run_agent")!.args.args as { prompt: string }).prompt;
+    expect(prompt).toContain("## 주요 내용");
+    expect(prompt).toContain("<request>");
+    expect(prompt).toContain("```filereport");
+
+    calls.length = 0;
+    const long = { ...FILE_M, text: ["가".repeat(r.REPORT_PART_CHARS - 10), "나".repeat(500)].join("\n\n") };
+    replies = ['## 개요\n- 부분 1\n```filereport\n{"summary":"하나"}\n```', "", '## 개요\n- 전체\n```filereport\n{"summary":"전체 요약"}\n```'];
+    const steps: string[] = [];
+    const two = await r.fileReport({ material: long, subject: "배포", route, onPart: (n, t) => steps.push(`${n}/${t}`) });
+    expect(steps).toEqual(["1/2", "2/2", "3/2"]);
+    expect(two.parts).toBe(2);
+    expect(two.summary).toBe("전체 요약");
+    expect(two.body).toContain("## 부분별 상세");
+    expect(two.body).toContain("### 부분 1/2");
+    expect(two.body).toContain("#### 개요\n- 부분 1");
+    expect(two.body).toContain("(이 부분의 리포트를 쓰지 못했습니다");
+    expect(two.error).toBe("2부분 중 1부분을 쓰지 못했습니다");
+    // 그림 자료는 호출 없이 그림 분석 글.
+    calls.length = 0;
+    const img = await r.fileReport({ material: { ...FILE_M, kind: "image", text: "", images: [{ path: "/x.png", name: "x.png", text: "오류 화면" }] }, subject: "", route });
+    expect(img).toMatchObject({ body: "오류 화면", parts: 0 });
+    expect(calls.some((c) => c.cmd === "run_agent")).toBe(false);
+  });
+
+  it("옮길 내용 — 요약 · 원본 · 둘 다, 따로 저장한 리포트는 링크로", () => {
+    const outcome = { answer: "## 요약\n- x", suggestion: null, cited: [], used: [], empty: false, summary: "" };
+    const report = { body: "## 개요\n- 절차 리포트 본문\n### 1장\n- 빌드", summary: "절차 핵심", parts: 1 };
+    const input = { subject: "배포", materials: [TEXT_M, { ...FILE_M, report }] };
+    const at = "2026-12-11 10:00";
+    const sum = r.reviewNote({ title: "x", input, outcome, at, scope: "summary" });
+    expect(sum).toContain("파일별 리포트 1건(요약)");
+    expect(sum).toContain("**핵심 요약**\n\n절차 핵심");
+    expect(sum).not.toContain("절차 리포트 본문");
+    expect(sum).not.toContain("> 배포 절차 본문");
+    const full = r.reviewNote({ title: "x", input, outcome, at, scope: "full" });
+    expect(full).not.toContain("**핵심 요약**");
+    expect(full).toContain("#### 개요\n- 절차 리포트 본문\n##### 1장");
+    const both = r.reviewNote({ title: "x", input, outcome, at, scope: "both" });
+    expect(both).toContain("**핵심 요약**");
+    expect(both).toContain("절차 리포트 본문");
+    // 범위가 없으면 예전처럼 원본을 인용한다.
+    expect(r.reviewNote({ title: "x", input, outcome, at })).toContain("> 배포 절차 본문");
+    const names = r.reportFileNames(input.materials);
+    expect(names).toEqual({ m3: "01 절차 (docx)" });
+    const linked = r.reviewNote({ title: "x", input, outcome, at, scope: "both", reportLinks: { m3: "Reports/x/01 절차 (docx)" } });
+    expect(linked).toContain("**파일별 리포트** — [[Reports/x/01 절차 (docx)]]");
+    expect(linked).not.toContain("절차 리포트 본문");
+    const file = r.fileReportNote({ title: "배포", material: { ...FILE_M, report }, at });
+    expect(file.startsWith("# 자료/절차.docx — 파일별 리포트\n")).toBe(true);
+    expect(file).toContain("## 핵심 요약\n\n절차 핵심");
+    expect(file).toContain("- 원본: [절차.docx](file:///C:/");
+  });
+});

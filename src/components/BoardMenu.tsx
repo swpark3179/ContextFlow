@@ -29,6 +29,7 @@ import {
   DUE_MAX,
   INK_COLOR,
   INK_WIDTHS,
+  NOW_MAX,
   PRESETS,
   TEXT_COLORS,
   TEXT_SIZES,
@@ -47,6 +48,7 @@ import {
   markable,
   memoLine,
   movingSet,
+  nowOf,
   parseSubId,
   restackable,
   subCandidates,
@@ -61,7 +63,7 @@ import {
   type TextStyle,
 } from "../lib/board";
 import { label as catLabel } from "../lib/category";
-import { MARK, normalizeStatus, statusOf, TEXT } from "../lib/design";
+import { MARK, NOW, normalizeStatus, statusOf, TEXT } from "../lib/design";
 import { render, type InlineTemplate } from "../lib/inline";
 import type { FileEntry } from "../lib/tree";
 import { Box, useExitSnapshot } from "../lib/ui";
@@ -117,6 +119,8 @@ export interface BoardMenuActions {
   unregToday: (nodeId: string) => void;
   /** 예정일 — `null` 이면 뗀다. */
   setDue: (nodeId: string, due: string | null) => void;
+  /** '지금 하는 업무'(보드 왼쪽 패널 · 도는 고리)에 넣거나 뺀다 — 업무 · 서브업무 카드만, 최대 `NOW_MAX` 개. */
+  setNow: (nodeId: string, on: boolean) => void;
   /** 완료 표시(사선)를 붙이거나 뗀다 — 표시할 수 있는 카드만. 업무의 진행 상태는 그대로다. */
   setDone: (nodeIds: string[], on: boolean) => void;
   /** 메모 전체의 글자 크기 · 색. */
@@ -264,6 +268,7 @@ export default function BoardMenu({
     body = (
       <>
         <Item badge="↗" tone="blue" label="열기" hint="업무와 이 파일" off={!parent} onClick={run(() => act.openSub(t.id))} />
+        <NowItem id={t.id} doc={doc} broken={broken} act={act} run={run} />
         <Sep />
         <DoneItem ids={[t.id]} on={doneOf(node)} broken={broken} act={act} run={run} />
         <RegItems id={t.id} reg={reg} off={!parent} why="부모 업무가 목록에 없습니다" act={act} run={run} />
@@ -603,6 +608,7 @@ function TaskItems({
       ) : (
         <Note>진행 중인 업무만 강조할 수 있습니다</Note>
       )}
+      {node && <NowItem id={taskId} doc={doc} broken={broken} act={act} run={run} />}
       <Item
         badge="●"
         label={running ? "보류로 바꾸기" : "진행 중으로 바꾸기"}
@@ -862,6 +868,40 @@ function CheckAdd({ at, broken, act, run }: { at: Pt; broken: boolean; act: Boar
 }
 
 // ---- 완료 표시 · 오늘의 한일 · 예정일 · 글자 ----------------------------------------------
+
+/**
+ * [지금 하는 업무로] 또는 [지금 하는 업무에서 빼기] — 보드에서 지금 손대는 2~3개를 따로 고른다('강조'와 별개). 가득 찼으면
+ * 꺼 두고 까닭을 적는다(패널에서 하나를 빼야 한다).
+ */
+function NowItem({
+  id,
+  doc,
+  broken,
+  act,
+  run,
+}: {
+  id: string;
+  doc: CanvasDoc;
+  broken: boolean;
+  act: BoardMenuActions;
+  run: (f: () => void) => () => void;
+}) {
+  const ids = nowOf(doc);
+  const on = ids.includes(id);
+  const full = !on && ids.length >= NOW_MAX;
+  return (
+    <Item
+      badge="◎"
+      tone={on ? "now" : undefined}
+      label={on ? "지금 하는 업무에서 빼기" : "지금 하는 업무로"}
+      hint={on ? `${ids.indexOf(id) + 1}번째` : `${ids.length}/${NOW_MAX}`}
+      title="보드 왼쪽 패널에 모아 보고, 카드 둘레에 도는 고리를 두릅니다 — 강조와는 따로입니다."
+      off={broken || full}
+      why={full ? `지금 하는 업무는 ${NOW_MAX}개까지입니다 — 패널에서 하나를 빼고 넣으세요` : undefined}
+      onClick={run(() => act.setNow(id, !on))}
+    />
+  );
+}
 
 /**
  * [완료 표시] — 켜면 카드에 사선 · 흐리게, 다시 누르면 뗀다. 업무를 완료하는 것(보드에서 빠진다)과 다르다 — 아직 이어지는
@@ -1405,6 +1445,7 @@ const TONES: Record<string, { fg: string; bg: string }> = {
   blue: { fg: "#2f5cbb", bg: "#eef3fd" },
   red: { fg: "#b0473a", bg: "#fbeeec" },
   mark: { fg: MARK.ink, bg: MARK.soft },
+  now: { fg: NOW.ink, bg: NOW.soft },
   green: { fg: "#22764b", bg: "#e3f4ea" },
   due: { fg: "#fff", bg: "#d9452f" },
 };
