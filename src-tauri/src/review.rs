@@ -26,8 +26,9 @@ const KEEP: Duration = Duration::from_secs(24 * 3600);
 const IMAGE_MAX: usize = 32 * 1024 * 1024;
 /// 첨부 경로 하나를 펼칠 때 목록에 싣는 파일 수.
 pub const SCAN_MAX: usize = 1000;
-/// 파일 하나에서 꺼내는 글자 수 — 파일 학습의 소스 한 장과 같다.
-pub const READ_CAP: usize = crate::wiki_files::FILE_SOURCE_CAP;
+/// 파일 하나에서 꺼내는 글자 수 — 파일별 상세 리포트가 20,000자씩 네 부분으로 나눠 끝까지 읽는다(웹 쪽
+/// `REPORT_PART_CHARS` × `REPORT_PARTS_MAX`). 종합 분석에는 상한(`MATERIALS_CAP`) 안에서 나눠 싣거나 줄여 싣는다.
+pub const READ_CAP: usize = 80_000;
 /// Office · hwpx 파일 크기 상한.
 const OFFICE_LIMIT: u64 = 50 * 1024 * 1024;
 /// 그림으로 보는 확장자.

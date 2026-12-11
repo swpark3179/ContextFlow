@@ -3,6 +3,7 @@
  *
  * * `analyze` — **상태로 그린다**. 왼쪽 자료 도형(글=원 · 메일=봉투 · 폴더=탭 사각 · 파일=접힌 모서리 · 그림=산)이 차례로
  *   맥박치며 가운데 리포트 육각 시트로 날아가고, 시트 줄이 한 줄씩 찬다. DRM 으로 건너뛴 자료는 회색에 자물쇠, 실패는 빨간 "!".
+ *   파일별 리포트는 가운데가 겹친 종이 묶음으로 바뀌어 자료가 하나씩 날아들 때마다 맨 위 장의 줄이 새로 그려진다.
  *   요청 분석은 시트 둘레를 도는 점선, 근거 찾기는 오른쪽 위키 점들이 시트로 끌려오는 것, 검토 쓰기는 시트 줄이 그려지는 것.
  * * `task` — 리포트 줄이 접혀 파란 띠 카드가 되고 카테고리 영역의 빈 칸에 내려앉아 한 번 빛난다(서브는 부모 아래 점선 카드).
  * * `place` — 대상 업무 카드(실제 제목)의 섹션 줄을 보라 띠가 훑고(자리 찾는 중), 적용하면 들어갈 자리가 벌어지며 블록이
@@ -27,7 +28,7 @@ export async function atLeast<T>(p: Promise<T>, ms = FLOW_MIN_MS): Promise<T> {
   return v;
 }
 
-export type AnalyzeStage = "read" | "digest" | "find" | "search" | "write";
+export type AnalyzeStage = "read" | "report" | "digest" | "find" | "search" | "write";
 
 export type FlowAnimProps = (
   | { kind: "analyze"; slots: Slot[]; at: number; stage: AnalyzeStage }
@@ -244,7 +245,7 @@ function Analyze({ slots, at, stage }: { slots: Slot[]; at: number; stage: Analy
   const shown = slots.slice(start, start + VISIBLE);
   const hidden = slots.length - shown.length;
   const finished = slots.filter((s) => s.state !== "wait" && s.state !== "run").length;
-  const reading = stage === "read" || stage === "digest";
+  const reading = stage === "read" || stage === "digest" || stage === "report";
   const filled = reading ? Math.round((SHEET_LINES.length * finished) / Math.max(1, slots.length)) : SHEET_LINES.length;
   const pos = (i: number) => ({ x: GRID.x + (i % GRID.cols) * GRID.dx, y: GRID.y + Math.floor(i / GRID.cols) * GRID.dy });
   const cur = at >= start && at < start + VISIBLE ? pos(at - start) : null;
@@ -298,7 +299,11 @@ function Analyze({ slots, at, stage }: { slots: Slot[]; at: number; stage: Analy
         />
       )}
 
-      <Sheet cx={HEX.cx} cy={HEX.cy} r={HEX.r} filled={filled} mode={stage === "write" ? "write" : "fill"} />
+      {stage === "report" ? (
+        <ReportStack cx={HEX.cx} cy={HEX.cy} at={at} />
+      ) : (
+        <Sheet cx={HEX.cx} cy={HEX.cy} r={HEX.r} filled={filled} mode={stage === "write" ? "write" : "fill"} />
+      )}
 
       {/* 자료 칸 */}
       {shown.map((s, i) => {
@@ -333,7 +338,7 @@ function Analyze({ slots, at, stage }: { slots: Slot[]; at: number; stage: Analy
       {/* 지금 칸 → 시트로 날아가는 사본 */}
       {reading && cur && shown[at - start] && (
         <g transform={`translate(${cur.x} ${cur.y})`}>
-          <g key={`${at}-${stage}`} className="cf-flow-fly" style={mv({ dx: HEX.cx - cur.x, dy: HEX.cy - cur.y, dur: stage === "digest" ? 1.6 : 1.1 })}>
+          <g key={`${at}-${stage}`} className="cf-flow-fly" style={mv({ dx: HEX.cx - cur.x, dy: HEX.cy - cur.y, dur: stage === "read" ? 1.1 : 1.6 })}>
             <Shape kind={shown[at - start].kind} stroke={AI.dot} fill={AI.bg} />
           </g>
         </g>
@@ -348,11 +353,60 @@ function Analyze({ slots, at, stage }: { slots: Slot[]; at: number; stage: Analy
 
       <Caption x={GRID.x + GRID.dx} y={H - 2}>자료</Caption>
       <Caption x={HEX.cx} y={H - 2}>
-        {stage === "write" ? "리포트 쓰는 중" : "리포트"}
+        {stage === "write" ? "리포트 쓰는 중" : stage === "report" ? "파일별 리포트 쓰는 중" : "리포트"}
       </Caption>
       <Caption x={278} y={H - 2}>
         위키
       </Caption>
+    </g>
+  );
+}
+
+/** 파일별 리포트 — 겹친 종이 묶음. 맨 위 장의 줄은 지금 자료(`at`)가 바뀔 때마다 처음부터 다시 그려진다. */
+const PAGE_LINES = [26, 30, 22, 28, 30, 18];
+function ReportStack({ cx, cy, at }: { cx: number; cy: number; at: number }) {
+  const w = 46;
+  const h = 58;
+  const x = cx - w / 2;
+  const y = cy - h / 2;
+  const fold = 9;
+  const page = (dx: number, dy: number, fill: string, stroke: string) => (
+    <path
+      d={`M${x + dx} ${y + dy}h${w - fold}l${fold} ${fold}v${h - fold}h${-w}z`}
+      fill={fill}
+      stroke={stroke}
+      strokeWidth={1.4}
+      strokeLinejoin="round"
+    />
+  );
+  return (
+    <g>
+      {page(8, 7, "#f6f4f0", EDGE)}
+      {page(4, 3.5, "#fbfaf7", EDGE)}
+      {page(0, 0, PAPER, AI.dot)}
+      <path d={`M${x + w - fold} ${y}v${fold}h${fold}`} fill="none" stroke={AI.dot} strokeWidth={1.2} strokeLinejoin="round" />
+      {PAGE_LINES.map((lw, i) => {
+        const ly = y + 15 + i * 7;
+        const lx = x + 7;
+        return (
+          <g key={i}>
+            <line x1={lx} y1={ly} x2={lx + lw} y2={ly} stroke={LINE} strokeWidth={2} strokeLinecap="round" />
+            <line
+              key={`${at}-${i}`}
+              className="cf-flow-draw"
+              pathLength={1}
+              x1={lx}
+              y1={ly}
+              x2={lx + lw}
+              y2={ly}
+              stroke={AI.dot}
+              strokeWidth={2}
+              strokeLinecap="round"
+              style={mv({ delay: 0.5 + i * 0.22, origin: `${lx}px ${ly}px`, box: "view-box" })}
+            />
+          </g>
+        );
+      })}
     </g>
   );
 }

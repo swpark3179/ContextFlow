@@ -74,6 +74,8 @@ import {
   isSubNode,
   isTaskNode,
   newId,
+  NOW_MAX,
+  nowOf,
   logOf,
   loggable,
   markable,
@@ -96,6 +98,7 @@ import {
   TEXT_COLORS,
   TEXT_SIZES,
   textStyleOf,
+  toggleNow,
   topCategory,
   unhide,
   withDone,
@@ -117,15 +120,16 @@ import {
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { label as catLabel } from "../lib/category";
 import { subLineTitle, type DayEntry } from "../lib/daylog";
-import { normalizeStatus, statusOf, TOAST } from "../lib/design";
+import { AI, TEXT, normalizeStatus, statusOf, TOAST } from "../lib/design";
 import { joinPath, nowStamp, today } from "../lib/format";
 import type { ClipImage } from "../lib/images";
 import { parsePattern } from "../lib/inline";
-import { Box, Input, Popover } from "../lib/ui";
+import { AiSignal, Box, Input, Popover, reducedMotion } from "../lib/ui";
 import BoardCanvas, { type BoardCanvasHandle, type MenuTarget, type Tool } from "../components/BoardCanvas";
 import BoardCategoryPanel from "../components/BoardCategoryPanel";
-import ReviewModal from "../modals/ReviewModal";
-import { useReview } from "../store/reviewStore";
+import BoardNowPanel, { useNowOpen, type NowItem } from "../components/BoardNowPanel";
+import { reviewBoard, useReview, type ReviewBoardBridge } from "../store/reviewStore";
+import { openLearn, useLearn } from "../store/learnStore";
 import { InlineCard, activeMemoEditor, boldInTextarea, type RegState } from "../components/BoardCards";
 import { InlineDetailModal, InlineTip } from "../components/BoardInline";
 import BoardMenu, { type BoardMenuActions, type BoardMenuAt } from "../components/BoardMenu";
@@ -209,15 +213,20 @@ export default function Board() {
   const [sel, setSelState] = useState<string[]>([]);
   const [selEdge, setSelEdge] = useState<string | null>(null);
   const [cam, setCamState] = useState<Camera>(() => camMemo.get(vault) ?? { zoom: 1, panX: 40, panY: 40 });
+  /** 지금 카메라 — 미끄러지는 이동(`panTo`)이 프레임마다 읽는다. */
+  const camRef = useRef(cam);
+  camRef.current = cam;
   const setCam = useCallback(
     (c: Camera) => {
       camMemo.set(vault, c);
+      camRef.current = c;
       setCamState(c);
     },
     [vault],
   );
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<StatusFilter>("all");
+  /** 상태 거르기 — 보드에 들어올 때마다 진행 중 보기로 시작한다(보드는 들어올 때마다 새로 그린다). */
+  const [filter, setFilter] = useState<StatusFilter>("in-progress");
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const [pop, setPop] = useState<Pop | null>(null);
   const [catText, setCatText] = useState("");
@@ -1079,6 +1088,73 @@ export default function Board() {
     }
   };
 
+  // -- 지금 하는 업무(`cfNow`) ------------------------------------------------------------
+  const [nowOpen, setNowOpen] = useNowOpen();
+  const panAnim = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(panAnim.current), []);
+
+  /**
+   * 카드가 화면 가운데에 오도록 카메라를 옮긴다(줌은 그대로). 짧게 미끄러지고, 동작 줄이기면 곧바로. 이미 화면 안에 넉넉히
+   * 들어와 있으면 `ifHidden` 일 때 옮기지 않는다. 다 옮긴 뒤에 돌아온다.
+   */
+  const panTo = (id: string, opts?: { ifHidden?: boolean }): Promise<void> => {
+    const n = docRef.current?.nodes.find((x) => x.id === id);
+    if (!n) return Promise.resolve();
+    const { w, h } = vp();
+    const from = camRef.current;
+    const sx = n.x * from.zoom + from.panX;
+    const sy = n.y * from.zoom + from.panY;
+    const m = 24;
+    const inside = sx >= m && sy >= m && sx + n.width * from.zoom <= w - m && sy + n.height * from.zoom <= h - m;
+    if (opts?.ifHidden && inside) return Promise.resolve();
+    const to: Camera = { zoom: from.zoom, panX: w / 2 - (n.x + n.width / 2) * from.zoom, panY: h / 2 - (n.y + n.height / 2) * from.zoom };
+    cancelAnimationFrame(panAnim.current);
+    if (reducedMotion() || (Math.abs(to.panX - from.panX) < 2 && Math.abs(to.panY - from.panY) < 2)) {
+      setCam(to);
+      return Promise.resolve();
+    }
+    const ms = 300;
+    const t0 = performance.now();
+    return new Promise((done) => {
+      const step = (t: number) => {
+        const k = Math.min(1, (t - t0) / ms);
+        // 끝에서 느려지는 곡선(EASE_OUT 과 비슷한 3차).
+        const e = 1 - Math.pow(1 - k, 3);
+        setCam({ zoom: from.zoom, panX: from.panX + (to.panX - from.panX) * e, panY: from.panY + (to.panY - from.panY) * e });
+        if (k < 1) panAnim.current = requestAnimationFrame(step);
+        else done();
+      };
+      panAnim.current = requestAnimationFrame(step);
+    });
+  };
+
+  /** 지금 하는 업무에 넣거나 뺀다(되돌리기 한 번). 가득 찼으면 알리고 그대로. */
+  const setNow = (id: string, on: boolean) => {
+    const d = docRef.current;
+    if (!d || broken) return false;
+    const r = toggleNow(d, id, on);
+    if (r.full) {
+      s.toast(`지금 하는 업무는 ${NOW_MAX}개까지입니다`, "왼쪽 패널에서 하나를 빼고 넣으세요", TOAST.muted);
+      if (!nowOpen) setNowOpen(true);
+      return false;
+    }
+    if (r.doc === d) return false;
+    begin();
+    update(r.doc);
+    if (on) {
+      if (!nowOpen) setNowOpen(true);
+      flash([id]);
+    }
+    return true;
+  };
+
+  /** 패널의 행 — 그 카드를 고르고 화면 가운데로. */
+  const pickNow = (id: string) => {
+    setSel([id]);
+    void panTo(id);
+    boxRef.current?.focus({ preventScroll: true });
+  };
+
   // -- 숨기기 ----------------------------------------------------------------------
   const hideTaskNow = (t: TaskMeta) => {
     const d = docRef.current;
@@ -1173,17 +1249,17 @@ export default function Board() {
     );
   };
 
-  // -- 요청 분석(`ReviewModal`) — 결과를 메모 · 서브업무 · 기존 업무 · 새 업무로 ----------------------
-  const reviewOpen = useReview((x) => x.open);
+  // -- 요청 분석(`ReviewModal`, 앱 수준) 에 빌려주는 손 — 결과를 메모 · 서브업무 · 기존 업무 · 새 업무로 ------------------
   /** 지금 화면 가운데의 캔버스 좌표. */
   const viewCenter = () => {
     const { w, h } = vp();
-    return { x: (w / 2 - cam.panX) / cam.zoom, y: (h / 2 - cam.panY) / cam.zoom };
+    const c = camRef.current;
+    return { x: (w / 2 - c.panX) / c.zoom, y: (h / 2 - c.panY) / c.zoom };
   };
-  /** 분석 결과 메모 — 화면 가운데에, 길이에 맞춘 크기로. 되돌릴 수 있다. */
-  const addReviewMemo = (text: string, limit: number) => {
+  /** 분석 결과 메모 — 화면 가운데에, 길이에 맞춘 크기로. 되돌릴 수 있다. 빛내기는 잔상이 내려앉을 때(`land`). */
+  const addReviewMemo = (text: string, limit: number): string | null => {
     const d = docRef.current;
-    if (!d || broken) return;
+    if (!d || broken) return null;
     const width = limit <= 150 ? 260 : limit <= 300 ? 300 : 380;
     // 한 줄에 들어가는 글자 수를 어림해(보통 글자 12.5px) 줄 수로 높이를 잡는다 — 넘치면 사용자가 늘린다.
     const perLine = Math.max(8, Math.floor((width - 22) / 12.5));
@@ -1201,12 +1277,11 @@ export default function Board() {
     };
     begin();
     update({ ...d, nodes: [...d.nodes, node] });
-    setSel([node.id]);
-    flash([node.id]);
     s.toast("분석 결과를 메모로 붙였습니다", "화면 가운데 — Ctrl+Z 로 되돌립니다", TOAST.violet, { action: { label: "되돌리기", run: undo } });
+    return node.id;
   };
-  /** 분석 결과 서브업무 — 업무 폴더에 노트(그림 · 원본 메일 포함)를 만들고 보드에 카드로 놓는다. */
-  const addReviewSub = async (t: TaskMeta, attach: NewTaskAttach) => {
+  /** 분석 결과 서브업무 — 업무 폴더에 노트(그림 · 원본 메일 포함)를 만들고 보드에 카드로 놓는다. 카드 id. */
+  const addReviewSub = async (t: TaskMeta, attach: NewTaskAttach): Promise<string | null> => {
     try {
       const made = await writeAttach(t.folder, attach);
       if (useStore.getState().activeFolder === t.folder) await useStore.getState().refreshFiles({ quiet: true });
@@ -1214,21 +1289,19 @@ export default function Board() {
       s.toast("서브업무로 등록했습니다", `${t.title} · ${made}`, TOAST.violet, {
         action: { label: "열기", run: () => void openSub(subNodeId(t, made)) },
       });
-      return true;
+      return subNodeId(t, made);
     } catch (e) {
       s.fail(e, "서브업무를 만들지 못했습니다");
-      return false;
+      return null;
     }
   };
   /**
-   * 분석 결과를 기존 업무에 넣었다 — 서브업무 카드 미리보기를 다시 읽히고(`infoTick`), 그 업무 · 서브 카드를 빛내고 알린다.
-   * [열기] 는 그 업무와 처음 쓴 파일을 연다.
+   * 분석 결과를 기존 업무에 넣었다 — 서브업무 카드 미리보기를 다시 읽히고(`infoTick`) 알린다. [열기] 는 그 업무와 처음 쓴
+   * 파일을 연다. 내려앉을 카드(업무 · 그 서브) id 들.
    */
-  const reviewPlaced = (t: TaskMeta, paths: string[]) => {
+  const reviewPlaced = (t: TaskMeta, paths: string[]): string[] => {
     setInfoTick((n) => n + 1);
     const ids = [taskNodeId(t), ...paths.map((p) => subNodeId(t, p))];
-    const on = ids.filter((id) => docRef.current?.nodes.some((n) => n.id === id));
-    if (on.length) flash(on);
     s.toast("기존 업무에 넣었습니다", `${t.title} · ${paths.join(", ")}`, TOAST.violet, {
       action: {
         label: "열기",
@@ -1242,27 +1315,55 @@ export default function Board() {
         },
       },
     });
+    return ids.filter((id) => docRef.current?.nodes.some((n) => n.id === id));
   };
-  /** 분석 결과 새 업무 — 제안으로 채운 새 업무 창. 그 카테고리 영역이 없으면 화면 가운데에 놓는다. */
-  const reviewNewTask = (draft: { title: string; summary: string; tags: string[]; category: string; attach: NewTaskAttach }) => {
-    const key = topCategory(draft.category).toLowerCase();
-    const hasArea = !!docRef.current?.nodes.some((n) => catKeyOf(n) === key);
-    const c = viewCenter();
-    s.set({
-      newOpen: true,
-      nt: {
-        ...emptyNewTask(draft.category),
-        title: draft.title,
-        summary: draft.summary,
-        tags: draft.tags.join(", "),
-        attach: draft.attach,
-        ...(hasArea ? {} : { place: { x: Math.round(c.x), y: Math.round(c.y), cat: null } }),
-      },
-      ntRecs: [],
-      recTag: {},
-      ntRefs: [],
-    });
+  const nodeEl = (id: string) => boxRef.current?.querySelector<HTMLElement>(`[data-node="${CSS.escape(id)}"]`) ?? null;
+  const bridge: ReviewBoardBridge = {
+    selectedTaskId: () => selLive.map((id) => tasksById.get(id)?.id).find((x): x is string => !!x) ?? null,
+    addMemo: addReviewMemo,
+    addSub: addReviewSub,
+    onPlaced: reviewPlaced,
+    // 그 카테고리 영역이 보드에 있으면 영역에 들어가고(`syncTasks`), 없으면 화면 가운데에 놓는다.
+    placeFor: (category) => {
+      const key = topCategory(category).toLowerCase();
+      const hasArea = !!docRef.current?.nodes.some((n) => catKeyOf(n) === key);
+      const c = viewCenter();
+      return hasArea ? undefined : { x: Math.round(c.x), y: Math.round(c.y), cat: null };
+    },
+    awaitNode: async (id, ms = 3000) => {
+      const t0 = performance.now();
+      while (!nodeEl(id)) {
+        if (performance.now() - t0 > ms) return false;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return true;
+    },
+    reveal: async (id) => {
+      await panTo(id, { ifHidden: true });
+      // 카메라가 바뀐 그림이 DOM 에 올라온 뒤에 잰다.
+      await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+      return nodeEl(id)?.getBoundingClientRect() ?? null;
+    },
+    land: (ids) => {
+      const on = ids.filter((id) => docRef.current?.nodes.some((n) => n.id === id));
+      if (!on.length) return;
+      setSel([on[0]!]);
+      flash(on);
+    },
+    canvasRect: () => boxRef.current?.getBoundingClientRect() ?? null,
   };
+  useEffect(() => {
+    reviewBoard.current = bridge;
+  });
+  useEffect(
+    () => () => {
+      reviewBoard.current = null;
+    },
+    [],
+  );
+  /** 위키 학습 큐 — 도는 동안 머리띠에 칩(요청 분석의 [위키로 등록] 이 그리로 날아간다). */
+  const learnProgress = useLearn((x) => x.progress);
+  const learnPaused = useLearn((x) => x.paused);
 
   const onMenu = (target: MenuTarget, client: { x: number; y: number }, at: { x: number; y: number }) => {
     setPop(null);
@@ -1314,6 +1415,7 @@ export default function Board() {
     paintNodes: (sel, c) => tintNodes(sel, null, c),
     removeMany,
     clearSel: () => setSel([]),
+    setNow: (id, on) => void setNow(id, on),
   };
 
   const popAt = (kind: Pop["kind"], t: TaskMeta, at: DOMRect) => {
@@ -1353,6 +1455,17 @@ export default function Board() {
     : one
       ? one.color
       : color;
+  const nowIds = nowOf(doc);
+  const nowMap = new Map(nowIds.map((id, i) => [id, i + 1]));
+  const nowItems: NowItem[] = nowIds.flatMap((id): NowItem[] => {
+    const sub = parseSubId(id);
+    const t = tasksById.get(sub ? `${TASK_PREFIX}${sub.taskId}` : id);
+    return t ? [{ id, task: t, sub: sub ? subTitle(sub.rel) : undefined }] : [];
+  });
+  const onBoardIds = new Set(doc.nodes.map((n) => n.id));
+  const nowCandidates = liveShown.filter(
+    (t) => normalizeStatus(t.status) === "in-progress" && onBoardIds.has(taskNodeId(t)) && !nowMap.has(taskNodeId(t)),
+  );
 
   return (
     <div
@@ -1472,6 +1585,33 @@ export default function Board() {
         >
           요청 분석
         </Bar>
+        {learnProgress && (
+          <Box
+            role="button"
+            data-wiki-chip=""
+            onClick={() => openLearn()}
+            title="위키 파일 학습 큐 — 누르면 위키 → 파일 학습"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              height: 24,
+              padding: "0 9px",
+              borderRadius: 12,
+              fontSize: 11.5,
+              color: AI.fg,
+              background: AI.bg,
+              border: `1px solid ${AI.bd}`,
+              cursor: "pointer",
+              whiteSpace: "nowrap",
+            }}
+            hover={{ background: AI.soft }}
+          >
+            {learnPaused ? <span style={{ width: 6, height: 6, borderRadius: 3, background: TEXT.off }} /> : <AiSignal size={6} />}
+            위키 학습 {Math.min(learnProgress.done + (learnPaused ? 0 : 1), learnProgress.total)}/{learnProgress.total}
+            {learnPaused ? " · 멈춤" : ""}
+          </Box>
+        )}
         <Bar
           onClick={() => {
             setCatsOpen((v) => !v);
@@ -1503,7 +1643,27 @@ export default function Board() {
         </div>
       )}
 
-      <div style={{ position: "relative", flex: 1, minHeight: 0, display: "flex" }}>
+      <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
+        <BoardNowPanel
+          items={nowItems}
+          selected={new Set(selLive)}
+          open={nowOpen}
+          setOpen={setNowOpen}
+          candidates={nowCandidates}
+          broken={!!broken}
+          onPick={pickNow}
+          onOpen={(id) => {
+            const t = tasksById.get(id);
+            if (t) openTask(t);
+            else void openSub(id);
+          }}
+          onRemove={(id) => void setNow(id, false)}
+          onAdd={(t) => {
+            const id = taskNodeId(t);
+            if (setNow(id, true)) pickNow(id);
+          }}
+        />
+      <div style={{ position: "relative", flex: 1, minWidth: 0, minHeight: 0, display: "flex" }}>
         <BoardCanvas
           doc={doc}
           begin={begin}
@@ -1526,6 +1686,7 @@ export default function Board() {
           setCam={setCam}
           dimmed={dimmed}
           fresh={fresh}
+          now={nowMap}
           subInfo={subInfo}
           boxRef={boxRef}
           handle={handle}
@@ -1566,18 +1727,6 @@ export default function Board() {
         )}
         {catsOpen && (
           <BoardCategoryPanel rows={absent} broken={!!broken} onPull={pullNow} onClose={() => setCatsOpen(false)} />
-        )}
-        {reviewOpen && (
-          <ReviewModal
-            tasks={live}
-            defaultTaskId={selLive.map((id) => tasksById.get(id)?.id).find((x): x is string => !!x) ?? null}
-            imageSrc={(p) => convertFileSrc(p)}
-            addMemo={addReviewMemo}
-            addSub={addReviewSub}
-            onPlaced={reviewPlaced}
-            newTask={reviewNewTask}
-            onClose={() => useReview.getState().closeReview()}
-          />
         )}
         {hiddenOpen && (
           <HiddenPanel
@@ -1671,6 +1820,7 @@ export default function Board() {
             )
           )}
         </div>
+      </div>
       </div>
 
       {menuNow && (

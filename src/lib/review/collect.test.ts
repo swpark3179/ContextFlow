@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type * as api from "../api";
 import { CANCELED } from "../runOnce";
 import type { ImageNote, ReviewImage } from "../wiki/review";
+import { REPORT_PART_CHARS } from "../wiki/review";
 import { READ_MAX, attachmentOf, autoPick, collectMaterials, type CollectDeps, type Progress } from "./collect";
 
 const file = (path: string, kind: api.ReviewFileKind, rel = path.split("/").pop()!): api.ReviewScanFile => ({
@@ -193,6 +194,76 @@ describe("자료 모으기", () => {
     digested.length = 0;
     await collectMaterials({ text: "", pasted: [], pasteDir: null, attachments: att.slice(0, 1), deps: d });
     expect(digested).toEqual([]);
+  });
+
+  it("파일별 리포트 — 켰을 때만, 글은 빼고 그림은 호출 없이, 리포트 요약이 줄이기를 대신한다", async () => {
+    const asked: string[] = [];
+    const digested: string[] = [];
+    const parts: string[] = [];
+    const long = "가".repeat(15_000);
+    const d = deps({
+      readFile: async (path) =>
+        path.endsWith(".png")
+          ? read(path, { kind: "image", label: "그림", text: "", image: { path: `/tmp/${path}`, dir: "/tmp/review/i", size: 9 } })
+          : read(path, { text: path.endsWith("s.md") ? "짧음" : long, chars: 15_000 }),
+      digest: async (m) => {
+        digested.push(m.name);
+        return `${m.name} 요약`;
+      },
+      report: async (m, o) => {
+        asked.push(m.name);
+        o.onPart?.(1, 1);
+        return { body: `${m.name} 리포트`, summary: `${m.name} 핵심`, parts: 1 };
+      },
+    });
+    const att = ["/a/l1.md", "/a/l2.md", "/a/s.md", "/a/p.png"].map((p) => attachmentOf(p, false));
+    const progress: Progress[] = [];
+    const out = await collectMaterials({
+      text: "검토 부탁",
+      pasted: [],
+      pasteDir: null,
+      attachments: att,
+      deps: d,
+      reports: true,
+      onProgress: (p) => {
+        progress.push(p);
+        if (p.stage === "report") parts.push(p.note);
+      },
+    });
+    expect(asked).toEqual(["l1.md", "l2.md", "s.md"]);
+    const [txt, l1, , s, png] = out.input.materials;
+    expect(txt!.report).toBeUndefined();
+    expect(png!.report).toMatchObject({ parts: 0, body: "p.png 분석" });
+    expect(s!.report?.summary).toBe("s.md 핵심");
+    // 합계가 상한을 넘어도 리포트 요약이 있으면 줄이기를 부르지 않는다.
+    expect(digested).toEqual([]);
+    expect(l1!.digest).toBe("l1.md 핵심");
+    expect(parts[0]).toBe("파일별 리포트 1/4 · l1.md");
+    expect(progress.some((p) => p.stage === "report" && p.at === 1)).toBe(true);
+
+    // 끄면 부르지 않는다.
+    asked.length = 0;
+    await collectMaterials({ text: "", pasted: [], pasteDir: null, attachments: att, deps: d });
+    expect(asked).toEqual([]);
+  });
+
+  it("파일별 리포트 — 실패는 사유만 남기고 이어 가며, 호출 상한을 넘는 자료는 건너뛴다", async () => {
+    let n = 0;
+    const d = deps({
+      readFile: async (path) => read(path, { text: path.includes("big") ? "가".repeat(REPORT_PART_CHARS * 4) : "본문", chars: 10 }),
+      report: async (m) => {
+        n++;
+        if (m.name.startsWith("bad")) throw new Error("필터에 걸림");
+        return { body: "ok", summary: "", parts: 1 };
+      },
+    });
+    const many = ["/a/bad.md", ...Array.from({ length: 16 }, (_, i) => `/a/big${i}.md`)].map((p) => attachmentOf(p, false));
+    const out = await collectMaterials({ text: "", pasted: [], pasteDir: null, attachments: many, deps: d, reports: true });
+    const ms = out.input.materials;
+    expect(ms[0]!.report?.error).toBe("리포트를 쓰지 못했습니다 — 필터에 걸림");
+    // 큰 파일은 하나에 5회(4부분 + 합치기) — 80회 상한에서 15개(1 + 15×5 = 76)까지.
+    expect(n).toBe(1 + 15);
+    expect(ms[16]!.report?.error).toContain("AI 호출 80회까지");
   });
 
   it("취소하면 CANCELED 를 던진다", async () => {

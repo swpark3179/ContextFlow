@@ -8,7 +8,11 @@
  * * 파일 — 내용을 읽는다(`review_read_file` — 텍스트 · Office · hwpx). 그림 파일은 이미지 분석.
  *
  * DRM 으로 보이는 파일 · 읽지 못한 파일 · 상한을 넘은 파일은 **사유를 붙여 건너뛰고** 다음으로 간다. 하나가 실패해도 분석은
- * 이어 간다. 자료가 많아 프롬프트 상한(`MATERIALS_CAP`)을 넘으면 긴 자료를 하나씩 요약한다(`digestMaterial`).
+ * 이어 간다.
+ *
+ * 다 읽으면 (켰을 때) **파일별 상세 리포트**를 자료마다 쓴다(`fileReport` — 그림 자료는 호출 없이 그림 분석 글). 파일 수 ·
+ * 호출 수에 상한이 있고, 넘는 자료는 사유만 남긴다(종합 분석에는 그대로 들어간다). 끝으로 자료가 많아 프롬프트 상한
+ * (`MATERIALS_CAP`)을 넘으면 긴 자료를 줄인다 — 리포트가 있으면 그 핵심 요약을 쓰고, 없을 때만 요약을 부른다(`digestMaterial`).
  *
  * 바깥(Tauri · AI)은 `CollectDeps` 로 받는다 — 테스트가 가짜를 넣는다.
  */
@@ -18,9 +22,15 @@ import {
   DIGEST_MIN,
   IMAGE_MAX,
   MATERIALS_CAP,
+  REPORT_CALLS_MAX,
+  REPORT_FILES_MAX,
   bodyOf,
   imageQuestion,
+  imageReport,
+  reportCalls,
+  reportable,
   subjectOf,
+  type FileReport,
   type ImageNote,
   type Material,
   type ReviewImage,
@@ -73,6 +83,11 @@ export interface CollectDeps {
   analyze: (o: { images: ReviewImage[]; question: string; dir: string | null; signal?: AbortSignal }) => Promise<ImageNote[]>;
   /** 긴 자료 하나를 줄인다. 없으면 줄이지 않는다(앞부분만 실린다). */
   digest?: (m: Material, subject: string, signal?: AbortSignal) => Promise<string>;
+  /** 자료 하나의 상세 리포트를 쓴다(`fileReport`). `onPart` 는 부분 i/N(합치기는 N+1). */
+  report?: (
+    m: Material,
+    o: { subject: string; request: string; signal?: AbortSignal; onPart?: (n: number, total: number) => void },
+  ) => Promise<FileReport>;
 }
 
 /** 자료 하나의 진행 — 창의 애니메이션 · 목록이 그린다. */
@@ -87,7 +102,7 @@ export interface Slot {
 }
 
 export interface Progress {
-  stage: "read" | "digest";
+  stage: "read" | "report" | "digest";
   slots: Slot[];
   /** 지금 다루는 칸(없으면 -1). */
   at: number;
@@ -106,6 +121,8 @@ export interface CollectInput {
   onProgress?: (p: Progress) => void;
   /** 새로 생긴 검토 임시 회차(그림 · 메일) — 창을 닫을 때 지운다. */
   onDir?: (dir: string) => void;
+  /** 파일별 상세 리포트를 쓴다(`deps.report` 가 있어야 한다). */
+  reports?: boolean;
 }
 
 export interface Collected {
@@ -366,6 +383,8 @@ export async function collectMaterials(o: CollectInput): Promise<Collected> {
 
   // ── 읽기 ────────────────────────────────────────────────────────────────
   const materials: Material[] = [];
+  /** 자료 → 그것을 읽은 칸(리포트 · 요약 단계가 그 칸을 다시 가리킨다). */
+  const slotOf = new Map<Material, number>();
   for (const [k, job] of jobs.entries()) {
     canceled(signal);
     job.slot.state = "run";
@@ -381,28 +400,76 @@ export async function collectMaterials(o: CollectInput): Promise<Collected> {
     const worst = got.find((m) => m.status !== "ok") ?? got[0];
     job.slot.state = worst?.status ?? "fail";
     job.slot.reason = worst?.reason;
+    for (const m of got) slotOf.set(m, k);
     materials.push(...got);
   }
   materials.forEach((m, i) => (m.id = `m${i + 1}`));
   emit("read", -1, "자료를 다 읽었습니다");
 
-  // ── 요약 — 합계가 상한을 넘을 때만, 긴 것부터가 아니라 순서대로 ────────────────────────
+  // ── 파일별 상세 리포트 — 순서대로, 파일 수 · 호출 수 상한 안에서 ─────────────────────────
+  if (o.reports && deps.report) {
+    const list = materials.filter(reportable);
+    let calls = 0;
+    let files = 0;
+    for (const [k, m] of list.entries()) {
+      canceled(signal);
+      const at = slotOf.get(m) ?? -1;
+      if (m.kind === "image") {
+        m.report = imageReport(m);
+        continue;
+      }
+      const need = reportCalls(m);
+      if (files >= REPORT_FILES_MAX || calls + need > REPORT_CALLS_MAX) {
+        m.report = {
+          body: "",
+          summary: "",
+          parts: 0,
+          error: `한 번에 파일 ${REPORT_FILES_MAX}개 · AI 호출 ${REPORT_CALLS_MAX}회까지 리포트를 씁니다 — 이 자료는 종합 리포트에만 들어갑니다`,
+        };
+        continue;
+      }
+      files++;
+      calls += need;
+      const slot = at >= 0 ? slots[at] : undefined;
+      if (slot) slot.state = "run";
+      const head = `파일별 리포트 ${k + 1}/${list.length} · ${m.name}`;
+      emit("report", at, head);
+      try {
+        m.report = await deps.report(m, {
+          subject,
+          request: o.text,
+          signal,
+          onPart: (n, total) => {
+            if (total > 1) emit("report", at, `${head} (${n > total ? "합치는 중" : `부분 ${n}/${total}`})`);
+          },
+        });
+      } catch (e) {
+        if (signal?.aborted || errText(e) === CANCELED) throw new Error(CANCELED);
+        m.report = { body: "", summary: "", parts: 0, error: `리포트를 쓰지 못했습니다 — ${errText(e)}` };
+      }
+      if (slot) slot.state = "ok";
+    }
+    emit("report", -1, "파일별 리포트를 다 썼습니다");
+  }
+
+  // ── 줄이기 — 합계가 상한을 넘을 때만, 긴 것부터가 아니라 순서대로. 리포트의 핵심 요약이 있으면 그것으로 ─────────
   const ok = materials.filter((m) => m.status === "ok");
   const total = ok.reduce((n, m) => n + [...bodyOf(m)].length, 0);
-  if (deps.digest && total > MATERIALS_CAP) {
-    const long = ok.filter((m) => [...m.text].length > DIGEST_MIN).slice(0, DIGEST_CALLS_MAX);
-    for (const [k, m] of long.entries()) {
+  if (total > MATERIALS_CAP) {
+    const long = ok.filter((m) => [...m.text].length > DIGEST_MIN);
+    for (const m of long) if (m.report?.summary.trim()) m.digest = m.report.summary.trim();
+    const rest = deps.digest ? long.filter((m) => !m.digest).slice(0, DIGEST_CALLS_MAX) : [];
+    for (const [k, m] of rest.entries()) {
       canceled(signal);
-      const at = slots.findIndex((s) => s.name === m.name);
-      emit("digest", at, `자료 줄이는 중 ${k + 1}/${long.length} · ${m.name}`);
+      emit("digest", slotOf.get(m) ?? -1, `자료 줄이는 중 ${k + 1}/${rest.length} · ${m.name}`);
       try {
-        m.digest = await deps.digest(m, subject, signal);
+        m.digest = await deps.digest!(m, subject, signal);
       } catch (e) {
         if (signal?.aborted || errText(e) === CANCELED) throw new Error(CANCELED);
         // 줄이지 못하면 본문 앞부분이 실린다(`allocate`).
       }
     }
-    emit("digest", -1, "자료를 줄였습니다");
+    if (rest.length) emit("digest", -1, "자료를 줄였습니다");
   }
 
   return { input: { subject, materials }, images: usedImages, emls };

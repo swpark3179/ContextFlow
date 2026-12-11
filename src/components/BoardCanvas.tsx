@@ -26,6 +26,7 @@
  *   Ctrl+Z · Ctrl+Shift+Z, Ctrl+A, Esc
  */
 import {
+  Fragment,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -102,6 +103,8 @@ import {
   InlineInput,
   NoteBody,
   NoteEditor,
+  NowRing,
+  NowTab,
   OtherBody,
   RegTab,
   SubCard,
@@ -202,6 +205,8 @@ export interface BoardCanvasProps {
   dimmed: (t: TaskMeta) => boolean;
   /** 방금 놓인 카드 — 한 번 빛난다. */
   fresh: Set<string>;
+  /** 지금 하는 업무 카드 → 순번(1부터) — 도는 고리와 아래 테두리의 표(`cfNow`). */
+  now: Map<string, number>;
   /** 서브업무 카드의 파일 — 있는가 · 미리보기. 없으면 아직 읽는 중. */
   subInfo: Map<string, { ok: boolean; preview: string }>;
   boxRef: RefObject<HTMLDivElement | null>;
@@ -1225,9 +1230,13 @@ export default function BoardCanvas(p: BoardCanvasProps) {
           const inline = isInlineNode(n);
           const chk = !t && !sub && !inline ? checkOf(n) : null;
           const img = !t && !sub && isImageNode(n);
+          const nowAt = p.now.get(n.id);
+          const dim = t ? p.dimmed(t) : parent ? p.dimmed(parent) : false;
           return (
+            <Fragment key={n.id}>
+            {nowAt !== undefined && <NowRing n={n} inv={inv} dim={dim} />}
             <NodeShell
-              key={n.id}
+              now={nowAt}
               n={n}
               sub={!!sub}
               inline={inline}
@@ -1240,7 +1249,7 @@ export default function BoardCanvas(p: BoardCanvasProps) {
               selected={selected}
               snap={snapNow?.id === n.id}
               fresh={p.fresh.has(n.id)}
-              dim={t ? p.dimmed(t) : parent ? p.dimmed(parent) : false}
+              dim={dim}
               onDown={(e) => onNodeDown(e, n)}
               onDouble={(e) => onNodeDouble(e, n)}
               onEnter={() => {
@@ -1297,6 +1306,7 @@ export default function BoardCanvas(p: BoardCanvasProps) {
                 <OtherBody n={n} />
               )}
             </NodeShell>
+            </Fragment>
           );
         })}
 
@@ -1481,6 +1491,7 @@ function NodeShell({
   due,
   done,
   marked,
+  now,
   selected,
   snap,
   fresh,
@@ -1508,6 +1519,8 @@ function NodeShell({
   done: boolean;
   /** 강조한 진행 중 업무 — 금색 테두리 + 바깥 고리 한 겹(제목 형광펜과 같은 규칙: `TaskCard` 의 `marked`). */
   marked: boolean;
+  /** 지금 하는 업무의 순번(1부터) — 아래 테두리의 표. 고리는 카드 앞의 형제(`NowRing`)가 그린다. */
+  now?: number;
   selected: boolean;
   /** 끄는 선의 끝이 여기에 붙는다. */
   snap: boolean;
@@ -1580,6 +1593,7 @@ function NodeShell({
       {/* 자르는 틀 바깥 — 위 테두리에 걸친다. */}
       {reg && <RegTab reg={reg} />}
       {due && <DueBox due={due} done={done} />}
+      {now !== undefined && <NowTab order={now} />}
       {selected && <Handles onDown={onResize} inv={inv} w={n.width} h={n.height} />}
     </div>
   );

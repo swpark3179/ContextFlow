@@ -22,6 +22,7 @@ import IwmsPushModal from "./modals/IwmsPushModal";
 import GuideModal from "./modals/GuideModal";
 import BriefModal from "./modals/BriefModal";
 import IssueModal from "./modals/IssueModal";
+import ReviewModal from "./modals/ReviewModal";
 import DeleteModal from "./modals/DeleteModal";
 import TaskDeleteModal from "./modals/TaskDeleteModal";
 import ImportModal from "./modals/ImportModal";
@@ -77,6 +78,8 @@ const EDITABLE = "input, textarea, select, [contenteditable]:not([contenteditabl
 
 export default function App() {
   const s = useStore();
+  /** 요청 분석 창 — 앱 수준에 둔다: 접어도(진행 알약) · 보드를 떠나도 분석과 결과가 이어진다. */
+  const reviewOpen = useReview((x) => x.open);
   // 직전 화면 — 전환 방향을 정한다. 렌더 중에 갱신하지만 같은 화면으로 다시 그리면 그대로라 멱등이다.
   const prevScreen = useRef<Screen>(s.screen);
   const lastScreen = useRef<Screen>(s.screen);
@@ -133,7 +136,7 @@ export default function App() {
         } else if (event.payload.type === "drop") {
           const paths = event.payload.paths ?? [];
           if (paths.length && useReview.getState().open) {
-            // 요청 분석 창이 열려 있으면 무엇을 놓든(파일 · 폴더 · 메일) 그 창의 첨부가 된다.
+            // 요청 분석 창이 열려 있으면(접혀 있어도 — 펴진다) 무엇을 놓든(파일 · 폴더 · 메일) 그 창의 첨부가 된다.
             st.set({ dragOver: false });
             useReview.getState().addPaths(paths);
           } else if (paths.length && st.screen === "wiki") {
@@ -443,6 +446,7 @@ export default function App() {
       <GuideModal />
       <BriefModal />
       <IssueModal />
+      {reviewOpen && <ReviewModal onClose={() => useReview.getState().closeReview()} />}
       <Toasts />
     </div>
   );
