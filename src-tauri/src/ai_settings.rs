@@ -112,7 +112,7 @@ pub const HOOKS: [&str; 12] = [
 pub const MAX_PACKS_PER_HOOK: usize = 5;
 
 /// 모델을 고를 수 있는 기능 — 프런트 `AI_FEATURES` 와 1:1. 기능별 기본 슬롯은 프런트가 정한다.
-pub const FEATURES: [&str; 14] = [
+pub const FEATURES: [&str; 15] = [
     "recommend",
     "wiki.ingest",
     "wiki.query",
@@ -127,6 +127,7 @@ pub const FEATURES: [&str; 14] = [
     "board.review",
     "board.memo",
     "board.place",
+    "board.arrange",
 ];
 
 /// 화면에 한 번 알릴 일(마이그레이션 결과). 사용자가 닫거나 연결을 다시 저장하면 지운다.

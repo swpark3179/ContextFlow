@@ -14,6 +14,10 @@
  * * `notes` — **진행 기록** 한두 줄: 이 자료를 받아 진행이 어떻게 바뀌었나.
  *
  * 결과는 파일별 원문 · 고친 글(`placePreview`)이다 — 화면이 diff 로 보여 주고 사람이 [적용] 해야 쓴다.
+ *
+ * 리포트 원본(1차 · 2차 · 파일별)은 업무 폴더의 분석 폴더에 파일로 남는다. 모델에게는 링크 토큰(`{R1}` 1차 · `{R2}` 2차 ·
+ * `{F1}` … 파일별)을 주고 넣는 줄 끝에 근거 리포트의 토큰을 붙이게 한 뒤, 앱이 실제 위키 링크로 바꾼다(`linkPlan`). 토큰을 하나도
+ * 쓰지 않았으면 진행 기록 한 줄에 `{R2}` 를 앱이 붙인다(`ensureLink`) — 어디서 왔는지 늘 따라갈 수 있게.
  */
 import { extractFencedJson, looksTruncated } from "../fencedJson";
 import { CANCELED, runWithRetry, type RunOnceOptions } from "../runOnce";
@@ -28,6 +32,7 @@ import {
   briefFiles,
   isoDate,
   planBrief,
+  shortDate,
   planFiles,
   type BriefBlock,
   type BriefDraft,
@@ -125,6 +130,50 @@ function fileBlocks(files: BriefFile[]): string[] {
   return out;
 }
 
+/** 리포트 원본으로 가는 링크 토큰 — `R1` 1차, `R2` 2차, `F1` … 파일별 — 와 무엇인지. */
+export interface PlaceLink {
+  token: string;
+  label: string;
+}
+
+const TOKEN_RE = /\{([RF]\d{1,2})\}/g;
+const hasToken = (l: string) => new RegExp(TOKEN_RE.source).test(l);
+
+/** 계획의 링크 토큰을 실제 링크로 — 모르는 토큰은 지운다. */
+export function linkPlan(plan: BriefPlan, links: Record<string, string>): BriefPlan {
+  const fix = (l: string) =>
+    hasToken(l)
+      ? l
+          .replace(TOKEN_RE, (_, t: string) => links[t] ?? "")
+          .replace(/(\S) {2,}/g, "$1 ")
+          .trimEnd()
+      : l;
+  return { blocks: plan.blocks.map((b) => ({ ...b, lines: b.lines.map(fix) })), checks: plan.checks };
+}
+
+/**
+ * 토큰이 하나도 없으면 진행 기록의 첫 줄 끝에 `{token}` 을 붙인다(없으면 index.md 의 진행 기록에 한 줄을 만든다) — 넣은 내용이
+ * 어느 리포트에서 왔는지 늘 따라갈 수 있게.
+ */
+export function ensureLink(plan: BriefPlan, date: string, token = "R2"): BriefPlan {
+  if (plan.blocks.some((b) => b.lines.some(hasToken))) return plan;
+  const log = `## ${LOG_HEADING}`;
+  const at = plan.blocks.findIndex((b) => (b.heading === log || b.fallback === log) && b.lines.some((l) => l.trim()));
+  if (at >= 0) {
+    const blocks = plan.blocks.map((b, k) => {
+      if (k !== at) return b;
+      const first = b.lines.findIndex((l) => l.trim());
+      return { ...b, lines: b.lines.map((l, j) => (j === first ? `${l.trimEnd()} {${token}}` : l)) };
+    });
+    return { blocks, checks: plan.checks };
+  }
+  const key = blockKey(BRIEF_INDEX, log);
+  return {
+    blocks: [...plan.blocks, { key, path: BRIEF_INDEX, heading: log, fallback: log, lines: [`- ${shortDate(date)} 요청 분석 결과를 반영 {${token}}`], from: [key] }],
+    checks: plan.checks,
+  };
+}
+
 export interface PlacePromptInput {
   task: PlaceTask;
   /** 리포트 제목(업무 제안의 제목 또는 요청 제목). */
@@ -137,9 +186,12 @@ export interface PlacePromptInput {
   /** `YYYY-MM-DD`. */
   today: string;
   inject: string;
+  /** 리포트 원본의 링크 토큰 — 있으면 넣는 줄 끝에 근거 토큰을 붙이게 한다. */
+  links?: PlaceLink[];
 }
 
 export function buildPlacePrompt(i: PlacePromptInput): string {
+  const links = i.links ?? [];
   const focusId = i.focus ? i.files.find((f) => f.path === i.focus)?.id : undefined;
   return [
     "# 업무",
@@ -162,6 +214,14 @@ export function buildPlacePrompt(i: PlacePromptInput): string {
     inside(cut(i.report.trim(), REPORT_CAP), "report"),
     "</report>",
     "",
+    ...(links.length
+      ? [
+          "# 리포트 원본 (앱이 업무 폴더에 파일로 남기고, 줄 끝의 토큰을 그 파일로 가는 링크로 바꿉니다)",
+          "",
+          ...links.map((l) => `- {${l.token}} ${l.label}`),
+          "",
+        ]
+      : []),
     `오늘: ${i.today}`,
     "",
     i.inject,
@@ -180,6 +240,11 @@ export function buildPlacePrompt(i: PlacePromptInput): string {
     "- `sub`: 리포트가 길고 독립된 일이라 업무 파일에 섞기보다 **따로 노트로 남기는 편이 낫다면** `{\"name\": \"노트 이름\", \"why\": \"한 줄\"}`, 아니면 `null`. 그래도 위 항목은 채웁니다(진행 기록은 꼭).",
     "- `summary`: 무엇을 어디에 넣는지 한두 문장.",
     "- 리포트 · 업무에 없는 사실을 지어내지 않습니다. 업무 파일에 적힌 글을 옮겨 적지 않습니다. Run Log(실행 이력)에는 넣지 않습니다.",
+    ...(links.length
+      ? [
+          `- 넣는 줄(content · todos · notes)의 끝에 그 줄이 근거한 리포트의 토큰을 붙입니다 — 예: \`- 배포는 금요일로 확정 {${links[1]?.token ?? links[0]!.token}}\`. 자료 하나에서 온 사실이면 그 파일별 리포트 토큰을, 진행 기록 줄에는 2차 검토 토큰을 붙입니다. 위 목록에 없는 토큰은 쓰지 않습니다.`,
+        ]
+      : []),
     "",
     "아래 펜스 하나만 씁니다.",
     "",
@@ -336,6 +401,8 @@ export const NO_PLACE_ROUTE = "AI 연결이 없습니다 — 설정 → AI 연�
 
 export interface PlaceRoundInput {
   route: AiRoute | null;
+  /** 리포트 원본의 링크 토큰과 미리보기에서 바꿔 보일 링크(적용할 때는 실제로 만든 폴더의 링크로 다시 바꾼다). */
+  links?: { tokens: PlaceLink[]; preview: Record<string, string> };
   task: PlaceTask;
   title: string;
   report: string;
@@ -349,7 +416,9 @@ export interface PlaceRoundInput {
 export interface PlaceRoundResult {
   draft: PlaceDraft | null;
   files: BriefFile[];
+  /** 미리보기 — 토큰을 `links.preview` 로 바꾼 계획으로 만든 파일별 고친 글. */
   changes: PlaceFileChange[];
+  /** 쓰기 계획 — 링크 토큰이 남아 있다(`linkPlan` 으로 바꿔 쓴다). */
   plan: BriefPlan | null;
   error: string | null;
 }
@@ -365,7 +434,7 @@ export async function placeRound(i: PlaceRoundInput, opts: RunOnceOptions = {}):
     maxTokens: PLACE_MAX_TOKENS,
     temperature: PLACE_TEMPERATURE,
   };
-  let res = await runWithRetry({ ...base, prompt: buildPlacePrompt({ ...i, files }) }, opts);
+  let res = await runWithRetry({ ...base, prompt: buildPlacePrompt({ ...i, files, links: i.links?.tokens }) }, opts);
   if (res.error === CANCELED || opts.signal?.aborted) return fail(CANCELED);
   if (!res.ok && !res.text.trim()) return fail(res.error ?? "AI 응답이 비어 있습니다");
   let draft = parsePlace(res.text, files);
@@ -394,6 +463,8 @@ export async function placeRound(i: PlaceRoundInput, opts: RunOnceOptions = {}):
         : "AI 가 출력 형식(```reviewplace 펜스)을 지키지 않았습니다 — [다시 만들기] 를 눌러 보세요",
     );
   }
-  const plan = planPlace(draft, i.today, i.title);
-  return { draft, files, changes: placePreview(i.docs, plan), plan, error: null };
+  const planned = planPlace(draft, i.today, i.title);
+  const plan = i.links ? ensureLink(planned, i.today) : planned;
+  const shown = i.links ? linkPlan(plan, i.links.preview) : plan;
+  return { draft, files, changes: placePreview(i.docs, shown), plan, error: null };
 }

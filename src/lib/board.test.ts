@@ -341,7 +341,7 @@ describe("서브업무 카드", () => {
     expect(subFile(task(1), "a.md")).toBe("Tasks/[2026-12] 업무 1/a.md");
   });
 
-  it("후보 — index.md · 브레인스토밍 · 참고 자료 · 보드 메모 · 폴더는 뺀다", () => {
+  it("후보 — index.md · 브레인스토밍 · 참고 자료 · 보드 메모 · 요청 분석 원본 · 폴더는 뺀다", () => {
     const files = [
       entry("index.md"),
       entry("회의록.md"),
@@ -352,6 +352,8 @@ describe("서브업무 카드", () => {
       entry("이슈/", true),
       entry("이슈/a.md"),
       entry("그림.png"),
+      entry("요청 분석/2026-12-12 배포 요청/1차 상세 분석.md"),
+      entry("요청 분석/2026-12-12 배포 요청/파일별 리포트/01 절차 (docx).md"),
     ];
     expect(subCandidates(files)).toEqual(["회의록.md", "이슈/a.md"]);
   });

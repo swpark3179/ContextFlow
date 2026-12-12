@@ -28,7 +28,8 @@ export async function atLeast<T>(p: Promise<T>, ms = FLOW_MIN_MS): Promise<T> {
   return v;
 }
 
-export type AnalyzeStage = "read" | "report" | "digest" | "find" | "search" | "write";
+/** 요청 분석의 단계 — 자료 읽기 · 파일별 리포트 · 긴 자료 줄이기 · **1차 상세 분석**(자료만) · 위키 질의 준비 · 근거 찾기 · **2차 위키 검토**. */
+export type AnalyzeStage = "read" | "report" | "digest" | "detail" | "find" | "search" | "write";
 
 export type FlowAnimProps = (
   | { kind: "analyze"; slots: Slot[]; at: number; stage: AnalyzeStage }
@@ -249,12 +250,12 @@ function Analyze({ slots, at, stage }: { slots: Slot[]; at: number; stage: Analy
   const filled = reading ? Math.round((SHEET_LINES.length * finished) / Math.max(1, slots.length)) : SHEET_LINES.length;
   const pos = (i: number) => ({ x: GRID.x + (i % GRID.cols) * GRID.dx, y: GRID.y + Math.floor(i / GRID.cols) * GRID.dy });
   const cur = at >= start && at < start + VISIBLE ? pos(at - start) : null;
-  const wikiOn = stage === "find" || stage === "search";
+  const wikiOn = stage === "find" || stage === "search" || stage === "write";
 
   return (
     <g>
       {/* 자료 → 시트 안내선 */}
-      <path d={`M100 ${HEX.cy} H${HEX.cx - HEX.r - 6}`} stroke={LINE} strokeWidth={1.2} strokeDasharray="2 4" fill="none" />
+      <path d={`M100 ${HEX.cy} H${HEX.cx - HEX.r - 6}`} stroke={stage === "detail" ? AI.hi : LINE} strokeWidth={1.2} strokeDasharray="2 4" fill="none" />
       <path d={`M${HEX.cx + HEX.r + 6} ${HEX.cy} H244`} stroke={wikiOn ? AI.hi : LINE} strokeWidth={1.2} strokeDasharray="2 4" fill="none" />
 
       {/* 위키 — 오른쪽 작은 그래프 */}
@@ -302,7 +303,7 @@ function Analyze({ slots, at, stage }: { slots: Slot[]; at: number; stage: Analy
       {stage === "report" ? (
         <ReportStack cx={HEX.cx} cy={HEX.cy} at={at} />
       ) : (
-        <Sheet cx={HEX.cx} cy={HEX.cy} r={HEX.r} filled={filled} mode={stage === "write" ? "write" : "fill"} />
+        <Sheet key={stage === "write" ? "second" : "first"} cx={HEX.cx} cy={HEX.cy} r={HEX.r} filled={filled} mode={stage === "write" || stage === "detail" ? "write" : "fill"} />
       )}
 
       {/* 자료 칸 */}
@@ -353,7 +354,13 @@ function Analyze({ slots, at, stage }: { slots: Slot[]; at: number; stage: Analy
 
       <Caption x={GRID.x + GRID.dx} y={H - 2}>자료</Caption>
       <Caption x={HEX.cx} y={H - 2}>
-        {stage === "write" ? "리포트 쓰는 중" : stage === "report" ? "파일별 리포트 쓰는 중" : "리포트"}
+        {stage === "write"
+          ? "2차 위키 검토 쓰는 중"
+          : stage === "detail"
+            ? "1차 상세 분석 쓰는 중"
+            : stage === "report"
+              ? "파일별 리포트 쓰는 중"
+              : "리포트"}
       </Caption>
       <Caption x={278} y={H - 2}>
         위키

@@ -50,6 +50,7 @@ import {
   absentCategories,
   arrangeGrid,
   bounds,
+  layoutUnits,
   catKeyOf,
   checkLine,
   checkOf,
@@ -115,6 +116,7 @@ import {
   type HiddenEntry,
   type HiddenKind,
   type StackOp,
+  type Rect,
   type TextStyle,
 } from "../lib/board";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -125,6 +127,9 @@ import { joinPath, nowStamp, today } from "../lib/format";
 import type { ClipImage } from "../lib/images";
 import { parsePattern } from "../lib/inline";
 import { AiSignal, Box, Input, Popover, reducedMotion } from "../lib/ui";
+import { applyPlan, arrangeInput, arrangeRound, fixPlan, unitTargets } from "../lib/boardLayout";
+import { GLOW_MS, frameAt, fxAt, motionPlan, type ArrangeFx } from "../lib/boardMotion";
+import { routeRun, useAi } from "../store/aiStore";
 import BoardCanvas, { type BoardCanvasHandle, type MenuTarget, type Tool } from "../components/BoardCanvas";
 import BoardCategoryPanel from "../components/BoardCategoryPanel";
 import BoardNowPanel, { useNowOpen, type NowItem } from "../components/BoardNowPanel";
@@ -841,20 +846,222 @@ export default function Board() {
     update(next);
   };
 
-  /** [격자로 정돈] — 고른 것만. 고르지 않은 것은 그대로. */
-  const arrange = (sel: string[]) => {
-    const d = docRef.current;
-    if (!d || broken) return;
-    const next = arrangeGrid(d, sel);
-    if (next === d) {
-      s.toast("정돈할 것이 없습니다", "따로 놓을 것이 둘 이상이어야 합니다 — 영역에 든 것은 영역을 따라갑니다", TOAST.muted);
-      return;
+  // -- 배치 애니메이션 ---------------------------------------------------------------
+  /** 배치 연출(숨쉬기 · 들림 · 튐 · 유령 틀 · 선 빛) — `BoardCanvas` 가 그린다. */
+  const [arrangeFx, setArrangeFx] = useState<ArrangeFx | null>(null);
+  /** 카드가 날아가는 중 — 화면을 덮어 누르면 곧바로 끝자리로. */
+  const [moving, setMoving] = useState(false);
+  /** AI 가 배치를 검토하는 중 — 아래 알약 · 취소. */
+  const [arranging, setArranging] = useState<{ n: number; abort: AbortController } | null>(null);
+  const arrangingRef = useRef(arranging);
+  arrangingRef.current = arranging;
+  const motion = useRef<{ raf: number; finish: () => void } | null>(null);
+  const fxTail = useRef(0);
+  useEffect(
+    () => () => {
+      motion.current?.finish();
+      cancelAnimationFrame(fxTail.current);
+      arrangingRef.current?.abort.abort();
+    },
+    [],
+  );
+
+  // 검토하는 동안 Esc 로 끊는다.
+  useEffect(() => {
+    if (!arranging) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") arranging.abort.abort();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [arranging]);
+
+  /** 카메라를 부드럽게 옮긴다(동작 줄이기면 곧바로). */
+  const glideCam = (to: Camera, ms = 320): Promise<void> => {
+    const from = camRef.current;
+    cancelAnimationFrame(panAnim.current);
+    if (reducedMotion()) {
+      setCam(to);
+      return Promise.resolve();
     }
-    begin();
-    update(next);
+    const t0 = performance.now();
+    return new Promise((done) => {
+      const step = (t: number) => {
+        const k = Math.min(1, (t - t0) / ms);
+        const e = 1 - Math.pow(1 - k, 3);
+        setCam({
+          zoom: from.zoom + (to.zoom - from.zoom) * e,
+          panX: from.panX + (to.panX - from.panX) * e,
+          panY: from.panY + (to.panY - from.panY) * e,
+        });
+        if (k < 1) panAnim.current = requestAnimationFrame(step);
+        else done();
+      };
+      panAnim.current = requestAnimationFrame(step);
+    });
+  };
+
+  /** 범위가 화면에 다 보이지 않으면 담도록 — 확대는 하지 않는다(지금 배율이 넉넉하면 가운데로만). */
+  const reveal = (r: Rect | null): Promise<void> => {
+    if (!r) return Promise.resolve();
+    const { w, h } = vp();
+    const c = camRef.current;
+    const m = 24;
+    const sx = r.x * c.zoom + c.panX;
+    const sy = r.y * c.zoom + c.panY;
+    if (sx >= m && sy >= m && sx + r.w * c.zoom <= w - m && sy + r.h * c.zoom <= h - m) return Promise.resolve();
+    const fit = fitView(r, w, h);
+    const to =
+      fit.zoom >= c.zoom
+        ? { zoom: c.zoom, panX: w / 2 - (r.x + r.w / 2) * c.zoom, panY: h / 2 - (r.y + r.h / 2) * c.zoom }
+        : fit;
+    return glideCam(to);
+  };
+
+  /**
+   * 카드를 새 자리로 날려 보낸다 — 갈 자리의 유령 틀을 먼저 띄우고, 단위마다 조금씩 늦게 떠나 살짝 넘쳤다 내려앉는다.
+   * 프레임은 화면에만 그리고(저장 · 되돌리기 없이) 다 내려앉으면 한 번 적용한다 — Ctrl+Z 한 번에 되돌린다. 날아가는 동안
+   * 누르거나 키를 치면 곧바로 끝자리로. 동작 줄이기면 곧바로. 그 사이 보드가 바뀌었으면 적용하지 않고 `false`.
+   */
+  const animateTo = (next: CanvasDoc, ghosts: Rect[]): Promise<boolean> => {
+    motion.current?.finish();
+    cancelAnimationFrame(fxTail.current);
+    const from = docRef.current;
+    if (!from) return Promise.resolve(false);
+    const plan = motionPlan(from, next);
+    const lead = ghosts.length ? 240 : 0;
+    return new Promise((done) => {
+      const m = { raf: 0, finish: () => {} };
+      let over = false;
+      const tail = (t0: number) => {
+        // 내려앉은 뒤의 튐 · 선 빛 — 화면을 막지 않는다.
+        const step = (t: number) => {
+          const ms = t - t0;
+          if (ms >= plan.total + GLOW_MS) {
+            setArrangeFx(null);
+            return;
+          }
+          setArrangeFx(fxAt(plan, ms, ghosts));
+          fxTail.current = requestAnimationFrame(step);
+        };
+        fxTail.current = requestAnimationFrame(step);
+      };
+      m.finish = () => {
+        if (over) return;
+        over = true;
+        cancelAnimationFrame(m.raf);
+        window.removeEventListener("keydown", m.finish, true);
+        if (motion.current === m) motion.current = null;
+        setMoving(false);
+        if (docRef.current !== from) {
+          setArrangeFx(null);
+          if (docRef.current) setDocState(docRef.current);
+          done(false);
+          return;
+        }
+        begin();
+        update(next);
+        done(true);
+      };
+      if (reducedMotion() || !plan.tweens.length) {
+        setArrangeFx(null);
+        m.finish();
+        return;
+      }
+      motion.current = m;
+      setMoving(true);
+      window.addEventListener("keydown", m.finish, true);
+      const t0 = performance.now();
+      const step = (t: number) => {
+        const ms = t - t0 - lead;
+        if (ms >= plan.total) {
+          m.finish();
+          tail(t0 + lead);
+          return;
+        }
+        setDocState(frameAt(plan, Math.max(0, ms)));
+        setArrangeFx(ms < 0 ? { nodes: new Map(), ghosts, ghostsOut: false, glow: new Set() } : fxAt(plan, ms, ghosts));
+        m.raf = requestAnimationFrame(step);
+      };
+      m.raf = requestAnimationFrame(step);
+    });
+  };
+
+  /** 고른 범위와 갈 자리를 화면에 담고 날려 보낸다. */
+  const flyTo = async (from: CanvasDoc, next: CanvasDoc, ghosts: Rect[], ids: string[]): Promise<boolean> => {
+    const moved = new Set(ids);
+    const r = bounds([
+      ...from.nodes.filter((n) => moved.has(n.id)),
+      ...ghosts.map((g) => ({ x: g.x, y: g.y, width: g.w, height: g.h })),
+    ]);
+    await reveal(r);
+    if (docRef.current !== from) return false;
+    return animateTo(next, ghosts);
+  };
+
+  const nothingToArrange = () =>
+    s.toast("정돈할 것이 없습니다", "따로 놓을 것이 둘 이상이어야 합니다 — 영역에 든 것은 영역을 따라갑니다", TOAST.muted);
+
+  /** [격자로 정돈] — 고른 것만. 고르지 않은 것은 그대로. 곧바로 계산해 날려 보낸다. */
+  const arrange = async (sel: string[]) => {
+    const d = docRef.current;
+    if (!d || broken || arrangingRef.current) return;
+    const next = arrangeGrid(d, sel);
+    if (next === d) return nothingToArrange();
+    const units = layoutUnits(d, sel);
+    if (!(await flyTo(d, next, unitTargets(d, next, units), units.flatMap((u) => u.members)))) return;
     s.toast("고른 것을 격자로 정돈했습니다", "고르지 않은 것은 그대로 — Ctrl+Z 로 되돌립니다", TOAST.info, {
       action: { label: "되돌리기", run: undo },
     });
+  };
+
+  /**
+   * [AI 로 배치] — AI 가 고른 것의 묶음 · 흐름 방향 · 순서를 고르고 앱이 좌표를 계산한다. 선으로 이어진 것은 늘 한 묶음에
+   * 화살표 방향으로. AI 연결이 없거나 답이 깨지면 규칙으로 놓고 알린다. 기다리는 동안 고른 카드가 숨 쉬고, 아래 알약에서 끊는다.
+   */
+  const arrangeAI = async (ids: string[]) => {
+    const d = docRef.current;
+    if (!d || broken || arrangingRef.current) return;
+    const input = arrangeInput(d, ids);
+    if (!input) return nothingToArrange();
+    motion.current?.finish();
+    const abort = new AbortController();
+    const members = input.units.flatMap((u) => u.members);
+    setArranging({ n: input.units.length, abort });
+    setArrangeFx({ nodes: new Map(members.map((id) => [id, "think" as const])), ghosts: [], ghostsOut: false, glow: new Set() });
+    let r: Awaited<ReturnType<typeof arrangeRound>> = null;
+    try {
+      r = await arrangeRound(
+        { route: routeRun(useAi.getState(), "board.arrange"), doc: d, ...input, tasks: tasksByIdRef.current },
+        { signal: abort.signal },
+      );
+    } finally {
+      setArranging(null);
+      setArrangeFx(null);
+    }
+    if (!r) {
+      s.toast("배치를 그만뒀습니다", "보드는 그대로입니다", TOAST.muted);
+      return;
+    }
+    // 검토하는 사이 보드가 바뀌었으면 지금 보드에 같은 계획을 맞춰 쓴다(사라진 것은 빼고, 새로 이어진 것은 합친다).
+    const cur = docRef.current;
+    const again = cur && !broken ? arrangeInput(cur, ids) : null;
+    if (!cur || !again) return nothingToArrange();
+    const plan = cur === d ? r.plan : fixPlan(r.plan, again.units.map((u) => u.id), again.comps);
+    const out = applyPlan(cur, again.units, again.edges, plan);
+    if (!out.moved.length) {
+      s.toast("이미 그 구성으로 놓여 있습니다", plan.reason || "옮길 것이 없습니다", TOAST.muted);
+      return;
+    }
+    if (!(await flyTo(cur, out.doc, [...out.targets.values()], out.moved))) return;
+    if (r.ai)
+      s.toast("AI 로 배치했습니다", `${plan.reason || "의미별로 묶고 선의 흐름을 살렸습니다"} — Ctrl+Z 로 되돌립니다`, TOAST.violet, {
+        action: { label: "되돌리기", run: undo },
+      });
+    else
+      s.toast("규칙으로 배치했습니다", `${r.fallback} — 선으로 이어진 것은 흐름대로`, TOAST.info, {
+        action: { label: "되돌리기", run: undo },
+      });
   };
 
   /** 여럿 지우기 — 업무 카드는 빼고(완료하면 빠진다), 서브업무 카드는 보드에서만 숨긴다. */
@@ -1395,7 +1602,8 @@ export default function Board() {
     addArea: (at) => handle.current?.addAreaAt(at),
     fitAll,
     restack: restackNodes,
-    arrange,
+    arrange: (ids) => void arrange(ids),
+    arrangeAI: (ids) => void arrangeAI(ids),
     addInline,
     openInlineTemplates: () => {
       useInline.getState().setTab("inline");
@@ -1714,7 +1922,22 @@ export default function Board() {
           onBold={() => {
             if (showText && textNow) setTextStyle(selMemos.map((n) => n.id), { bold: !(sameBold && textNow.bold) });
           }}
+          arrange={arrangeFx}
         />
+        {moving && (
+          // 날아가는 동안 — 누르거나 휠을 돌리면 곧바로 끝자리로(키는 창 전체에서 받는다).
+          <div
+            aria-hidden
+            onMouseDown={() => motion.current?.finish()}
+            onWheel={() => motion.current?.finish()}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              motion.current?.finish();
+            }}
+            style={{ position: "absolute", inset: 0, zIndex: 6, cursor: "progress" }}
+          />
+        )}
+        {arranging && <ArrangePill n={arranging.n} onStop={() => arranging.abort.abort()} />}
         {showText && textNow && (
           // 메모만 고른 채 — 글자 크기 · 색. 머리띠에 두면 줄이 넘어 캔버스가 밀리므로 캔버스 위에 띄운다.
           <TextBar
@@ -2420,6 +2643,54 @@ function HiddenPanel({
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+/** [AI 로 배치] 를 기다리는 동안 — 캔버스 아래 가운데의 작은 알약. */
+function ArrangePill({ n, onStop }: { n: number; onStop: () => void }) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="cf-pill-in"
+      style={{
+        position: "absolute",
+        left: "50%",
+        bottom: 18,
+        transform: "translateX(-50%)",
+        zIndex: 7,
+        display: "flex",
+        alignItems: "center",
+        gap: 10,
+        padding: "6px 6px 6px 14px",
+        background: "#fff",
+        border: `1px solid ${AI.bd}`,
+        borderRadius: 20,
+        boxShadow: "0 10px 30px rgba(35,33,30,.18)",
+        fontSize: 12.5,
+        whiteSpace: "nowrap",
+      }}
+    >
+      <AiSignal size={7} />
+      <span style={{ fontWeight: 600, color: TEXT.ink }}>AI 가 배치를 검토하는 중</span>
+      <span style={{ fontSize: 11.5, color: AI.fg }}>카드 {n}개 · 선은 이어진 채로</span>
+      <Box
+        role="button"
+        tabIndex={0}
+        onClick={onStop}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onStop();
+          }
+        }}
+        className="cf-focus"
+        style={{ height: 24, padding: "0 10px", display: "flex", alignItems: "center", borderRadius: 12, fontSize: 11.5, color: TEXT.sub, cursor: "pointer", border: "1px solid #e6e2da" }}
+        hover={{ background: "#f7f5f1" }}
+      >
+        취소
+      </Box>
     </div>
   );
 }

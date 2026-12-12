@@ -63,6 +63,8 @@ pub struct IwmsSettings {
     /// 상세내용 길이(`NOTE_STYLES`). 기본 `two`.
     pub note_style: String,
     pub categories: Vec<Designated>,
+    /// 같은 날 여러 건이어도 한 행으로 묶지 않고 줄마다 넣는 인라인 템플릿 id. 없으면 묶는다(기본).
+    pub split_templates: Vec<String>,
 }
 
 impl Default for IwmsSettings {
@@ -74,6 +76,7 @@ impl Default for IwmsSettings {
             style_guide: DEFAULT_STYLE.to_string(),
             note_style: "two".to_string(),
             categories: Vec::new(),
+            split_templates: Vec::new(),
         }
     }
 }
@@ -115,7 +118,8 @@ fn same_text(a: &str, b: &str) -> bool {
     norm(a.trim()) == norm(b.trim())
 }
 
-/// 쓰기 전 정리: 주소 끝 `/`, 분 단위, 옛 기본 작성 규칙, 상세내용 길이, 같은 카테고리 두 번, 빈 매핑 · 샘플.
+/// 쓰기 전 정리: 주소 끝 `/`, 분 단위, 옛 기본 작성 규칙, 상세내용 길이, 같은 카테고리 두 번, 빈 매핑 · 샘플,
+/// 나눠 넣는 템플릿 id 의 빈 값 · 중복.
 pub fn normalize(mut s: IwmsSettings) -> IwmsSettings {
     s.base_url = s.base_url.trim().trim_end_matches('/').to_string();
     if s.base_url.is_empty() {
@@ -145,6 +149,13 @@ pub fn normalize(mut s: IwmsSettings) -> IwmsSettings {
         c.samples = c.samples.iter().map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect();
         true
     });
+    let mut split: Vec<String> = Vec::new();
+    for id in s.split_templates.iter().map(|x| x.trim()) {
+        if !id.is_empty() && !split.iter().any(|x| x == id) {
+            split.push(id.to_string());
+        }
+    }
+    s.split_templates = split;
     s
 }
 
@@ -177,6 +188,17 @@ mod tests {
         assert_eq!(keys, [("K", "w1"), ("K", "w2")]);
         assert_eq!(s.categories[0].map_from, ["a"]);
         assert_eq!(s.categories[0].samples, ["s"]);
+    }
+
+    #[test]
+    fn split_templates_drop_blanks_and_duplicates() {
+        let s = normalize(IwmsSettings {
+            split_templates: vec![" t1 ".into(), "".into(), "t2".into(), "t1".into()],
+            ..Default::default()
+        });
+        assert_eq!(s.split_templates, ["t1", "t2"]);
+        let old: IwmsSettings = serde_json::from_str(r#"{"baseUrl":"http://x"}"#).unwrap();
+        assert!(old.split_templates.is_empty());
     }
 
     #[test]

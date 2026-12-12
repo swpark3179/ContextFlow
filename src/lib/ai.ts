@@ -62,7 +62,8 @@ export type AiFeature =
   | "wiki.learn"
   | "board.review"
   | "board.memo"
-  | "board.place";
+  | "board.place"
+  | "board.arrange";
 
 /**
  * 기능과 기본 슬롯. 긴 입력을 오래 쓰는 일(반영 · 점검 · 정정 · 가이드)은 복잡한 분석, 한국어 문서를 쓰는 일
@@ -123,7 +124,7 @@ export const AI_FEATURES: { id: AiFeature; label: string; note: string; slot: Sl
   {
     id: "board.review",
     label: "요청 분석",
-    note: "보드에서 받은 요청 · 첨부(글 · 메일 · 파일 · 폴더)를 읽어 위키 근거로 분석하고 처리 방법을 제안하는 일 — 긴 자료 요약 포함",
+    note: "보드에서 받은 요청 · 첨부(글 · 메일 · 파일 · 폴더)를 1차로 상세 분석하고, 그 리포트로 위키에 다시 물어 처리 방법을 제안하는 일 — 늘 복잡한 분석 모델",
     slot: "complex",
   },
   {
@@ -138,11 +139,23 @@ export const AI_FEATURES: { id: AiFeature; label: string; note: string; slot: Sl
     note: "요청 분석 결과를 기존 업무 · 서브업무 문서의 알맞은 섹션과 진행 기록에 정리해 넣는 일",
     slot: "writing",
   },
+  {
+    id: "board.arrange",
+    label: "AI 로 배치",
+    note: "보드에서 고른 카드 · 메모를 의미별로 묶고 흐름 방향을 정하는 일 — 좌표는 앱이 계산하고, 화살표로 이어진 것은 늘 함께 둔다",
+    slot: "simple",
+  },
 ];
 
 export function featureSlot(feature: AiFeature): SlotKey {
   return AI_FEATURES.find((f) => f.id === feature)?.slot ?? "simple";
 }
+
+/**
+ * 설정과 상관없이 늘 이 슬롯을 쓰는 기능. 요청 분석은 자료를 깊게 읽고 위키에 다시 물어야 해서 복잡한 분석 모델로 고정한다
+ * (예전 설정에 다른 슬롯 · 모델이 저장돼 있어도 무시한다).
+ */
+export const PINNED_SLOT: Partial<Record<AiFeature, SlotKey>> = { "board.review": "complex" };
 
 /* ── 설정 ──────────────────────────────────────────── */
 

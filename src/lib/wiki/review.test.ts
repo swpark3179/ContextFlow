@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunEvent } from "../ai";
+import type { WikiPageMeta } from "../api";
+import type { ReviewOutcome } from "./review";
 
 interface Call {
   cmd: string;
@@ -55,6 +57,7 @@ vi.mock("../images", async (orig) => ({
 vi.stubGlobal("window", { setTimeout, clearTimeout });
 
 const r = await import("./review");
+const { applyBriefFile } = await import("../assist/brief");
 
 const PAGE = {
   path: "procedures/배포 절차.md",
@@ -123,9 +126,36 @@ const REVIEW = [
   "## 처리 제안",
   "1. 승인 받기",
   "```reviewtask",
-  '{"title":"v2 운영 배포","summary":"금요일 배포","tags":["#배포"],"category":"인프라","steps":["승인 받기","배포"]}',
+  '{"title":"v2 운영 배포","summary":"금요일 배포","tags":["#배포"],"category":"인프라","steps":["승인 받기","배포"],"unknowns":["배포 창 시간","배포 창 시간"]}',
   "```",
 ].join("\n");
+
+/** 1차 상세 분석 응답 — 본문 + `reviewdetail`. */
+const DETAIL = [
+  "## 개요",
+  "- 금요일 v2 운영 배포를 요청한 메일",
+  "## 요청 사항",
+  "- 홍길동 → 금요일까지 v2 배포",
+  "```reviewdetail",
+  '{"summary":"금요일 배포 요청","keywords":["배포","승인"],"questions":["운영 배포 승인 절차는?"]}',
+  "```",
+].join("\n");
+
+const FILE_M = {
+  id: "m3",
+  kind: "file" as const,
+  name: "자료/절차.docx",
+  type: "Word 문서",
+  path: "C:/자료/절차.docx",
+  root: 1,
+  status: "ok" as const,
+  text: "배포 절차 본문",
+  chars: 8,
+};
+const REPORT = { body: "## 개요\n- 절차 리포트 본문\n### 1장\n- 빌드", summary: "절차 핵심", parts: 1 };
+
+/** run_agent 로 보낸 프롬프트들(차례대로). */
+const prompts = () => calls.filter((c) => c.cmd === "run_agent").map((c) => (c.args.args as { prompt: string }).prompt);
 
 beforeEach(() => {
   calls.length = 0;
@@ -175,7 +205,7 @@ describe("요청 글 · 질문", () => {
 
   it("reviewtask — 제목을 자르고 태그의 # 을 떼고, 카테고리는 지금 쓰는 것만", () => {
     const s = r.parseReviewTask(REVIEW, ["인프라", "개발"])!;
-    expect(s).toEqual({ title: "v2 운영 배포", summary: "금요일 배포", tags: ["배포"], category: "인프라", steps: ["승인 받기", "배포"] });
+    expect(s).toEqual({ title: "v2 운영 배포", summary: "금요일 배포", tags: ["배포"], category: "인프라", steps: ["승인 받기", "배포"], unknowns: ["배포 창 시간"] });
     expect(r.parseReviewTask(REVIEW, ["개발"])!.category).toBe("");
     expect(r.parseReviewTask("펜스 없음")).toBeNull();
   });
@@ -225,42 +255,124 @@ describe("검토", () => {
   const route = { model: "m" };
   const ai = { packs: [], settings: null };
 
-  it("요청 분석 → 근거 찾기 → 검토, 인용 페이지와 제안을 돌려준다", async () => {
+  it("1차 상세 분석(위키 없이) → 질문 · 검색어로 근거 찾기 → 2차 위키 검토", async () => {
     pages = [PAGE];
-    replies = ['```reviewfind\n{"summary":"금요일 배포 요청","keywords":["배포","승인"],"pages":[]}\n```', REVIEW];
-    const partial: string[] = [];
-    const out = await r.reviewRequest({ root: "/v", input: MAIL, route, ai, categories: ["인프라"], onPartial: (t) => partial.push(t) });
+    replies = [DETAIL, REVIEW];
+    const partial: [string, string][] = [];
+    const stages: string[] = [];
+    let early = "";
+    const out = await r.reviewRequest({
+      root: "/v",
+      input: MAIL,
+      route,
+      ai,
+      categories: ["인프라"],
+      onStage: (st) => stages.push(st),
+      onPartial: (st, t) => partial.push([st, t]),
+      onDetail: (d) => (early = d.summary),
+    });
+    // 검색어가 있고 위키가 작으면 R1 없이 바로 찾는다.
+    expect(stages).toEqual(["detail", "search", "write"]);
+    expect(early).toBe("금요일 배포 요청");
+    expect(out.detail.body).toContain("## 요청 사항");
+    expect(out.detail.body).not.toContain("reviewdetail");
+    expect(out.detail.questions).toEqual(["운영 배포 승인 절차는?"]);
     expect(out.summary).toBe("금요일 배포 요청");
     expect(out.used.map((p) => p.stem)).toEqual(["배포 절차"]);
     expect(out.cited.map((p) => p.stem)).toEqual(["배포 절차"]);
     expect(out.suggestion?.title).toBe("v2 운영 배포");
     expect(out.answer).not.toContain("reviewtask");
     expect(out.empty).toBe(false);
-    expect(partial.at(-1)).not.toContain("reviewtask");
-    const runs = calls.filter((c) => c.cmd === "run_agent").map((c) => (c.args.args as { prompt: string }).prompt);
+    expect(partial.filter(([st]) => st === "detail").at(-1)![1]).not.toContain("reviewdetail");
+    expect(partial.filter(([st]) => st === "write").at(-1)![1]).not.toContain("reviewtask");
+    const runs = prompts();
     expect(runs).toHaveLength(2);
+    // 1차 — 자료만, 위키는 싣지 않는다. 자료가 하나면 자료별 소제목을 시키지 않는다.
+    expect(runs[0]).toContain("# 할 일 — 1차 상세 분석");
+    expect(runs[0]).toContain("## 자료 상세");
+    expect(runs[0]).not.toContain("## 자료별 상세");
+    expect(runs[0]).not.toContain("<page");
+    expect(runs[0]).toContain("```reviewdetail");
+    // 2차 — 1차 리포트 · 질문 · 위키 근거.
+    expect(runs[1]).toContain("<detail>\n## 개요");
+    expect(runs[1]).toContain("Q1. 운영 배포 승인 절차는?");
+    expect(runs[1]).toContain("## 질의별 답");
     expect(runs[1]).toContain('<page name="배포 절차"');
     expect(runs[1]).toContain("# 지금 쓰는 업무 카테고리");
-    // 자료가 하나면 자료별 핵심 섹션을 시키지 않는다.
-    expect(runs[1]).not.toContain("## 자료별 핵심");
-    // 검색어로 찾았다.
-    expect(calls.find((c) => c.cmd === "wiki_search")!.args.query).toBe("배포 승인");
+    expect(runs[1]).toContain('"unknowns"');
+    // 질문마다 · 검색어로 · 제목과 요약으로 찾는다.
+    expect(calls.filter((c) => c.cmd === "wiki_search").map((c) => c.args.query)).toEqual([
+      "운영 배포 승인 절차는?",
+      "배포 승인",
+      "운영 배포 요청 금요일 배포 요청",
+    ]);
   });
 
-  it("위키가 비어도 근거 없이 검토한다(요청 분석 · 검색을 건너뛴다)", async () => {
-    replies = [REVIEW];
+  it("1차에 검색어가 없으면 R1 이 1차 리포트로 요약 · 검색어 · 페이지를 고른다", async () => {
+    pages = [PAGE];
+    replies = ["## 개요\n- 배포 요청 메일입니다", '```reviewfind\n{"summary":"금요일 배포","keywords":["배포"],"pages":["배포 절차"]}\n```', REVIEW];
+    const stages: string[] = [];
+    const out = await r.reviewRequest({ root: "/v", input: MAIL, route, ai, categories: [], onStage: (st) => stages.push(st) });
+    expect(stages).toEqual(["detail", "find", "search", "write"]);
+    const runs = prompts();
+    expect(runs).toHaveLength(3);
+    expect(runs[1]).toContain("# 1차 상세 분석");
+    expect(runs[1]).toContain("배포 요청 메일입니다");
+    // 펜스가 없으면 개요가 1차 요약, R1 의 요약이 한 줄 요약.
+    expect(out.detail.summary).toBe("배포 요청 메일입니다");
+    expect(out.summary).toBe("금요일 배포");
+    expect(out.used.map((p) => p.stem)).toEqual(["배포 절차"]);
+    expect(runs[2]).toContain("(요청 요약: 금요일 배포)");
+    expect(runs[2]).toContain("따로 정한 질문 없음");
+  });
+
+  it("위키가 비어도 2차는 근거 없이 쓴다(검색을 건너뛴다)", async () => {
+    replies = [DETAIL, REVIEW];
     const out = await r.reviewRequest({ root: "/v", input: MAIL, route, ai, categories: [] });
     expect(out.empty).toBe(true);
-    expect(calls.filter((c) => c.cmd === "run_agent")).toHaveLength(1);
+    expect(out.detail.summary).toBe("금요일 배포 요청");
+    const runs = prompts();
+    expect(runs).toHaveLength(2);
+    expect(runs[1]).toContain("(위키가 비어 있습니다)");
     expect(calls.some((c) => c.cmd === "wiki_search")).toBe(false);
   });
 
-  it("자료가 여럿이면 자료별 핵심을 시킨다", async () => {
-    replies = [REVIEW];
+  it("자료가 여럿이면 1차에 자료별 상세를 시키고, 읽지 못한 자료를 함께 싣는다", async () => {
+    replies = [DETAIL, REVIEW];
     await r.reviewRequest({ root: "/v", input: ALL, route, ai, categories: [] });
-    const prompt = (calls.find((c) => c.cmd === "run_agent")!.args.args as { prompt: string }).prompt;
-    expect(prompt).toContain("## 자료별 핵심");
-    expect(prompt).toContain("## 읽지 못한 자료");
+    const [first] = prompts();
+    expect(first).toContain("## 자료별 상세");
+    expect(first).toContain("## 읽지 못한 자료");
+  });
+
+  it("1차가 비면 2차로 가지 않는다", async () => {
+    replies = [""];
+    await expect(r.reviewRequest({ root: "/v", input: MAIL, route, ai, categories: [] })).rejects.toThrow();
+    expect(prompts()).toHaveLength(1);
+    expect(calls.some((c) => c.cmd === "wiki_status")).toBe(false);
+  });
+
+  it("1차 응답 — 펜스를 떼고 질문 · 검색어를 다듬는다, 펜스가 없으면 개요가 요약", () => {
+    const d = r.parseDetail(DETAIL);
+    expect(d).toEqual({
+      body: "## 개요\n- 금요일 v2 운영 배포를 요청한 메일\n## 요청 사항\n- 홍길동 → 금요일까지 v2 배포",
+      summary: "금요일 배포 요청",
+      keywords: ["배포", "승인"],
+      questions: ["운영 배포 승인 절차는?"],
+    });
+    const many = r.parseDetail('## 개요\n- 가\n## 요청 사항\n- 나\n```reviewdetail\n{"questions":["a","a","b","c","d","e","f","g"],"keywords":"x"}\n```');
+    expect(many.questions).toEqual(["a", "b", "c", "d", "e", "f"]);
+    expect(many.keywords).toEqual([]);
+    expect(many.summary).toBe("가");
+  });
+
+  it("1차 입력 — 파일별 리포트가 있으면 원본 대신 리포트를 싣는다", () => {
+    const input = { subject: "배포", materials: [TEXT_M, { ...FILE_M, report: REPORT }] };
+    const t = r.requestText(input, { reports: true });
+    expect(t).toContain('name="자료/절차.docx" source="파일별 리포트">');
+    expect(t).toContain("절차 리포트 본문");
+    expect(t).not.toContain("배포 절차 본문");
+    expect(r.requestText(input)).toContain("배포 절차 본문");
   });
 
   it("긴 자료 요약 — 펜스 · 제목 표시를 걷는다", async () => {
@@ -270,49 +382,10 @@ describe("검토", () => {
     const prompt = (calls.find((c) => c.cmd === "run_agent")!.args.args as { prompt: string }).prompt;
     expect(prompt).toContain("1,200자 이내");
   });
-
-  it("등록 노트 — 할 일 체크박스 · 분석 · 받은 자료 · 그림 · 읽지 못한 자료", () => {
-    const outcome = { answer: "## 요약\n- x", suggestion: r.parseReviewTask(REVIEW, ["인프라"]), cited: [], used: [], empty: false, summary: "" };
-    const md = r.reviewNote({
-      title: "v2 운영 배포",
-      input: ALL,
-      outcome,
-      images: { "/tmp/review/1/01-화면.png": "images/01-화면.png" },
-      emls: { "C:/메일/요청.eml": "요청.eml" },
-      at: "2026-12-09 10:00",
-    });
-    expect(md.startsWith("# v2 운영 배포\n")).toBe(true);
-    expect(md).toContain("자료 3건(읽지 못함 1)");
-    expect(md).toContain("- [ ] 승인 받기");
-    expect(md).toContain("### 1. 입력한 글");
-    expect(md).toContain("### 2. 요청.eml — 메일");
-    expect(md).toContain("- 원본 메일: [요청.eml](");
-    expect(md).toContain("> 금요일에 v2 배포 부탁드립니다.");
-    expect(md).toContain("![](images/01-화면.png)");
-    expect(md).toContain("**화면.png** — 이미지 분석");
-    expect(md).toContain("**x.gif** — 분석하지 못함: 실패");
-    expect(md).toContain("## 읽지 못한 자료");
-    expect(md).toContain("- 자료/보고서.docx — DRM(SoftCamp) 으로 암호화된 파일로 보입니다 ([원본](file:///C:/");
-    // 위키 등록 — 복사하지 않았으면 원본 경로로 잇는다.
-    const wiki = r.reviewNote({ title: "x", input: MAIL, outcome, at: "2026-12-09 10:00", via: "요청 분석" });
-    expect(wiki).toContain("(file:///C:/%EB%A9%94%EC%9D%BC/%EC%9A%94%EC%B2%AD.eml)");
-    expect(r.fileUrl("/home/a b/(x).md")).toBe("file:///home/a%20b/%28x%29.md");
-  });
 });
 
 describe("파일별 상세 리포트", () => {
   const route = { model: "m", connection: "c" } as never;
-  const FILE_M = {
-    id: "m3",
-    kind: "file" as const,
-    name: "자료/절차.docx",
-    type: "Word 문서",
-    path: "C:/자료/절차.docx",
-    root: 1,
-    status: "ok" as const,
-    text: "배포 절차 본문",
-    chars: 8,
-  };
 
   it("문단 경계로 나누고, 부분 상한을 넘으면 cut", () => {
     const para = (c: string, n: number) => c.repeat(n);
@@ -366,32 +439,117 @@ describe("파일별 상세 리포트", () => {
     expect(calls.some((c) => c.cmd === "run_agent")).toBe(false);
   });
 
-  it("옮길 내용 — 요약 · 원본 · 둘 다, 따로 저장한 리포트는 링크로", () => {
-    const outcome = { answer: "## 요약\n- x", suggestion: null, cited: [], used: [], empty: false, summary: "" };
-    const report = { body: "## 개요\n- 절차 리포트 본문\n### 1장\n- 빌드", summary: "절차 핵심", parts: 1 };
-    const input = { subject: "배포", materials: [TEXT_M, { ...FILE_M, report }] };
+  it("따로 저장하는 리포트 — 이름은 순번 · 확장자 괄호, 노트는 핵심 요약 · 원본 · 1차로 가는 링크", () => {
     const at = "2026-12-11 10:00";
-    const sum = r.reviewNote({ title: "x", input, outcome, at, scope: "summary" });
-    expect(sum).toContain("파일별 리포트 1건(요약)");
-    expect(sum).toContain("**핵심 요약**\n\n절차 핵심");
-    expect(sum).not.toContain("절차 리포트 본문");
-    expect(sum).not.toContain("> 배포 절차 본문");
-    const full = r.reviewNote({ title: "x", input, outcome, at, scope: "full" });
-    expect(full).not.toContain("**핵심 요약**");
-    expect(full).toContain("#### 개요\n- 절차 리포트 본문\n##### 1장");
-    const both = r.reviewNote({ title: "x", input, outcome, at, scope: "both" });
-    expect(both).toContain("**핵심 요약**");
-    expect(both).toContain("절차 리포트 본문");
-    // 범위가 없으면 예전처럼 원본을 인용한다.
-    expect(r.reviewNote({ title: "x", input, outcome, at })).toContain("> 배포 절차 본문");
-    const names = r.reportFileNames(input.materials);
-    expect(names).toEqual({ m3: "01 절차 (docx)" });
-    const linked = r.reviewNote({ title: "x", input, outcome, at, scope: "both", reportLinks: { m3: "Reports/x/01 절차 (docx)" } });
-    expect(linked).toContain("**파일별 리포트** — [[Reports/x/01 절차 (docx)]]");
-    expect(linked).not.toContain("절차 리포트 본문");
-    const file = r.fileReportNote({ title: "배포", material: { ...FILE_M, report }, at });
+    const input = { subject: "배포", materials: [TEXT_M, { ...FILE_M, report: REPORT }] };
+    expect(r.reportFileNames(input.materials)).toEqual({ m3: "01 절차 (docx)" });
+    const file = r.fileReportNote({ title: "배포", material: { ...FILE_M, report: REPORT }, at, back: "[[d/1차 상세 분석|1차 상세 분석]]" });
     expect(file.startsWith("# 자료/절차.docx — 파일별 리포트\n")).toBe(true);
+    expect(file).toContain("> 이 자료를 함께 읽은 리포트 — [[d/1차 상세 분석|1차 상세 분석]]");
     expect(file).toContain("## 핵심 요약\n\n절차 핵심");
     expect(file).toContain("- 원본: [절차.docx](file:///C:/");
+    expect(r.fileUrl("/home/a b/(x).md")).toBe("file:///home/a%20b/%28x%29.md");
+  });
+});
+
+describe("분석 폴더 · 링크", () => {
+  const FILE_R = { ...FILE_M, id: "m4", report: REPORT };
+  const input = { subject: "운영 배포 요청", materials: [TEXT_M, MAIL_M, FILE_R, DRM_M] };
+  const page = PAGE as WikiPageMeta;
+  const outcome: ReviewOutcome = {
+    detail: r.parseDetail(DETAIL),
+    answer: "## 요약\n- 승인 후 배포 [[배포 절차]]\n## 질의별 답\n### Q1. 운영 배포 승인 절차는?\n- 팀장 승인",
+    suggestion: r.parseReviewTask(REVIEW, ["인프라"]),
+    cited: [page],
+    used: [page],
+    empty: false,
+    summary: "금요일 배포 요청",
+  };
+  const dir = "요청 분석/2026-12-12 v2 운영 배포";
+  const at = "2026-12-12 10:00";
+  const detailLink = `[[${dir}/1차 상세 분석|1차 상세 분석]]`;
+  const wikiLink = `[[${dir}/2차 위키 검토|2차 위키 검토]]`;
+  const fileLink = `[[${dir}/파일별 리포트/01 절차 (docx)|01 절차 (docx)]]`;
+
+  it("이름 · 링크 — 날짜 제목 폴더, 부분 경로 위키 링크에 별칭", () => {
+    expect(r.analysisDirName("2026-12-12", "v2: 운영/배포")).toBe("2026-12-12 v2- 운영-배포");
+    expect(r.analysisLinks(dir, input.materials)).toEqual({ detail: detailLink, wiki: wikiLink, files: { m4: fileLink } });
+    expect(r.analysisLinks(dir, input.materials, "Tasks/x/요청").wiki).toBe("[[Tasks/x/요청|2차 위키 검토]]");
+    expect(r.wikiLink("a/b", "x|[y]")).toBe("[[a/b|x--y-]]");
+  });
+
+  it("분석 폴더의 노트 — 1차 · 2차 · 파일별, 서로 링크하고 받은 자료 · 그림 · 읽지 못한 자료는 1차에", () => {
+    const files = r.analysisFiles({
+      title: "v2 운영 배포",
+      input,
+      outcome,
+      dir,
+      at,
+      images: { "/tmp/review/1/01-화면.png": "images/01-화면.png" },
+      emls: { "C:/메일/요청.eml": "요청.eml" },
+    });
+    expect(files.map((f) => f.rel)).toEqual(["1차 상세 분석.md", "2차 위키 검토.md", "파일별 리포트/01 절차 (docx).md"]);
+    const [detail, wiki, file] = files.map((f) => f.text) as [string, string, string];
+    expect(detail.startsWith("# 1차 상세 분석 — v2 운영 배포\n")).toBe(true);
+    expect(detail).toContain("자료 4건(읽지 못함 1)");
+    expect(detail).toContain(`> 이 리포트로 위키에 다시 물은 결과 — ${wikiLink}`);
+    expect(detail).toContain("## 요청 사항\n- 홍길동 → 금요일까지 v2 배포");
+    expect(detail).toContain("### 2. 요청.eml — 메일");
+    expect(detail).toContain("- 원본 메일: [요청.eml](");
+    expect(detail).toContain("![](images/01-화면.png)");
+    expect(detail).toContain("**화면.png** — 이미지 분석");
+    expect(detail).toContain(`- 파일별 리포트: ${fileLink}`);
+    expect(detail).toContain("**핵심 요약** — 절차 핵심");
+    expect(detail).not.toContain("절차 리포트 본문");
+    expect(detail).toContain("## 읽지 못한 자료");
+    expect(detail).toContain("- 자료/보고서.docx — DRM(SoftCamp)");
+    expect(wiki.startsWith("# 2차 위키 검토 — v2 운영 배포\n")).toBe(true);
+    expect(wiki).toContain(`> 바탕 — ${detailLink} · 파일별 리포트 1건`);
+    expect(wiki).toContain("### Q1. 운영 배포 승인 절차는?");
+    expect(wiki).toContain("## 근거 페이지\n\n- [[배포 절차|배포 절차]]");
+    expect(file).toContain(`> 이 자료를 함께 읽은 리포트 — ${detailLink}`);
+    expect(file).toContain("절차 리포트 본문");
+    // 허브(서브업무 노트 · 위키 등록)가 있으면 2차는 따로 쓰지 않고 허브로 잇는다. 복사하지 않은 메일은 원래 경로로.
+    const hubbed = r.analysisFiles({ title: "x", input, outcome, dir, at, wikiAt: "Tasks/x/요청" });
+    expect(hubbed.map((f) => f.rel)).not.toContain("2차 위키 검토.md");
+    expect(hubbed[0]!.text).toContain("[[Tasks/x/요청|2차 위키 검토]]");
+    expect(hubbed[0]!.text).toContain("(file:///C:/%EB%A9%94%EC%9D%BC/%EC%9A%94%EC%B2%AD.eml)");
+  });
+
+  it("허브 노트 — 할 일 · 원본 리포트 링크 · 2차 전문(제목 한 단계 내림)", () => {
+    const links = r.analysisLinks(dir, input.materials, "Tasks/x/요청");
+    const md = r.hubNote({ title: "v2 운영 배포", input, outcome, links, dir, at, copied: { images: 1, emls: 1 } });
+    expect(md.startsWith("# v2 운영 배포\n")).toBe(true);
+    expect(md).toContain("자료 4건(읽지 못함 1) · 파일별 리포트 1건");
+    expect(md).toContain("## 할 일\n\n- [ ] 승인 받기\n- [ ] 배포");
+    expect(md).toContain(`- ${detailLink} — 자료만 읽고 무슨 내용인지 쓴 1차 리포트: 금요일 배포 요청`);
+    expect(md).toContain(`- 파일별 리포트 1건 — ${fileLink}`);
+    expect(md).toContain(`- 받은 자료 — \`${dir}/\` · 원본 메일 1통 · 그림 1장`);
+    expect(md).toContain("- 읽지 못한 자료 1건");
+    expect(md).toContain("## 2차 위키 검토\n\n### 요약");
+    expect(md).toContain("#### Q1. 운영 배포 승인 절차는?");
+  });
+
+  it("신규 업무 index.md — 요청 분석 · 할 일 · 확인 필요 · 진행 기록, 없는 섹션은 만들고 두 번 넣지 않는다", () => {
+    const plan = r.analysisIndexPlan({ outcome, materials: input.materials, dir, date: "2026-12-12" });
+    expect(plan.blocks.map((b) => b.heading)).toEqual(["## 요청 분석", "## 할 일", "## 확인 필요", "## 진행 기록"]);
+    expect(plan.blocks.every((b) => b.path === "index.md")).toBe(true);
+    const index = "# v2 운영 배포\n\n## 할 일\n\n- [ ] 기존 할 일\n";
+    const once = applyBriefFile(index, plan.blocks, []).text;
+    expect(once).toContain(`- 12/12(토) ${wikiLink} · ${detailLink} · 파일별 리포트 1건\n  - 금요일 배포\n  - 파일별: ${fileLink}`);
+    expect(once).toContain("- [ ] 기존 할 일\n\n- [ ] 승인 받기\n- [ ] 배포");
+    // 없던 섹션은 진행 기록 앞에 만든다.
+    expect(once.indexOf("## 요청 분석")).toBeLessThan(once.indexOf("## 진행 기록"));
+    expect(once).toContain("## 확인 필요");
+    expect(once).toContain("- 배포 창 시간");
+    expect(once).toContain(`- 12/12(토) 요청 접수 · 분석 — [[${dir}/2차 위키 검토|요청 분석]]`);
+    expect(applyBriefFile(once, plan.blocks, []).text).toBe(once);
+    // 할 일 · 확인 필요가 없으면 그 블록은 만들지 않는다.
+    const bare = r.analysisIndexPlan({ outcome: { ...outcome, suggestion: null }, materials: [TEXT_M], dir, date: "2026-12-12" });
+    expect(bare.blocks.map((b) => b.heading)).toEqual(["## 요청 분석", "## 진행 기록"]);
+  });
+
+  it("메모 · 기존 업무에 넣는 글 — 2차 전문 + 1차 요약", () => {
+    expect(r.outcomeText(outcome)).toBe(`${outcome.answer}\n\n## 1차 상세 분석 요약\n\n금요일 배포 요청`);
   });
 });

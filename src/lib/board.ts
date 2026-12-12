@@ -228,8 +228,12 @@ export function subsOf(nodes: CanvasNode[], taskId: string): CanvasNode[] {
 
 /**
  * 서브업무로 고를 수 있는 파일 — 업무 폴더의 `.md` 중 `index.md`(업무 카드 자체) · 브레인스토밍(`.bs.md`) ·
- * 다른 업무에서 옮겨 온 참고 자료(`reference/`) · 보드 메모 스냅샷(`BOARD_MEMO_FILE`)을 뺀 것. 받은 순서 그대로.
+ * 다른 업무에서 옮겨 온 참고 자료(`reference/`) · 보드 메모 스냅샷(`BOARD_MEMO_FILE`) · 요청 분석의 원본 리포트(`요청 분석/`)를
+ * 뺀 것. 받은 순서 그대로.
  */
+/** 요청 분석의 원본 리포트(1차 · 2차 · 파일별 · 원본 메일 · 그림)를 두는 업무 폴더 안의 폴더. */
+export const REVIEW_DIR = "요청 분석";
+
 export function subCandidates(files: Pick<FileEntry, "p" | "dir">[]): string[] {
   return files
     .filter(
@@ -239,7 +243,8 @@ export function subCandidates(files: Pick<FileEntry, "p" | "dir">[]): string[] {
         !/\.bs\.md$/i.test(f.p) &&
         f.p !== "index.md" &&
         f.p !== BOARD_MEMO_FILE &&
-        !/^reference\//i.test(f.p),
+        !/^reference\//i.test(f.p) &&
+        !f.p.startsWith(`${REVIEW_DIR}/`),
     )
     .map((f) => f.p);
 }
@@ -1208,24 +1213,26 @@ export function translate(doc: CanvasDoc, ids: Iterable<string>, dx: number, dy:
   };
 }
 
+/** 정돈 · 배치의 한 단위 — 대표 노드(`id`)와 함께 움직이는 것(`members`, 대표 포함), 그 바깥 사각형. */
+export interface LayoutUnit {
+  id: string;
+  members: string[];
+  r: Rect;
+}
+
 /**
- * [격자로 정돈] — 고른 것만 고른 범위의 왼쪽 위에서부터 격자로 늘어놓는다. 고르지 않은 것은 움직이지 않는다.
- *
- * * 단위: 고른 영역에 든 것 · 고른 업무 카드의 서브카드는 따로 놓지 않고 그 부모를 따라간다(`movingSet`). 단위의 자리는
- *   따라가는 것까지 품은 바깥 사각형이다.
- * * 순서: 지금 보이는 대로 — 위 → 아래로 줄을 묶고(윗변이 그 줄 첫 단위의 가운데보다 위면 같은 줄), 줄 안에서 왼쪽 → 오른쪽.
- * * 열 수는 `ceil(√n)`, 열 너비 · 줄 높이는 그 열 · 줄에서 가장 큰 것, 사이는 `gap`.
+ * 고른 것을 따로 놓을 단위로 — 고른 영역에 든 것 · 고른 업무 카드의 서브카드는 따로 놓지 않고 그 부모를 따라간다
+ * (`movingSet`). 큰 것부터 거둬 가서 안에 든 것이 두 번 잡히지 않는다. 순서는 큰 것부터.
  */
-export function arrangeGrid(doc: CanvasDoc, ids: string[], gap = 24): CanvasDoc {
-  const have = new Set(doc.nodes.map((n) => n.id));
-  const picked = doc.nodes.filter((n) => ids.includes(n.id) && have.has(n.id));
-  const units: { id: string; members: string[]; r: Rect }[] = [];
+export function layoutUnits(doc: CanvasDoc, ids: string[]): LayoutUnit[] {
+  const want = new Set(ids);
+  const picked = doc.nodes.filter((n) => want.has(n.id));
+  const units: LayoutUnit[] = [];
   const taken = new Set<string>();
   const foot = (m: Iterable<string>) => {
     const set = new Set(m);
     return bounds(doc.nodes.filter((n) => set.has(n.id)))!;
   };
-  // 큰 것부터 — 안에 든 것을 먼저 거둬 간다.
   const sized = picked
     .map((n) => ({ n, m: movingSet(doc, [n.id]) }))
     .sort((a, b) => {
@@ -1239,6 +1246,19 @@ export function arrangeGrid(doc: CanvasDoc, ids: string[], gap = 24): CanvasDoc 
     for (const x of members) taken.add(x);
     units.push({ id: n.id, members, r: foot(members) });
   }
+  return units;
+}
+
+/**
+ * [격자로 정돈] — 고른 것만 고른 범위의 왼쪽 위에서부터 격자로 늘어놓는다. 고르지 않은 것은 움직이지 않는다.
+ *
+ * * 단위: 고른 영역에 든 것 · 고른 업무 카드의 서브카드는 따로 놓지 않고 그 부모를 따라간다(`movingSet`). 단위의 자리는
+ *   따라가는 것까지 품은 바깥 사각형이다.
+ * * 순서: 지금 보이는 대로 — 위 → 아래로 줄을 묶고(윗변이 그 줄 첫 단위의 가운데보다 위면 같은 줄), 줄 안에서 왼쪽 → 오른쪽.
+ * * 열 수는 `ceil(√n)`, 열 너비 · 줄 높이는 그 열 · 줄에서 가장 큰 것, 사이는 `gap`.
+ */
+export function arrangeGrid(doc: CanvasDoc, ids: string[], gap = 24): CanvasDoc {
+  const units = layoutUnits(doc, ids);
   if (units.length < 2) return doc;
 
   const byY = [...units].sort((a, b) => a.r.y - b.r.y || a.r.x - b.r.x);
