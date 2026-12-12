@@ -228,8 +228,12 @@ export function subsOf(nodes: CanvasNode[], taskId: string): CanvasNode[] {
 
 /**
  * 서브업무로 고를 수 있는 파일 — 업무 폴더의 `.md` 중 `index.md`(업무 카드 자체) · 브레인스토밍(`.bs.md`) ·
- * 다른 업무에서 옮겨 온 참고 자료(`reference/`) · 보드 메모 스냅샷(`BOARD_MEMO_FILE`)을 뺀 것. 받은 순서 그대로.
+ * 다른 업무에서 옮겨 온 참고 자료(`reference/`) · 보드 메모 스냅샷(`BOARD_MEMO_FILE`) · 요청 분석의 원본 리포트(`요청 분석/`)를
+ * 뺀 것. 받은 순서 그대로.
  */
+/** 요청 분석의 원본 리포트(1차 · 2차 · 파일별 · 원본 메일 · 그림)를 두는 업무 폴더 안의 폴더. */
+export const REVIEW_DIR = "요청 분석";
+
 export function subCandidates(files: Pick<FileEntry, "p" | "dir">[]): string[] {
   return files
     .filter(
@@ -239,7 +243,8 @@ export function subCandidates(files: Pick<FileEntry, "p" | "dir">[]): string[] {
         !/\.bs\.md$/i.test(f.p) &&
         f.p !== "index.md" &&
         f.p !== BOARD_MEMO_FILE &&
-        !/^reference\//i.test(f.p),
+        !/^reference\//i.test(f.p) &&
+        !f.p.startsWith(`${REVIEW_DIR}/`),
     )
     .map((f) => f.p);
 }

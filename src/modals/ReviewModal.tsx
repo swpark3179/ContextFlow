@@ -1,6 +1,6 @@
 /**
- * 업무 보드의 [요청 분석] — 받은 요청(글)과 첨부(메일 · 파일 · 폴더 여러 개)를 읽어 LLM 위키에 비추어 분석하고(`lib/wiki/review.ts`),
- * 종합 리포트와 파일별 상세 리포트를 신규 업무 · 기존 업무 · 위키 · 메모로 옮긴다. 그냥 닫아도 된다(아무 데도 쓰지 않는다).
+ * 업무 보드의 [요청 분석] — 받은 요청(글)과 첨부(메일 · 파일 · 폴더 여러 개)를 두 단계로 분석하고(`lib/wiki/review.ts`),
+ * 원본 리포트를 신규 업무 · 기존 업무 · 위키 · 메모로 옮긴다. 그냥 닫아도 된다(아무 데도 쓰지 않는다). 분석은 늘 복잡한 분석 모델.
  *
  * 창은 앱 수준(`App.tsx`)에 있다 — 접어도(진행 알약), 보드를 떠나도 입력 · 진행 · 결과와 도는 분석이 그대로 남는다.
  *
@@ -8,24 +8,28 @@
  *    첨부가 있으면 글은 비워도 된다. [파일별 상세 리포트](기본 켬) — 파일마다 끝까지 읽고 따로 리포트를 쓴다.
  * 2. 분석 — 글 → 첨부 순서대로 읽는다(`collectMaterials`): 메일은 머리 줄 · 본문 · 체크한 그림, 폴더는 하위 파일 전부를 이름순으로,
  *    파일은 내용(텍스트 · Office · 그림). DRM 으로 보이는 파일 · 읽지 못하는 형식 · 실패는 사유를 붙여 건너뛰고 다음으로 간다.
- *    이어 파일별 리포트 → 요청 분석 → 근거 찾기 → 종합 리포트. 기다리는 동안 자료가 리포트로 모이는 애니메이션(`FlowAnim` analyze).
+ *    이어 파일별 리포트 → **① 1차 상세 분석**(자료만으로 무슨 내용인지) → 위키 질의 준비 → 근거 찾기 → **② 2차 위키 검토**(1차
+ *    리포트로 위키에 다시 물은 결과). 쓰는 글은 단계 머리와 함께 흘러나온다(`FlowAnim` analyze).
  *    **바깥을 누르거나 Esc 를 눌러도 멈추지 않는다** — 창이 화면 아래 진행 알약으로 접히고 분석은 뒤에서 이어진다. 멈추는 것은
  *    [멈추기] 뿐이다. 접힌 채 끝나면 알약과 토스트가 알린다.
- * 3. 결과 — 자료 띠(읽음 · 건너뜀 · 실패와 사유) · 탭 [종합 리포트] [파일별 리포트 N](인용 페이지는 창 안에서 미리 본다),
- *    옮길 내용(요약 · 리포트 원본 · 둘 다), 그리고
- *    * [신규 업무로 등록] 창 안에서 제목 · 요약 · 태그 · 카테고리 · 템플릿을 고쳐 곧바로 만든다. `요청 분석.md` · 그림 · 원본 메일이
- *      업무 폴더에 들어간다.
- *    * [기존 업무에 넣기] 업무를 다시 읽고 알맞은 자리 · 진행 기록에 덧붙이는 안을 미리 보고 적용하거나, 새 서브업무 노트로(`ReviewPlace`).
- *    * [위키로 등록] 리포트를 `<Vault>/Reports/<날짜> <제목>.md`(원본을 고르면 파일별 리포트는 같은 이름 폴더에 따로)로 저장하고
- *      파일 학습 큐에 넣는다 — 뒤에서 학습되고 보드 머리띠의 [위키 학습] 칩이 진행을 보인다.
- *    * [메모로 붙이기] 150 · 300 · 600자 중 골라 AI 가 줄이고, 고친 뒤 보드 가운데에 메모로 붙인다.
+ * 3. 결과 — 자료 띠(읽음 · 건너뜀 · 실패와 사유) · 탭 **[① 상세 분석] [② 위키 검토] [파일별 리포트 N]**(기본 ②, 인용 페이지는 창 안에서
+ *    미리 본다), 그리고 옮길 곳. 어디로 옮기든 **원본 리포트는 파일로** 남기고(`요청 분석/<날짜 제목>/` — 1차 · 2차 · 파일별 ·
+ *    원본 메일 · 그림) 알맞은 자리에서 링크한다.
+ *    * [신규 업무로 등록] 창 안에서 제목 · 요약 · 태그 · 카테고리 · 템플릿을 고쳐 곧바로 만든다. index.md 에 요청 분석(링크) ·
+ *      할 일 · 확인 필요 · 진행 기록을 앱이 덧붙인다.
+ *    * [기존 업무에 넣기] 업무를 다시 읽고 알맞은 자리 · 진행 기록에 덧붙이는 안(줄 끝에 근거 리포트 링크)을 미리 보고 적용하거나,
+ *      2차 전문을 새 서브업무 노트로(`ReviewPlace`).
+ *    * [위키로 등록] `<Vault>/Reports/<날짜> <제목>.md`(2차 + 링크) 와 같은 이름 폴더의 1차 · 파일별 리포트를 파일 학습 큐에 넣는다
+ *      — 뒤에서 학습되고 보드 머리띠의 [위키 학습] 칩이 진행을 보인다.
+ *    * [메모로 붙이기] 150 · 300 · 600자 중 골라 AI 가 2차 + 1차 요약을 줄이고, 고친 뒤 보드 가운데에 메모로 붙인다.
  *    옮길 때는 **창이 닫히며 리포트가 잔상으로 날아가 그 카드(또는 위키 학습 칩)에 내려앉는다**(`lib/flight.ts`). 실패하면 창이 다시
  *    펴지며 오류를 보인다.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import * as api from "../lib/api";
-import { TASK_PREFIX, isLive } from "../lib/board";
+import { REVIEW_DIR, TASK_PREFIX, isLive } from "../lib/board";
+import type { PlaceLink } from "../lib/assist/place";
 import { knownCategories, label as catLabel } from "../lib/category";
 import { AI, DANGER, GREEN, TEXT, TOAST } from "../lib/design";
 import { bump, fly, growFrom, shrinkInto, type FlightKind } from "../lib/flight";
@@ -38,20 +42,23 @@ import { resolveLink } from "../lib/wiki/links";
 import {
   MEMO_LIMITS,
   REPORT_FILES_MAX,
-  SCOPE_LABEL,
+  analysisDirName,
+  analysisFiles,
+  analysisIndexPlan,
+  analysisLinks,
   analyzeImages,
   condenseForMemo,
   digestMaterial,
   fileReport,
-  fileReportNote,
+  hubNote,
   noteName,
-  reportFileNames,
-  reviewNote,
+  outcomeText,
   reviewRequest,
   withReport,
   type Material,
-  type ReportScope,
+  type ReviewDetail,
   type ReviewOutcome,
+  type ReviewStage,
 } from "../lib/wiki/review";
 import FlowAnim, { atLeast, type AnalyzeStage } from "../components/FlowAnim";
 import CategoryPicker from "../components/CategoryPicker";
@@ -68,14 +75,24 @@ import ReviewPlace from "./ReviewPlace";
 
 type Phase = "input" | "running" | "result";
 type Action = null | "task" | "place" | "memo" | "wiki";
-type StepKey = "read" | "report" | "find" | "search" | "write";
-const STEP_LABEL: Record<StepKey, string> = { read: "자료 읽기", report: "파일별 리포트", find: "요청 분석", search: "근거 찾기", write: "종합 리포트" };
-const stepOf = (s: AnalyzeStage): StepKey => (s === "digest" ? "read" : s);
-const SCOPE_HINT: Record<ReportScope, string> = {
-  summary: "종합 리포트 + 파일마다 핵심 요약",
-  full: "종합 리포트 + 파일별 리포트 전문",
-  both: "종합 리포트 + 핵심 요약 + 파일별 리포트 전문",
+type StepKey = "read" | "report" | "detail" | "find" | "search" | "write";
+const STEP_LABEL: Record<StepKey, string> = {
+  read: "자료 읽기",
+  report: "파일별 리포트",
+  detail: "① 1차 상세 분석",
+  find: "위키 질의 준비",
+  search: "근거 찾기",
+  write: "② 2차 위키 검토",
 };
+const stepOf = (s: AnalyzeStage): StepKey => (s === "digest" ? "read" : s);
+/** 단계마다 진행 줄(접힌 알약에도). */
+const STAGE_NOTE: Record<ReviewStage, string> = {
+  detail: "① 1차 상세 분석 — 자료를 읽고 무슨 내용인지 쓰는 중",
+  find: "위키 질의 준비 — 1차 리포트로 찾을 페이지를 고르는 중",
+  search: "위키에서 근거 찾는 중 — 1차의 질문 · 검색어로",
+  write: "② 2차 위키 검토 — 위키 근거로 처리 방법을 쓰는 중",
+};
+type Tab = "detail" | "wiki" | "files";
 
 /** 자료 하나의 모양 · 색. */
 const matKind = (m: Material) => (m.kind === "text" ? "text" : m.kind === "eml" ? "eml" : m.kind === "image" ? "image" : "file");
@@ -133,14 +150,17 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
   const [seen, setSeen] = useState<StepKey[]>([]);
   const [now, setNow] = useState("");
   const [partial, setPartial] = useState("");
+  /** 쓰는 중인 글이 어느 단계의 것인가. */
+  const [partialOf, setPartialOf] = useState<"detail" | "write">("detail");
+  /** 1차가 끝났다 — 2차를 쓰는 동안 1차를 펼쳐 볼 수 있다. */
+  const [detail, setDetail] = useState<ReviewDetail | null>(null);
   const ctrl = useRef<AbortController | null>(null);
 
   const [outcome, setOutcome] = useState<ReviewOutcome | null>(null);
   const [used, setUsed] = useState<{ collected: Collected; direct: string[] } | null>(null);
   const [action, setAction] = useState<Action>(null);
-  const [tab, setTab] = useState<"summary" | "files">("summary");
+  const [tab, setTab] = useState<Tab>("wiki");
   const [openRep, setOpenRep] = useState<Set<string>>(new Set());
-  const [scope, setScope] = useState<ReportScope>("both");
   /** 리포트가 카드로 날아가는 중 — 창은 숨긴다(상태는 그대로). */
   const [flying, setFlying] = useState(false);
 
@@ -282,10 +302,12 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
     setError(null);
     setDropNote(null);
     setPartial("");
+    setPartialOf("detail");
+    setDetail(null);
     setNow("");
     setProgress(null);
     setSeen([]);
-    setTab("summary");
+    setTab("wiki");
     setOpenRep(new Set());
     enter("read");
     const attachments = att.list;
@@ -326,13 +348,16 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
         ai: { packs: a.packs, settings: a.settings },
         categories,
         signal: c.signal,
-        onStep: (st) => {
-          setNow(st);
-          if (st.startsWith("요청 분석")) enter("find");
-          else if (st.startsWith("위키에서")) enter("search");
-          else if (st.startsWith("검토")) enter("write");
+        onStage: (st) => {
+          setNow(STAGE_NOTE[st]);
+          enter(st);
+          if (st === "write") setPartial("");
         },
-        onPartial: setPartial,
+        onPartial: (st, t) => {
+          setPartialOf(st);
+          setPartial(t);
+        },
+        onDetail: setDetail,
       });
       setOutcome(out);
       setUsed({ collected: got, direct: attachments.filter((x) => x.kind === "eml" && !x.error).map((x) => x.path) });
@@ -364,34 +389,82 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
 
   const materials = used?.collected.input.materials ?? [];
   const reportMats = materials.filter((m) => m.report);
-  const hasReports = withReport(materials).length > 0;
   const title = form.title.trim() || outcome?.suggestion?.title || used?.collected.input.subject || "요청";
-  /** 업무 폴더에 적을 노트 — 그림 · 직접 올린 원본 메일은 복사한 뒤의 경로로. */
-  const attachFor = (name: string, heading: string, sc: ReportScope = scope): NewTaskAttach => ({
-    name: `${noteName(name)}.md`,
-    images: used?.collected.images ?? [],
-    emls: used?.direct ?? [],
-    build: (files) =>
-      reviewNote({
-        title: heading,
-        input: used!.collected.input,
-        outcome: outcome!,
-        images: files.images,
-        emls: files.emls,
-        at: nowStamp(),
-        scope: hasReports ? sc : undefined,
-      }),
-  });
-  /** 기존 업무에 넣을 리포트 — 분석 결과 + 파일별 핵심 요약 + 건너뛴 자료(LLM 이 아니라 앱이 적는다). */
+  /** 업무 폴더 안의 분석 폴더(같은 이름이 있으면 쓸 때 ` (2)` 가 붙는다). */
+  const analysisBase = `${REVIEW_DIR}/${analysisDirName(today(), title)}`;
+  /**
+   * 원본 리포트를 업무 폴더에 — 분석 폴더(1차 · 2차 · 파일별 · 원본 메일 · 그림), `note` 면 2차 전문을 최상위 서브업무 노트로(분석
+   * 폴더에 2차를 따로 두지 않는다), `index` 면 index.md 에 링크 · 할 일 · 확인 필요 · 진행 기록을 덧붙인다.
+   */
+  const attachFor = (o: { label: string; note?: string; index?: boolean }): NewTaskAttach => {
+    const input = used!.collected.input;
+    const out = outcome!;
+    const stamp = nowStamp();
+    const hubAt = (note: string | null) => (note ? note.replace(/\.md$/i, "") : null);
+    return {
+      label: o.label,
+      dir: analysisBase,
+      images: used?.collected.images ?? [],
+      emls: used?.direct ?? [],
+      files: (ctx) =>
+        analysisFiles({ title, input, outcome: out, dir: ctx.dir, at: stamp, images: ctx.images, emls: ctx.emls, wikiAt: hubAt(ctx.note) }),
+      note: o.note
+        ? {
+            name: `${noteName(o.note)}.md`,
+            build: (ctx) =>
+              hubNote({
+                title: o.note!,
+                input,
+                outcome: out,
+                links: analysisLinks(ctx.dir, input.materials, hubAt(ctx.note)),
+                dir: ctx.dir,
+                at: stamp,
+                copied: { images: Object.keys(ctx.images).length, emls: Object.keys(ctx.emls).length },
+              }),
+          }
+        : undefined,
+      index: o.index ? (ctx) => analysisIndexPlan({ outcome: out, materials: input.materials, dir: ctx.dir, date: today() }) : undefined,
+    };
+  };
+  const reportMatsAll = withReport(materials);
+  /** 함께 넣는 것 — 안내 한 줄. */
+  const attachLine = [
+    "1차 상세 분석 · 2차 위키 검토",
+    reportMatsAll.length ? `파일별 리포트 ${reportMatsAll.length}건` : "",
+    used?.collected.images.length ? `그림 ${used.collected.images.length}장` : "",
+    used?.direct.length ? `원본 메일 ${used.direct.length}통` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  /** 기존 업무에 넣을 때의 링크 토큰 — `{R1}` 1차, `{R2}` 2차, `{F1}` … 파일별. */
+  const placeTokens: PlaceLink[] = [
+    { token: "R1", label: "1차 상세 분석 — 자료만 읽고 무슨 내용인지 쓴 리포트" },
+    { token: "R2", label: "2차 위키 검토 — 위 분석 결과(1차 리포트로 위키에 물어 처리 방법을 쓴 것)" },
+    ...reportMatsAll.map((m, k) => ({ token: `F${k + 1}`, label: `파일별 리포트 — ${m.name}` })),
+  ];
+  const placeLinks = (dir: string): Record<string, string> => {
+    const l = analysisLinks(dir, materials);
+    const out: Record<string, string> = { R1: l.detail, R2: l.wiki };
+    reportMatsAll.forEach((m, k) => {
+      if (l.files[m.id]) out[`F${k + 1}`] = l.files[m.id]!;
+    });
+    return out;
+  };
+  /** 기존 업무에 넣을 리포트 — 2차 + 1차 요약 + 파일별 핵심 요약(토큰과 함께) + 건너뛴 자료(LLM 이 아니라 앱이 적는다). */
   const placeReport = () => {
     const skipped = materials.filter((m) => m.status !== "ok");
-    const reps = withReport(materials).filter((m) => m.report!.summary.trim());
+    const reps = reportMatsAll.map((m, k) => ({ m, k })).filter(({ m }) => m.report!.summary.trim());
     return [
-      outcome?.answer.trim() ?? "",
-      ...(reps.length ? ["", "## 파일별 핵심 요약", ...reps.map((m) => `- **${m.name}**: ${m.report!.summary.replace(/\s*\n\s*/g, " ")}`)] : []),
+      outcome ? outcomeText(outcome) : "",
+      ...(reps.length ? ["", "## 파일별 핵심 요약", ...reps.map(({ m, k }) => `- **${m.name}** {F${k + 1}}: ${m.report!.summary.replace(/\s*\n\s*/g, " ")}`)] : []),
       ...(skipped.length ? ["", "## 읽지 못한 자료", ...skipped.map((m) => `- ${m.name} — ${m.reason || "읽지 못했습니다"}`)] : []),
     ].join("\n");
   };
+  /** 분석 폴더에 새로 만들 파일(미리보기 안내). */
+  const newFiles = () =>
+    outcome && used
+      ? analysisFiles({ title, input: used.collected.input, outcome, dir: analysisBase, at: "" }).map((f) => f.rel)
+      : [];
 
   // ── 옮기기 — 창을 숨기고 리포트를 카드로 날린다 ───────────────────────────────────
   /** 비행이 떠날 자리 — 리포트 영역 중 판 안에 보이는 부분(없으면 판). */
@@ -477,7 +550,7 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
             summary: f.summary.trim(),
             tags: f.tags,
             template: f.template,
-            attach: attachFor("요청 분석", `요청 분석 — ${f.title}`),
+            attach: attachFor({ label: `원본 리포트(${attachLine})를 ‘${analysisBase}/’ 에 넣고 index.md 에서 링크합니다`, index: true }),
             ...(place ? { place } : {}),
           },
           ntRecs: [],
@@ -506,7 +579,7 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
     setMemoBusy(true);
     setMemoErr(null);
     try {
-      setMemo(await atLeast(condenseForMemo({ answer: outcome.answer, title, limit: n, route, signal: c.signal })));
+      setMemo(await atLeast(condenseForMemo({ answer: outcomeText(outcome), title, limit: n, route, signal: c.signal })));
     } catch (e) {
       const msg = api.errMessage(e);
       if (msg !== CANCELED && !c.signal.aborted) setMemoErr(msg);
@@ -535,27 +608,23 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
   };
 
   const wikiBase = `Reports/${today()} ${noteName(title)}`;
-  const splitWiki = hasReports && scope !== "summary";
-  /** 위키에 학습시킬 파일을 쓴다 — 본 노트, 그리고 원본을 고르면 파일별 리포트를 따로. 쓴 절대 경로들. */
+  /**
+   * 위키에 학습시킬 파일을 쓴다 — `Reports/<날짜 제목>.md`(2차 전문 + 링크, 허브) 와 같은 이름 폴더의 1차 상세 분석 · 파일별 리포트.
+   * 그림 · 원본 메일은 옮기지 않는다(원래 경로로 잇는다). 쓴 절대 경로들.
+   */
   const writeWiki = async (): Promise<string[]> => {
     const input = used!.collected.input;
-    const reps = withReport(input.materials);
-    const links: Record<string, string> = {};
+    const stamp = nowStamp();
     const files: string[] = [];
-    if (splitWiki) {
-      const names = reportFileNames(input.materials);
-      for (const m of reps) {
-        const rel = `${wikiBase}/${names[m.id]}`;
-        const path = joinPath(vault, `${rel}.md`);
-        await api.writeTextFile(path, fileReportNote({ title, material: m, at: nowStamp() }));
-        links[m.id] = rel;
-        files.push(path);
-      }
+    for (const f of analysisFiles({ title, input, outcome: outcome!, dir: wikiBase, at: stamp, wikiAt: wikiBase })) {
+      const path = joinPath(vault, `${wikiBase}/${f.rel}`);
+      await api.writeTextFile(path, f.text);
+      files.push(path);
     }
     const main = joinPath(vault, `${wikiBase}.md`);
     await api.writeTextFile(
       main,
-      reviewNote({ title: `요청 분석 — ${title}`, input, outcome: outcome!, at: nowStamp(), scope: reps.length ? scope : undefined, reportLinks: links }),
+      hubNote({ title: `요청 분석 — ${title}`, input, outcome: outcome!, links: analysisLinks(wikiBase, input.materials, wikiBase), dir: wikiBase, at: stamp }),
     );
     return [main, ...files];
   };
@@ -602,13 +671,16 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
     [pages, vault],
   );
 
-  const shownText = phase === "result" ? (outcome?.answer ?? "") : partial;
+  const shownText = phase === "result" ? ((tab === "detail" ? outcome?.detail.body : outcome?.answer) ?? "") : partial;
   const blocks = useMemo(() => mdParse(shownText), [shownText]);
   const peekBlocks = useMemo(() => mdParse(peek?.content ?? ""), [peek?.content]);
   const memoLen = [...memo].length;
   const skipped = materials.filter((m) => m.status !== "ok");
   const notes = materials.flatMap((m) => m.images ?? []);
-  const steps: StepKey[] = runReports ? ["read", "report", "find", "search", "write"] : ["read", "find", "search", "write"];
+  const steps: StepKey[] = runReports ? ["read", "report", "detail", "find", "search", "write"] : ["read", "detail", "find", "search", "write"];
+  /** 근거 찾기를 건너뛰고 2차로 갔다 — 위키가 비어 있다. */
+  const wikiSkipped = seen.includes("write") && !seen.includes("search");
+  const detailBlocks = useMemo(() => mdParse(detail?.body ?? ""), [detail?.body]);
 
   const showReport = (id: string) => {
     setTab("files");
@@ -643,7 +715,8 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
             {stage === "read" ? doneN : slots.length}/{slots.length}
           </span>
         )}
-        {st === "skip" && (k === "find" || k === "search") && <span style={{ color: TEXT.hint }}>건너뜀 — 위키가 비어 있습니다</span>}
+        {st === "skip" && (k === "search" || (k === "find" && wikiSkipped)) && <span style={{ color: TEXT.hint }}>건너뜀 — 위키가 비어 있습니다</span>}
+        {st === "skip" && k === "find" && !wikiSkipped && <span style={{ color: TEXT.hint }}>1차의 질문으로 바로 찾습니다</span>}
       </div>
     );
   };
@@ -754,10 +827,25 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
                           ))}
                       </div>
                     )}
+                    {detail && stage !== "detail" && (
+                      <details style={{ borderTop: "1px solid #f0ede7", paddingTop: 8 }}>
+                        <summary style={{ fontSize: 12, color: AI.fg, cursor: "pointer", fontWeight: 600 }}>
+                          ① 1차 상세 분석 — 끝남{detail.summary ? <span style={{ fontWeight: 400, color: TEXT.sub }}> · {detail.summary}</span> : null}
+                        </summary>
+                        <div style={{ fontSize: 12.5, lineHeight: 1.7, color: TEXT.ink, marginTop: 6, maxHeight: 260, overflow: "auto" }}>
+                          <MarkdownView blocks={detailBlocks} inline />
+                        </div>
+                      </details>
+                    )}
                     {partial && (
                       <WikiLinkContext.Provider value={links}>
-                        <div style={{ fontSize: 13, lineHeight: 1.7, color: TEXT.ink, borderTop: "1px solid #f0ede7", paddingTop: 10 }}>
-                          <MarkdownView blocks={blocks} inline />
+                        <div style={{ display: "flex", flexDirection: "column", gap: 6, borderTop: "1px solid #f0ede7", paddingTop: 10 }}>
+                          <span style={{ fontSize: 11.5, fontWeight: 600, color: AI.fg }}>
+                            {partialOf === "detail" ? "① 1차 상세 분석 — 자료만 읽고 쓰는 중" : "② 2차 위키 검토 — 1차 리포트로 위키에 물어 쓰는 중"}
+                          </span>
+                          <div style={{ fontSize: 13, lineHeight: 1.7, color: TEXT.ink }}>
+                            <MarkdownView blocks={blocks} inline />
+                          </div>
                         </div>
                       </WikiLinkContext.Provider>
                     )}
@@ -835,16 +923,19 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
                       </div>
                     )}
 
-                    {reportMats.length > 0 && (
-                      <div role="tablist" style={{ display: "flex", gap: 2, borderBottom: "1px solid #ece8e0" }}>
-                        <TabButton on={tab === "summary"} onClick={() => setTab("summary")}>
-                          종합 리포트
-                        </TabButton>
+                    <div role="tablist" style={{ display: "flex", gap: 2, borderBottom: "1px solid #ece8e0" }}>
+                      <TabButton on={tab === "detail"} onClick={() => setTab("detail")} title="자료만 읽고 무슨 내용인지 자세히 쓴 리포트">
+                        ① 상세 분석
+                      </TabButton>
+                      <TabButton on={tab === "wiki"} onClick={() => setTab("wiki")} title="1차 리포트로 위키에 다시 물어 처리 방법을 쓴 결과">
+                        ② 위키 검토
+                      </TabButton>
+                      {reportMats.length > 0 && (
                         <TabButton on={tab === "files"} onClick={() => setTab("files")}>
                           파일별 리포트 {reportMats.length}
                         </TabButton>
-                      </div>
-                    )}
+                      )}
+                    </div>
 
                     <div ref={reportRef} style={{ display: "flex", flexDirection: "column", gap: 10, flexShrink: 0 }}>
                       {tab === "files" && reportMats.length > 0 ? (
@@ -862,12 +953,28 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
                         />
                       ) : (
                         <>
+                          {tab === "wiki" && outcome.detail.summary && (
+                            <div style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 12, lineHeight: 1.6, color: TEXT.body, background: "#faf9f6", border: "1px solid #f0ede7", borderRadius: 6, padding: "7px 10px" }}>
+                              <span style={{ flex: 1, minWidth: 0 }}>
+                                <b style={{ color: AI.fg, fontWeight: 600 }}>① 1차 상세 분석</b> — {outcome.detail.summary}
+                              </span>
+                              <Box role="button" onClick={() => setTab("detail")} style={{ fontSize: 11.5, color: "#2f5cbb", cursor: "pointer", whiteSpace: "nowrap" }}>
+                                ① 보기
+                              </Box>
+                            </div>
+                          )}
+                          {tab === "detail" && (
+                            <div style={{ fontSize: 11.5, color: TEXT.hint }}>
+                              자료만 읽고 쓴 1차 리포트입니다 — 위키에 물은 결과는 [② 위키 검토]
+                              {outcome.detail.questions.length ? ` · 위키에 물은 것 ${outcome.detail.questions.length}가지` : ""}
+                            </div>
+                          )}
                           <WikiLinkContext.Provider value={links}>
                             <div style={{ fontSize: 13, lineHeight: 1.7, color: TEXT.ink, minHeight: 80 }}>
                               <MarkdownView blocks={blocks} inline />
                             </div>
                           </WikiLinkContext.Provider>
-                          {outcome.cited.length > 0 && (
+                          {tab === "wiki" && outcome.cited.length > 0 && (
                             <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
                               <span style={{ fontSize: 11, color: TEXT.sub }}>근거 페이지</span>
                               {outcome.cited.map((p) => (
@@ -900,18 +1007,10 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
                       )}
                     </div>
 
-                    {/* 옮길 내용 — 파일별 리포트가 있을 때만 */}
-                    {hasReports && (
-                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", borderTop: "1px solid #f0ede7", paddingTop: 10 }}>
-                        <span style={{ fontSize: 11.5, fontWeight: 600, color: TEXT.body, marginRight: 2 }}>업무 · 위키에 옮길 내용</span>
-                        {(["summary", "full", "both"] as const).map((k) => (
-                          <Box key={k} role="radio" aria-checked={scope === k} onClick={() => setScope(k)} style={chipStyle(scope === k)}>
-                            {SCOPE_LABEL[k]}
-                          </Box>
-                        ))}
-                        <span style={{ fontSize: 11.5, color: TEXT.hint }}>{SCOPE_HINT[scope]} · 메모는 종합 리포트에서 줄입니다</span>
-                      </div>
-                    )}
+                    <div style={{ fontSize: 11.5, color: TEXT.hint, borderTop: "1px solid #f0ede7", paddingTop: 10, lineHeight: 1.55 }}>
+                      업무로 옮기면 원본 리포트({attachLine})를 업무 폴더의 <code style={codeStyle}>{analysisBase}/</code> 에 파일로 남기고 알맞은 자리에서
+                      링크합니다 · 메모는 ② 와 ① 요약에서 줄입니다
+                    </div>
 
                     {/* 옮길 곳 — 리포트 아래, 열면 보이는 곳까지 스크롤 */}
                     <div ref={actRef} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -978,10 +1077,8 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
                           </div>
                           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                             <span style={{ flex: 1, fontSize: 11.5, color: TEXT.hint, lineHeight: 1.5 }}>
-                              업무 폴더에 <b style={{ fontWeight: 600 }}>요청 분석.md</b>
-                              {hasReports ? `(${SCOPE_LABEL[scope]})` : ""}
-                              {used?.collected.images.length ? ` · 그림 ${used.collected.images.length}장` : ""}
-                              {used?.direct.length ? ` · 원본 메일 ${used.direct.length}통` : ""} 을 함께 넣습니다
+                              <code style={codeStyle}>{analysisBase}/</code> 에 {attachLine} 을 넣고, index.md 의 요청 분석 · 할 일 · 확인 필요 · 진행 기록에서
+                              링크합니다
                             </span>
                             <GhostButton onClick={() => setAction(null)}>취소</GhostButton>
                             <PrimaryButton onClick={() => void toNewTask()} disabled={!form.title.trim() || flying}>
@@ -996,9 +1093,13 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
                           defaultTaskId={reviewBoard.current?.selectedTaskId() ?? null}
                           title={title}
                           report={placeReport()}
-                          hasReports={hasReports}
-                          scopeLabel={hasReports ? SCOPE_LABEL[scope] : ""}
-                          attach={(name, sc) => attachFor(name, name, sc)}
+                          dir={analysisBase}
+                          newFiles={newFiles()}
+                          extras={attachLine}
+                          tokens={placeTokens}
+                          linksFor={placeLinks}
+                          folderAttach={() => attachFor({ label: attachLine })}
+                          noteAttach={(name) => attachFor({ label: attachLine, note: name })}
                           addSub={async (t, a) => (await boardBridge(2500))?.addSub(t, a) ?? null}
                           onPlaced={(t, paths) => reviewBoard.current?.onPlaced(t, paths) ?? []}
                           launch={(o) => launch(o)}
@@ -1013,14 +1114,10 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
                             <RouteLabel info={routeInfo(ai, "wiki.learn")} />
                           </div>
                           <div style={{ fontSize: 12, color: TEXT.body, lineHeight: 1.6 }}>
-                            리포트를 <code style={codeStyle}>{wikiBase}.md</code> 로
-                            {splitWiki ? (
-                              <>
-                                , 파일별 리포트 {withReport(materials).length}개는 <code style={codeStyle}>{wikiBase}/</code> 에 따로
-                              </>
-                            ) : null}{" "}
-                            저장하고 파일 학습 큐에 넣습니다 — 학습은 뒤에서 돌고 보드 머리띠의 [위키 학습] 칩이 진행을 보입니다. 같은 제목으로
-                            다시 등록하면 같은 소스가 갱신됩니다.
+                            ② 2차 위키 검토를 <code style={codeStyle}>{wikiBase}.md</code> 로, ① 1차 상세 분석
+                            {reportMatsAll.length ? ` · 파일별 리포트 ${reportMatsAll.length}개` : ""} 는 <code style={codeStyle}>{wikiBase}/</code> 에 따로 저장하고(서로 링크)
+                            파일 학습 큐에 넣습니다 — 학습은 뒤에서 돌고 보드 머리띠의 [위키 학습] 칩이 진행을 보입니다. 같은 제목으로 다시 등록하면 같은
+                            소스가 갱신됩니다.
                           </div>
                           {wikiErr && <div style={{ fontSize: 11.5, color: DANGER.fg }}>{wikiErr}</div>}
                           <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
@@ -1200,7 +1297,11 @@ export function ReviewPill(p: {
       {p.phase === "running" ? <AiSignal size={7} /> : <span style={{ width: 8, height: 8, borderRadius: 4, background: done ? GREEN : TEXT.off, flex: "0 0 auto" }} />}
       <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0, flex: 1 }}>
         <span style={{ fontSize: 12.5, fontWeight: 600, color: TEXT.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-          {done ? `분석이 끝났습니다 · ${p.title}` : p.phase === "running" ? "요청 분석 중" : `요청 분석 — 입력 중${p.inputs ? ` · 자료 ${p.inputs}` : ""}`}
+          {done
+            ? `분석이 끝났습니다 · ${p.title}`
+            : p.phase === "running"
+              ? `요청 분석 중${p.stage === "detail" ? " · ① 상세 분석" : p.stage === "write" ? " · ② 위키 검토" : p.stage === "find" || p.stage === "search" ? " · 위키 질의" : ""}`
+              : `요청 분석 — 입력 중${p.inputs ? ` · 자료 ${p.inputs}` : ""}`}
         </span>
         {p.phase === "running" && (
           <>
@@ -1308,11 +1409,12 @@ function RepBody({ body }: { body: string }) {
   );
 }
 
-function TabButton({ on, onClick, children }: { on: boolean; onClick: () => void; children: React.ReactNode }) {
+function TabButton({ on, onClick, title, children }: { on: boolean; onClick: () => void; title?: string; children: React.ReactNode }) {
   return (
     <Box
       role="tab"
       aria-selected={on}
+      title={title}
       onClick={onClick}
       style={{
         fontSize: 12.5,

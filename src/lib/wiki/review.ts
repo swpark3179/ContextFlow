@@ -1,27 +1,31 @@
 /**
- * 업무 보드의 **요청 분석** — 입력한 글과 첨부(메일 · 파일 · 폴더)를 모아 LLM 위키에 비추어 분석한다.
+ * 업무 보드의 **요청 분석** — 입력한 글과 첨부(메일 · 파일 · 폴더)를 두 단계로 분석한다.
  *
  * 자료 모으기는 `lib/review/collect.ts` 가 한다(글 → 첨부 순서, 폴더는 하위까지, DRM · 실패는 사유를 붙여 건너뜀). 여기는
- * 모인 자료(`Material`)를 프롬프트로 엮고 분석을 돌린다.
+ * 모인 자료(`Material`)를 프롬프트로 엮고 분석을 돌린다. 분석은 늘 **복잡한 분석** 슬롯으로 돈다(`PINNED_SLOT`).
  *
  * 1. 그림 분석(`analyzeImages`) — 붙여넣은 그림 · 메일 본문 그림 · 그림 파일을 FabriX I2T 로 한 장씩 글로 옮긴다. PNG · JPEG 가
  *    아니면 웹뷰에서 PNG 로 바꿔 다시 보낸다. 실패한 그림은 사유만 남기고 이어 간다.
  * 2. 파일별 상세 리포트(`fileReport`, 켰을 때) — 파일 · 메일 하나를 끝까지 읽고 개요 · 주요 내용 · 요청과의 관계 · 확인이 필요한
  *    점을 쓴다. 긴 자료는 문단 경계로 나눠(`splitParts`) 부분마다 쓰고 합친다. 그림 자료는 그림 분석 글이 곧 리포트다.
- *    리포트의 핵심 요약은 아래 줄이기를 대신한다(호출 절약).
  * 3. 자료 줄이기(`digestMaterial`) — 자료가 많아 프롬프트 상한을 넘으면 긴 자료를 하나씩 요약한다(collect 가 부른다).
- * 4. 요청 분석(호출 R1 · `reviewfind`) — 요약 · 검색어 · (위키가 크면) 목록에서 읽을 페이지. 실패하면 제목과 본문 앞부분으로 찾는다.
- * 5. 근거 찾기 — 로컬 검색(BM25) 결과와 고른 페이지를 합쳐 최대 `REVIEW_PAGES` 장을 읽는다.
- * 6. 분석(호출 R2, 스트림) — 요약 · 자료별 핵심 · 위키 근거 · 검토 의견 · 확인이 필요한 점 · 처리 제안, 끝에 `reviewtask`
- *    펜스(업무로 등록할 때 쓸 제목 · 요약 · 태그 · 카테고리 · 할 일).
+ * 4. **1차 상세 분석**(`detailReport`, 스트림) — 위키 없이 자료만으로 "무슨 내용인지" 를 자세히 쓴다: 개요 · 요청 사항 · 자료별
+ *    상세 · 핵심 사실 표 · 쟁점 · 확인할 점. 파일별 리포트가 있으면 원본 대신 그 리포트를 싣는다. 끝의 `reviewdetail` 펜스에
+ *    요약 · 검색어 · **위키에 물어볼 질문**.
+ * 5. **2차 위키 검토**(`reviewRequest` 의 뒤 절반) — 1차 리포트로 위키에 다시 묻는다. (위키가 크면 R1 `reviewfind` 로 목록에서
+ *    페이지를 고르고) 질문마다 · 검색어로 로컬 검색(BM25)해 최대 `REVIEW_PAGES` 장을 읽고, 질의별 답 · 관련 선례 · 검토 의견 ·
+ *    확인할 점 · 처리 제안을 쓴다(스트림). 끝에 `reviewtask` 펜스(업무로 등록할 때 쓸 제목 · 요약 · 태그 · 카테고리 · 할 일 · 확인 필요).
  *
- * 위키에는 아무것도 쓰지 않는다 — 결과는 화면(팝업)이 받아 업무 · 기존 업무 · 위키 · 메모로 옮기거나 버린다. 읽지 못한
- * 자료의 목록은 모델이 아니라 앱이 쓴다(`skippedLines`) — 사유가 그대로 남게.
+ * 위키에는 아무것도 쓰지 않는다 — 결과는 화면(팝업)이 받아 업무 · 기존 업무 · 위키 · 메모로 옮기거나 버린다. 옮길 때는 정제한 요약만이
+ * 아니라 **원본 리포트를 파일로**(`요청 분석/<날짜 제목>/` — 1차 · 2차 · 파일별 리포트 · 원본 메일 · 그림, `analysisFiles`) 남기고
+ * 알맞은 자리에서 위키 링크로 잇는다(`analysisLinks` · `analysisIndexPlan` · `hubNote`). 읽지 못한 자료의 목록은 모델이 아니라
+ * 앱이 쓴다(`skippedLines`) — 사유가 그대로 남게.
  */
 import type { AiRoute } from "../ai";
 import * as api from "../api";
 import { extractFencedJson } from "../fencedJson";
 import { imageMarkdown, toPng } from "../images";
+import { BRIEF_INDEX, LOG_HEADING, blockKey, shortDate, type BriefBlock, type BriefPlan } from "../assist/brief";
 import { injectionFor } from "../promptPacks";
 import { CANCELED, runWithRetry } from "../runOnce";
 import { escapeDelims } from "./blocks";
@@ -67,6 +71,15 @@ export const REPORT_FILES_MAX = 40;
 export const REPORT_CALLS_MAX = 80;
 export const REPORT_MAX_TOKENS = 8_192;
 export const REPORT_SUMMARY_CHARS = 800;
+/** 1차 상세 분석 — 펜스 · 자료 본문 합계 상한 · 출력 상한. 2차에 싣는 1차 리포트의 상한. */
+export const DETAIL_LABEL = "reviewdetail";
+export const DETAIL_INPUT_CAP = 40_000;
+export const DETAIL_MAX_TOKENS = 12_288;
+export const DETAIL_IN_REVIEW_CAP = 16_000;
+/** 위키에 물어볼 질문 · 검색어 수. */
+export const QUESTIONS_MAX = 6;
+/** 질문 하나로 찾는 페이지 수. */
+const SEARCH_PER_QUERY = 12;
 /** 메모로 붙일 때 고르는 길이(글자). */
 export const MEMO_LIMITS = [150, 300, 600] as const;
 
@@ -131,10 +144,6 @@ export interface FileReport {
   error?: string;
 }
 
-/** 업무 · 위키로 옮길 때 파일별 리포트를 얼마나 싣나 — 요약 · 리포트 원본 · 둘 다. */
-export type ReportScope = "summary" | "full" | "both";
-export const SCOPE_LABEL: Record<ReportScope, string> = { summary: "요약", full: "리포트 원본", both: "둘 다" };
-
 /** 분석할 입력 — 제목과 자료(입력한 글이 있으면 맨 앞). */
 export interface ReviewInput {
   subject: string;
@@ -164,19 +173,35 @@ export interface ReviewSuggestion {
   tags: string[];
   category: string;
   steps: string[];
+  /** 확인이 필요한 점(짧게) — 신규 업무 index.md 의 `## 확인 필요`. */
+  unknowns: string[];
+}
+
+/** 1차 상세 분석 — 위키 없이 자료만 읽고 무슨 내용인지 자세히 쓴 리포트. */
+export interface ReviewDetail {
+  /** 리포트 본문(마크다운, 펜스 제외). */
+  body: string;
+  /** 핵심 두세 문장. */
+  summary: string;
+  /** 위키에서 찾을 검색어. */
+  keywords: string[];
+  /** 위키에 물어볼 것(절차 · 선례 · 담당 · 주의점). */
+  questions: string[];
 }
 
 export interface ReviewOutcome {
-  /** 검토 본문(마크다운, 펜스 제외). */
+  /** 1차 상세 분석. */
+  detail: ReviewDetail;
+  /** 2차 위키 검토 본문(마크다운, 펜스 제외). */
   answer: string;
   suggestion: ReviewSuggestion | null;
-  /** 답이 인용한 위키 페이지(실제로 있는 것만). */
+  /** 2차가 인용한 위키 페이지(실제로 있는 것만). */
   cited: api.WikiPageMeta[];
   /** 본문을 실은 페이지. */
   used: api.WikiPageMeta[];
   /** 위키가 비어 근거 없이 검토했다. */
   empty: boolean;
-  /** 요청 분석의 요약(없으면 빈 글). */
+  /** 한 줄 요약 — 위키 질의 준비(R1)의 요약, 없으면 1차 요약. */
   summary: string;
 }
 
@@ -232,20 +257,33 @@ function mailHeadLines(h: MailHead): string[] {
   return out;
 }
 
-/** 자료들 → 프롬프트에 싣는 글. 본문 합계는 `MATERIALS_CAP`, 그림 설명은 자료 뒤에 붙인다. */
-export function requestText(i: ReviewInput): string {
+/**
+ * 자료들 → 프롬프트에 싣는 글. 본문 합계는 `cap`(기본 `MATERIALS_CAP`), 그림 설명은 자료 뒤에 붙인다. `reports` 면 파일별 리포트가
+ * 있는 자료는 원본 대신 리포트를 싣는다(1차 상세 분석 — 리포트가 원본을 끝까지 읽고 쓴 것이라 더 촘촘하다).
+ */
+export function requestText(i: ReviewInput, o: { cap?: number; reports?: boolean } = {}): string {
   const ok = i.materials.filter(usable);
-  const caps = allocate(ok.map((m) => [...bodyOf(m)].length), MATERIALS_CAP);
+  const rep = (m: Material) => (o.reports && m.report?.body.trim() ? m.report.body : null);
+  const bodyFor = (m: Material) => rep(m) ?? bodyOf(m);
+  const caps = allocate(ok.map((m) => [...bodyFor(m)].length), o.cap ?? MATERIALS_CAP);
   const out = ["## 받은 요청 · 자료", "", `- 제목: ${maskContacts(i.subject) || "(제목 없음)"}`, `- 자료 ${i.materials.length}건(읽음 ${ok.length})`, ""];
   ok.forEach((m, k) => {
-    const body = maskContacts(bodyOf(m).trim());
+    const fromReport = !!rep(m);
+    const body = maskContacts(bodyFor(m).trim());
     const n = caps[k]!;
     const shown = [...body].length > n ? [...body].slice(0, n).join("") + "\n…(이하 생략)" : body;
-    const note = m.digest?.trim() ? ` 요약="원본 ${(m.chars ?? m.text.length).toLocaleString()}자를 줄임"` : m.truncated ? ' 잘림="앞부분만"' : "";
+    const note = fromReport
+      ? ' source="파일별 리포트"'
+      : m.digest?.trim()
+        ? ` 요약="원본 ${(m.chars ?? m.text.length).toLocaleString()}자를 줄임"`
+        : m.truncated
+          ? ' 잘림="앞부분만"'
+          : "";
     out.push(`<material id="${m.id}" kind="${escapeDelims(m.type)}" name="${escapeDelims(m.name).replace(/"/g, "'")}"${note}>`);
     if (m.mail) out.push(...mailHeadLines(m.mail), "");
     out.push(escapeDelims(shown || (m.kind === "image" ? "(그림 — 아래 분석)" : "(본문 없음)")));
-    const seen = (m.images ?? []).filter((x) => x.text.trim());
+    // 그림 자료의 리포트는 곧 그림 분석 글이다 — 두 번 싣지 않는다.
+    const seen = fromReport && m.kind === "image" ? [] : (m.images ?? []).filter((x) => x.text.trim());
     seen.forEach((x, j) => {
       out.push(`<image n="${j + 1}" name="${escapeDelims(x.name)}">`, escapeDelims(cap(x.text.trim(), IMAGE_NOTE_CAP)), "</image>");
     });
@@ -273,18 +311,117 @@ function catalogLines(catalog: api.WikiPageMeta[], skip: Set<string>): string[] 
     .map((p) => `- [[${p.stem}]] (${KIND_LABEL[p.kind] ?? p.kind}) — ${p.summary}`);
 }
 
-/** 호출 R1 — 요청 요약 · 검색어 · (목록이 있으면) 읽을 페이지. */
+// ── 1차 상세 분석 ─────────────────────────────────────────────────────────
+
+const DETAIL_SYSTEM =
+  "당신은 받은 업무 요청과 첨부 자료를 끝까지 읽고 무슨 내용인지 자세히 정리하는 분석가입니다. 자료에 적힌 사실만 옮기고, 수치 · 날짜 · 조건 · 이름 · 결정 · 오류 문구를 그대로 살립니다. 한국어로 씁니다.";
+
+/** 1차 상세 분석 요청 — 위키 없이 자료만. 끝에 `reviewdetail` 펜스(요약 · 검색어 · 위키에 물어볼 질문). */
+export function buildDetailPrompt(i: { request: string; multi: boolean; reports: boolean; inject: string }): string {
+  return [
+    "# 받은 요청 · 자료",
+    "",
+    i.request,
+    "",
+    ...(i.inject ? [i.inject] : []),
+    "# 할 일 — 1차 상세 분석",
+    "",
+    "위 요청과 자료가 **무엇에 관한 것인지** 자세히 분석한 리포트를 씁니다. 이 단계에서는 위키를 보지 않습니다 — 자료에 적힌 것만으로,",
+    "받은 사람이 원본을 다시 열지 않아도 요청의 전체 그림을 알 수 있게 씁니다. 줄이는 것이 목적이 아닙니다. 길어져도 괜찮습니다.",
+    ...(i.reports ? ["`source=\"파일별 리포트\"` 인 자료는 원본을 끝까지 읽고 쓴 리포트를 원본 대신 실은 것입니다 — 그 사실을 그대로 살립니다."] : []),
+    "아래 섹션을 이 순서로 씁니다(내용이 없는 섹션은 한 줄로 '없음').",
+    "",
+    "## 개요",
+    "- 무엇에 관한 요청인지, 왜 왔는지, 무엇을 바라는지 서너 문장.",
+    "## 요청 사항",
+    "- 누가 · 누구에게 · 무엇을 · 언제까지 — 요청 하나마다 글머리. 기한 · 조건 · 범위를 빠뜨리지 않습니다.",
+    i.multi ? "## 자료별 상세" : "## 자료 상세",
+    i.multi
+      ? "- 자료마다 `### 이름` 소제목을 두고, 그 자료가 말하는 사실 · 결정 · 절차 · 오류 문구를 글머리로. 읽지 못한 자료는 쓰지 않습니다(앱이 따로 적습니다)."
+      : "- 자료가 말하는 사실 · 결정 · 절차 · 오류 문구를 글머리로. 구성(장 · 절 · 표)이 있으면 `###` 소제목으로 따라갑니다.",
+    "## 핵심 사실 · 수치 · 일정",
+    "- 마크다운 표 `| 항목 | 내용 | 출처 |` 로. 출처는 자료 이름. 수치와 고유 이름은 바꾸지 않습니다.",
+    "## 쟁점 · 어긋남",
+    "- 자료 사이 · 자료 안에서 어긋나거나 모호한 것, 요청이 다른 일과 부딪힐 수 있는 것.",
+    "## 확인이 필요한 점",
+    "- 요청자에게 되물어야 할 것 · 빠진 정보. 읽지 못한 자료가 판단에 중요해 보이면 여기서 짚습니다.",
+    "",
+    "- 자료에 없는 사실을 지어내지 않습니다. 개인 연락처 · 비밀번호는 옮기지 않습니다. 위키 링크(`[[…]]`)는 쓰지 않습니다.",
+    "",
+    `맨 마지막에 \`\`\`${DETAIL_LABEL} 펜스 하나를 둡니다 — 다음 단계에서 이 리포트로 위키에 다시 물을 때 씁니다. 펜스 뒤에는 아무것도 쓰지 않습니다.`,
+    "- `summary`: 요청의 핵심 두세 문장(300자 이내).",
+    "- `keywords`: 위키에서 찾을 검색어 최대 8개 — 시스템 · 화면 · 기능 이름, 작업 종류, 오류 문구처럼 위키 본문에 나올 낱말.",
+    `- \`questions\`: 위키(지난 업무 · 절차 · 선례를 모은 사내 지식)에 물어볼 것 최대 ${QUESTIONS_MAX}개 — 처리 절차 · 지난 선례 · 담당 · 주의점을 한 문장씩.`,
+    "",
+    "```" + DETAIL_LABEL,
+    '{"summary": "…", "keywords": ["…"], "questions": ["…?"]}',
+    "```",
+  ].join("\n");
+}
+
+const strList = (x: unknown, n: number, len: number) =>
+  Array.isArray(x) ? [...new Set(x.filter((s): s is string => typeof s === "string").map((s) => clip(s.replace(/\s*\n\s*/g, " "), len)).filter(Boolean))].slice(0, n) : [];
+
+/** 1차 응답 → 본문 · 요약 · 검색어 · 질문. 펜스가 없으면 `## 개요` 의 앞부분을 요약으로. */
+export function parseDetail(text: string): ReviewDetail {
+  const body = stripFences(text, [DETAIL_LABEL]).trim();
+  const got = extractFencedJson(text, DETAIL_LABEL);
+  const v = got && typeof got.value === "object" && got.value !== null && !Array.isArray(got.value) ? (got.value as Record<string, unknown>) : {};
+  const raw = typeof v.summary === "string" ? v.summary.trim() : "";
+  const overview = /^##\s*개요\s*\n([\s\S]*?)(?=^##\s|$(?![\s\S]))/m.exec(body)?.[1] ?? body;
+  const fallback = overview.replace(/^#{1,6}\s+.*$/gm, "").replace(/^\s*[-*+]\s+/gm, "").replace(/\s*\n\s*/g, " ").trim();
+  return {
+    body,
+    summary: clip(raw || fallback, 400),
+    keywords: strList(v.keywords, 8, 40),
+    questions: strList(v.questions, QUESTIONS_MAX, 160),
+  };
+}
+
+/** 1차 상세 분석을 쓴다(스트림). 위키는 보지 않는다. 비면 던진다. */
+export async function detailReport(o: {
+  input: ReviewInput;
+  route: AiRoute;
+  ai: PackSource;
+  signal?: AbortSignal;
+  onPartial?: (text: string) => void;
+}): Promise<ReviewDetail> {
+  const ok = o.input.materials.filter(usable);
+  const r = await runWithRetry(
+    {
+      model: o.route.model,
+      systemPrompt: DETAIL_SYSTEM,
+      temperature: 0.15,
+      maxTokens: DETAIL_MAX_TOKENS,
+      prompt: buildDetailPrompt({
+        request: requestText(o.input, { cap: DETAIL_INPUT_CAP, reports: true }),
+        multi: ok.length > 1,
+        reports: ok.some((m) => !!m.report?.body.trim()),
+        inject: injectionFor("board.review", o.ai.packs, o.ai.settings),
+      }),
+    },
+    { signal: o.signal, onPartial: o.onPartial ? (t) => o.onPartial!(stripFences(t, [DETAIL_LABEL])) : undefined },
+  );
+  canceled(o.signal);
+  const d = parseDetail(r.text);
+  if (!d.body) throw new Error(r.error ?? "1차 상세 분석의 응답이 비어 있습니다");
+  return d;
+}
+
+// ── 2차 위키 검토 ─────────────────────────────────────────────────────────
+
+/** 호출 R1(위키가 클 때 · 1차에 검색어가 없을 때) — 1차 리포트로 요약 · 검색어 · 목록에서 읽을 페이지를 고른다. */
 export function buildReviewFindPrompt(i: { request: string; catalog: api.WikiPageMeta[] }): string {
   const list = catalogLines(i.catalog, new Set());
   return [
-    "# 받은 요청",
+    "# 1차 상세 분석 (받은 요청 · 자료를 읽고 쓴 리포트)",
     "",
     i.request,
     "",
     ...(list.length ? ["# 위키 페이지 목록 (이름 · 요약)", "", ...list, ""] : []),
     "# 할 일",
     "",
-    "이 요청과 자료를 위키에 비추어 분석하려 합니다. 먼저 무엇을 찾아야 하는지 정합니다.",
+    "이 리포트를 위키에 비추어 검토하려 합니다. 먼저 위키에서 무엇을 찾아야 하는지 정합니다.",
     "- `summary`: 요청 · 자료가 무엇에 관한 것이고 무엇을 바라는지 두세 문장으로.",
     "- `keywords`: 위키에서 찾을 검색어 최대 8개 — 시스템 · 화면 · 기능 이름, 작업 종류, 오류 문구처럼 위키 본문에 나올 낱말.",
     list.length ? "- `pages`: 위 목록에서 읽어 볼 페이지 이름 최대 8개(목록에 있는 이름 그대로)." : "- `pages`: 빈 배열.",
@@ -310,16 +447,16 @@ export function parseReviewFind(text: string): { summary: string; keywords: stri
   };
 }
 
-/** 호출 R2 — 검토 본문 + `reviewtask`. */
+/** 호출 R2 — 2차 위키 검토 본문 + `reviewtask`. 입력은 1차 리포트(와 요청자가 적은 글) · 질문 · 위키 근거. */
 export function buildReviewPrompt(i: {
+  detail: ReviewDetail;
+  /** 요청자가 입력 칸에 적은 글(없으면 빈 글) — 1차 리포트에도 녹아 있지만 원문을 짧게 함께 싣는다. */
   request: string;
   summary: string;
   pages: QueryPage[];
   catalog: api.WikiPageMeta[];
   categories: string[];
   inject: string;
-  /** 읽은 자료가 둘 이상 — `## 자료별 핵심` 을 쓰게 한다. */
-  multi?: boolean;
 }): string {
   let used = 0;
   const bodies: string[] = [];
@@ -331,12 +468,20 @@ export function buildReviewPrompt(i: {
   }
   const list = catalogLines(i.catalog, new Set(i.pages.map((p) => p.stem)));
   const empty = !i.pages.length && !i.catalog.length;
+  const qs = i.detail.questions;
   return [
-    "# 받은 요청 · 자료",
+    "# 1차 상세 분석 (받은 요청 · 자료만 읽고 쓴 리포트)",
     "",
-    i.request,
+    "<detail>",
+    escapeDelims(cap(maskContacts(i.detail.body), DETAIL_IN_REVIEW_CAP)),
+    "</detail>",
     "",
+    i.request.trim() ? `# 요청자가 적은 글\n\n<request>\n${escapeDelims(cap(maskContacts(i.request.trim()), 1_500))}\n</request>\n` : "",
     i.summary ? `(요청 요약: ${i.summary})\n` : "",
+    "# 위키에 물어볼 것",
+    "",
+    qs.length ? qs.map((q, k) => `Q${k + 1}. ${q}`).join("\n") : "(따로 정한 질문 없음 — 1차 리포트의 요청 사항마다 위키 근거를 찾습니다)",
+    "",
     "# 관련 위키 페이지 (관련도 순)",
     "",
     bodies.length ? bodies.join("\n") : empty ? "(위키가 비어 있습니다)" : "(검색에 걸린 페이지가 없습니다)",
@@ -349,38 +494,36 @@ export function buildReviewPrompt(i: {
     i.categories.length ? i.categories.slice(0, 80).join(", ") : "(없음)",
     "",
     i.inject,
-    "# 분석 형식 (반드시 지킬 것)",
+    "# 할 일 — 2차 위키 검토 (반드시 지킬 형식)",
     "",
-    "위 요청과 자료를 종합해 위키에 비추어 분석합니다. 위키에 적힌 절차 · 선례 · 주의점을 근거로, 받은 사람이 바로 처리할 수 있게 씁니다.",
+    "1차 상세 분석을 위키에 비추어 검토합니다. 1차가 \"무슨 내용인지\" 였다면, 여기서는 위키에 적힌 절차 · 선례 · 주의점을 근거로",
+    "\"어떻게 처리할지\" 를 받은 사람이 바로 처리할 수 있게 씁니다. 1차 리포트의 내용을 되풀이해 옮기지 않습니다.",
     "아래 섹션을 이 순서로 씁니다(내용이 없는 섹션은 한 줄로 '없음').",
     "",
     "## 요약",
-    "- 누가 무엇을 언제까지 바라는지, 자료가 무엇을 말하는지 두세 줄.",
-    ...(i.multi
-      ? [
-          "## 자료별 핵심",
-          "- 자료마다 `- **이름**(m2): 핵심` 한 줄 또는 짧은 글머리. 자료 사이에 어긋나는 내용이 있으면 짚습니다.",
-          "- 읽지 못한 자료는 여기 쓰지 않습니다(앱이 따로 적습니다).",
-        ]
-      : []),
-    "## 위키 근거",
-    "- 관련된 절차 · 지난 업무 · 주의점을 글머리로. 문장 끝에 근거 페이지를 `[[이름]]` 으로 인용합니다.",
-    "- 위키에 근거가 없으면 '위키에 관련 기록이 없습니다' 라고 씁니다.",
+    "- 결론 두세 줄 — 해도 되는지 · 무엇을 해야 하는지 · 위키가 무엇을 말하는지.",
+    "## 질의별 답",
+    qs.length
+      ? "- 위 질문마다 `### Q1. 질문` 소제목 아래 위키 근거로 답합니다. 문장 끝에 근거 페이지를 `[[이름]]` 으로 인용합니다."
+      : "- 1차 리포트의 요청 사항마다 `### 요청 사항` 소제목 아래 위키 근거로 답합니다. 문장 끝에 근거 페이지를 `[[이름]]` 으로 인용합니다.",
+    "- 위키에 근거가 없으면 그 답에 '위키에 관련 기록이 없습니다' 라고 씁니다 — 추측으로 채우지 않습니다.",
+    "## 관련 선례 · 지난 업무",
+    "- 위키에 있는 비슷한 지난 업무 · 결정 · 장애와 그때 어떻게 했는지를 글머리로, `[[이름]]` 인용과 함께.",
     "## 검토 의견",
     "- 해도 되는지 · 선례와 다른 점 · 위험 · 영향 범위. 위키에 근거가 없는 판단 끝에는 `(위키 근거 없음)` 을 붙입니다.",
     "## 확인이 필요한 점",
-    "- 요청자에게 되물어야 할 것 · 빠진 정보. 읽지 못한 자료가 판단에 중요해 보이면 여기서 짚습니다.",
+    "- 요청자에게 되물어야 할 것 · 위키로도 풀리지 않은 것.",
     "## 처리 제안",
     "- 할 일을 순서대로 번호 목록으로.",
     "",
-    "- 요청 · 자료 · 위키에 없는 사실을 지어내지 않습니다. 개인 연락처 · 비밀번호는 옮기지 않습니다.",
+    "- 1차 리포트 · 위키에 없는 사실을 지어내지 않습니다. 개인 연락처 · 비밀번호는 옮기지 않습니다.",
     "",
     `맨 마지막에 \`\`\`${TASK_LABEL} 펜스 하나를 둡니다 — 이 요청을 업무로 등록할 때 씁니다. 펜스 뒤에는 아무것도 쓰지 않습니다.`,
     "",
     "```" + TASK_LABEL,
     '{"title": "업무 제목 (40자 이내, 무엇을 하는 일인지)", "summary": "한 줄 요약 (80자 이내)",',
     ' "tags": ["태그", "최대 5개"], "category": "위 카테고리 목록에서 고른 것 하나 또는 빈 글",',
-    ' "steps": ["할 일", "최대 8개"]}',
+    ' "steps": ["할 일", "최대 8개"], "unknowns": ["확인이 필요한 점 (짧게)", "최대 6개"]}',
     "```",
   ]
     .filter((p) => p !== "")
@@ -404,6 +547,7 @@ export function parseReviewTask(text: string, categories: string[] = []): Review
     tags: [...new Set(list(v.tags, 5, 30).map((t) => t.replace(/^#/, "")))],
     category,
     steps: list(v.steps, 8, 200),
+    unknowns: [...new Set(list(v.unknowns, QUESTIONS_MAX, 200))],
   };
 }
 
@@ -757,7 +901,13 @@ export async function fileReport(o: {
   };
 }
 
-/** 요청 · 자료를 위키에 비추어 분석한다. 위키가 비어도 근거 없이 분석한다(`empty`). */
+/** 분석의 단계 — 화면이 단계 줄 · 애니메이션을 맞춘다. */
+export type ReviewStage = "detail" | "find" | "search" | "write";
+
+/**
+ * 1차 상세 분석 → 2차 위키 검토. 위키가 비어도 2차는 근거 없이 쓴다(`empty` — 질의별 답은 '위키에 관련 기록이 없습니다').
+ * 1차를 끝내면 `onDetail` 로 먼저 넘긴다(화면이 곧바로 보인다).
+ */
 export async function reviewRequest(o: {
   root: string;
   input: ReviewInput;
@@ -765,28 +915,41 @@ export async function reviewRequest(o: {
   ai: PackSource;
   categories: string[];
   signal?: AbortSignal;
-  onStep?: (step: string) => void;
-  onPartial?: (text: string) => void;
+  onStage?: (stage: ReviewStage) => void;
+  /** 쓰는 중인 글 — 1차 · 2차를 따로. */
+  onPartial?: (stage: "detail" | "write", text: string) => void;
+  onDetail?: (detail: ReviewDetail) => void;
 }): Promise<ReviewOutcome> {
-  const step = (s: string) => o.onStep?.(s);
-  const request = requestText(o.input);
+  // ── 1차: 무슨 내용인지 ──────────────────────────────────────────────
+  o.onStage?.("detail");
+  const detail = await detailReport({
+    input: o.input,
+    route: o.route,
+    ai: o.ai,
+    signal: o.signal,
+    onPartial: o.onPartial ? (t) => o.onPartial!("detail", t) : undefined,
+  });
+  o.onDetail?.(detail);
+
   const status = await api.wikiStatus(o.root, 0).catch(() => null);
+  canceled(o.signal);
   const pages = (status?.pages ?? []).filter((p) => p.kind !== "ledger");
   const system = buildWikiSystemPrompt();
+  const typed = o.input.materials.find((m) => m.kind === "text" && usable(m))?.text ?? "";
 
-  // ── R1: 무엇을 찾을지 ────────────────────────────────────────────────
+  // ── R1: 위키가 크거나 검색어가 없으면 목록에서 고른다 ───────────────────────
   let summary = "";
-  let keywords: string[] = [];
+  let keywords = detail.keywords;
   let planPaths: string[] = [];
-  if (pages.length) {
-    step("요청 분석 중");
+  if (pages.length && (pages.length > FIND_THRESHOLD || !keywords.length)) {
+    o.onStage?.("find");
     const r1 = await runWithRetry(
       {
         model: o.route.model,
         systemPrompt: system,
         temperature: 0.1,
         maxTokens: FINDREQ_MAX_TOKENS,
-        prompt: buildReviewFindPrompt({ request, catalog: pages.length > FIND_THRESHOLD ? pages : [] }),
+        prompt: buildReviewFindPrompt({ request: cap(detail.body, DETAIL_IN_REVIEW_CAP), catalog: pages.length > FIND_THRESHOLD ? pages : [] }),
       },
       { signal: o.signal },
     );
@@ -794,30 +957,31 @@ export async function reviewRequest(o: {
     const found = r1.text ? parseReviewFind(r1.text) : null;
     if (found) {
       summary = found.summary;
-      keywords = found.keywords;
+      keywords = [...new Set([...keywords, ...found.keywords])].slice(0, 12);
       planPaths = found.pages.map((n) => resolveLink(n, pages)?.path).filter((x): x is string => !!x);
     }
   }
 
-  // ── 근거 찾기 ───────────────────────────────────────────────────────
+  // ── 근거 찾기 — 질문마다 · 검색어로 · 제목과 요약으로 ─────────────────────────
   let used: api.WikiPageMeta[] = [];
   let bodies: api.WikiPage[] = [];
   if (pages.length) {
-    step("위키에서 근거 찾는 중");
-    const first = o.input.materials.find(usable);
-    const head = [o.input.subject, summary || (first ? bodyOf(first).slice(0, 400) : "")].join(" ");
-    const [kw, hd] = await Promise.all([
-      keywords.length ? api.wikiSearch(o.root, keywords.join(" "), 20).catch(() => []) : Promise.resolve([] as api.WikiHit[]),
-      api.wikiSearch(o.root, head, 20).catch(() => [] as api.WikiHit[]),
-    ]);
-    const picked = pickContextPages([planPaths, kw.map((h) => h.path), hd.map((h) => h.path)], REVIEW_PAGES);
+    o.onStage?.("search");
+    const queries = [
+      ...detail.questions,
+      keywords.join(" "),
+      [o.input.subject, summary || detail.summary].join(" "),
+    ].filter((q) => q.trim());
+    const hits = await Promise.all(queries.map((q) => api.wikiSearch(o.root, q, SEARCH_PER_QUERY).catch(() => [] as api.WikiHit[])));
+    canceled(o.signal);
+    const picked = pickContextPages([planPaths, ...hits.map((h) => h.map((x) => x.path))], REVIEW_PAGES);
     used = picked.map((p) => pages.find((x) => x.path === p)).filter((p): p is api.WikiPageMeta => !!p);
     bodies = used.length ? await api.wikiReadPages(o.root, used.map((p) => p.path)) : [];
     canceled(o.signal);
   }
 
-  // ── R2: 검토 ────────────────────────────────────────────────────────
-  step("검토 쓰는 중");
+  // ── R2: 2차 위키 검토 ────────────────────────────────────────────────
+  o.onStage?.("write");
   const queryPages: QueryPage[] = used.map((p) => ({
     stem: p.stem,
     title: p.title,
@@ -831,32 +995,33 @@ export async function reviewRequest(o: {
       temperature: WIKI_TEMPERATURE,
       maxTokens: REVIEW_MAX_TOKENS,
       prompt: buildReviewPrompt({
-        request,
+        detail,
+        request: typed,
         summary,
         pages: queryPages,
         catalog: pages,
         categories: o.categories,
         inject: injectionFor("board.review", o.ai.packs, o.ai.settings),
-        multi: o.input.materials.filter(usable).length > 1,
       }),
     },
-    { signal: o.signal, onPartial: o.onPartial ? (t) => o.onPartial!(stripFences(t, [TASK_LABEL])) : undefined },
+    { signal: o.signal, onPartial: o.onPartial ? (t) => o.onPartial!("write", stripFences(t, [TASK_LABEL])) : undefined },
   );
   canceled(o.signal);
   const answer = stripFences(r2.text, [TASK_LABEL]).trim();
-  if (!answer) throw new Error(r2.error ?? "응답이 비어 있습니다");
+  if (!answer) throw new Error(r2.error ?? "2차 위키 검토의 응답이 비어 있습니다");
   const cited: api.WikiPageMeta[] = [];
   for (const l of extractWikiLinks(answer)) {
     const p = resolveLink(l.target, pages);
     if (p && !cited.includes(p)) cited.push(p);
   }
   return {
+    detail,
     answer,
     suggestion: parseReviewTask(r2.text, o.categories),
     cited,
     used,
     empty: !pages.length,
-    summary,
+    summary: summary || detail.summary,
   };
 }
 
@@ -913,8 +1078,8 @@ export function reportFileNames(materials: Material[]): Record<string, string> {
   return out;
 }
 
-/** 파일별 리포트 하나를 따로 저장하는 노트(위키 등록에서 '리포트 원본' 을 고르면 자료마다 하나). */
-export function fileReportNote(i: { title: string; material: Material; at: string; via?: string }): string {
+/** 파일별 리포트 하나를 따로 저장하는 노트(분석 폴더의 `파일별 리포트/` 에 자료마다 하나). `back` 은 1차 상세 분석으로 가는 링크. */
+export function fileReportNote(i: { title: string; material: Material; at: string; via?: string; back?: string }): string {
   const m = i.material;
   const r = m.report!;
   const meta = [
@@ -930,6 +1095,7 @@ export function fileReportNote(i: { title: string; material: Material; at: strin
     `# ${m.name} — 파일별 리포트`,
     "",
     `> ${meta.join(" · ")}`,
+    ...(i.back ? [`> 이 자료를 함께 읽은 리포트 — ${i.back}`] : []),
     "",
     ...(m.path ? [`- 원본: [${m.path.split(/[\\/]/).pop()}](${fileUrl(m.path)})`, ""] : []),
     ...(r.summary.trim() ? ["## 핵심 요약", "", r.summary.trim(), ""] : []),
@@ -941,69 +1107,78 @@ export function fileReportNote(i: { title: string; material: Material; at: strin
     .trimEnd() + "\n";
 }
 
+// ── 원본 리포트를 파일로 · 링크로 ───────────────────────────────────────────
+
+/** 분석 폴더 안의 노트 이름(확장자 없음) · 파일별 리포트 폴더. */
+export const DETAIL_NOTE = "1차 상세 분석";
+export const WIKI_NOTE = "2차 위키 검토";
+export const REPORTS_DIR = "파일별 리포트";
+
+/** 분석 폴더 이름 — `2026-12-12 배포 요청`. */
+export const analysisDirName = (date: string, title: string) => `${date} ${noteName(title)}`;
+
+/** 위키 링크 — 경로(확장자 없음)와 보이는 이름. Obsidian 은 경로 끝이 맞는 노트를 찾는다. */
+export const wikiLink = (target: string, alias: string) => `[[${target}|${alias.replace(/[[\]|]/g, "-")}]]`;
+
+/** 분석 폴더의 리포트로 가는 링크들. */
+export interface AnalysisLinks {
+  detail: string;
+  wiki: string;
+  /** 자료 id → 파일별 리포트 링크. */
+  files: Record<string, string>;
+}
+
 /**
- * 업무 · 서브업무 · 위키로 등록할 노트 — 할 일 · 분석 결과 · 받은 자료(자료마다 머리 줄 · 본문(길면 요약) · 그림) · 읽지 못한
- * 자료(사유). `images` 는 분석한 그림의 임시 경로 → 노트 기준 경로(최상위 노트면 `images/…`), `emls` 는 원본 메일 경로 → 복사한
- * 경로. 둘 다 없으면 원본 경로로 잇는다(위키 등록 — 파일을 옮기지 않는다).
- *
- * `scope` 를 주면 파일별 리포트가 있는 자료는 원본 인용 대신 리포트를 싣는다 — 요약(핵심 요약) · 리포트 원본(전문) · 둘 다.
- * `reportLinks`(자료 id → 위키 링크 대상)가 있으면 전문 대신 따로 저장한 리포트 노트로 잇는다.
+ * `dir`(업무 폴더 · Vault 기준 분석 폴더)의 리포트 링크. `wikiAt` 이 있으면 2차는 그 노트(서브업무 노트 · 위키 등록의 허브)로 —
+ * 분석 폴더에 2차를 따로 두지 않는다.
  */
-export function reviewNote(i: {
-  title: string;
-  input: ReviewInput;
-  outcome: ReviewOutcome;
-  images?: Record<string, string>;
-  emls?: Record<string, string>;
-  at: string;
-  /** 머리 한 줄의 출처 — 기본 `업무 보드의 요청 분석`. */
-  via?: string;
-  scope?: ReportScope;
-  reportLinks?: Record<string, string>;
-}): string {
-  const s = i.outcome.suggestion;
-  const all = i.input.materials;
+export function analysisLinks(dir: string, materials: Material[], wikiAt?: string | null): AnalysisLinks {
+  const names = reportFileNames(materials);
+  const files: Record<string, string> = {};
+  for (const [id, n] of Object.entries(names)) files[id] = wikiLink(`${dir}/${REPORTS_DIR}/${n}`, n);
+  return {
+    detail: wikiLink(`${dir}/${DETAIL_NOTE}`, DETAIL_NOTE),
+    wiki: wikiLink(wikiAt ?? `${dir}/${WIKI_NOTE}`, WIKI_NOTE),
+    files,
+  };
+}
+
+/**
+ * 받은 자료 — 자료마다 머리 줄 · 원본(복사한 메일 · 원래 파일) · 파일별 리포트 링크와 핵심 요약(없으면 요약 · 본문 인용) · 그림,
+ * 그리고 읽지 못한 자료(사유). `images` · `emls` 는 원래 경로 → 이 노트 기준 경로. 없으면 원래 경로로 잇는다.
+ */
+function materialSection(all: Material[], o: { images?: Record<string, string>; emls?: Record<string, string>; reports: Record<string, string> }): string[] {
+  const lines: string[] = [];
+  const ok = all.filter(usable);
   const skipped = all.filter((m) => !usable(m));
-  const reports = i.scope ? withReport(all).length : 0;
-  const lines: string[] = [
-    `# ${i.title}`,
-    "",
-    `> ${i.via ?? "업무 보드의 요청 분석"}으로 만들었습니다 · ${i.at} · 자료 ${all.length}건${skipped.length ? `(읽지 못함 ${skipped.length})` : ""}${reports ? ` · 파일별 리포트 ${reports}건(${SCOPE_LABEL[i.scope!]})` : ""}${i.outcome.empty ? " · 위키 근거 없음" : ""}`,
-    "",
-  ];
-  if (s?.steps.length) lines.push("## 할 일", "", ...s.steps.map((x) => `- [ ] ${x}`), "");
-  lines.push(i.outcome.answer.trim(), "");
-  if (all.some(usable)) lines.push("## 받은 자료", "");
-  all.filter(usable).forEach((m, k) => {
+  if (ok.length) lines.push("## 받은 자료", "");
+  ok.forEach((m, k) => {
     lines.push(`### ${k + 1}. ${m.kind === "text" ? "입력한 글" : m.name}${m.kind === "text" ? "" : ` — ${m.type}`}`, "");
     if (m.mail) {
       lines.push(...mailHeadLines(m.mail).filter((l) => !l.startsWith("- 받는 사람") && !l.startsWith("- 참조")));
       const eml = m.mail.emlPath;
       if (eml) {
-        const copied = i.emls?.[eml];
+        const copied = o.emls?.[eml];
         lines.push(copied ? `- 원본 메일: [${copied.split("/").pop()}](${encodeURI(copied)})` : `- 원본 메일: [${eml.split(/[\\/]/).pop()}](${fileUrl(eml)})`);
       }
-      lines.push("");
     } else if (m.path) {
-      lines.push(`- 원본: [${m.path.split(/[\\/]/).pop()}](${fileUrl(m.path)})${m.truncated ? ` · 원본 ${(m.chars ?? 0).toLocaleString()}자 중 앞부분` : ""}`, "");
+      lines.push(`- 원본: [${m.path.split(/[\\/]/).pop()}](${fileUrl(m.path)})${m.truncated ? ` · 원본 ${(m.chars ?? 0).toLocaleString()}자 중 앞부분` : ""}`);
     }
-    const rep = i.scope && m.report?.body.trim() ? m.report : null;
+    const rep = m.report?.body.trim() ? m.report : null;
+    const link = o.reports[m.id];
+    if (rep && link) lines.push(`- 파일별 리포트: ${link}${rep.parts > 1 ? ` · ${rep.parts}부분으로 나눠 읽음` : ""}`);
+    if (lines[lines.length - 1] !== "") lines.push("");
     if (rep) {
-      if (i.scope !== "full" && rep.summary.trim()) lines.push("**핵심 요약**", "", rep.summary.trim(), "");
-      if (i.scope !== "summary") {
-        const link = i.reportLinks?.[m.id];
-        if (link) lines.push(`**파일별 리포트** — [[${link}]]`, "");
-        else lines.push(`**파일별 리포트**${rep.parts > 1 ? `(${rep.parts}부분으로 나눠 읽음)` : ""}`, "", demote(rep.body.trim(), 2), "");
-      }
+      if (rep.summary.trim()) lines.push(`**핵심 요약** — ${rep.summary.trim()}`, "");
       if (rep.error) lines.push(`> ${rep.error}`, "");
     } else if (m.digest?.trim()) {
       lines.push(`**요약**(원본 ${(m.chars ?? m.text.length).toLocaleString()}자)`, "", m.digest.trim(), "");
     } else if (m.text.trim()) {
       lines.push(...quote(cap(m.text, NOTE_BODY_CAP)), "");
     }
-    if (i.scope && m.report?.error && !rep) lines.push(`(파일별 리포트 없음 — ${m.report.error})`, "");
+    if (m.report?.error && !rep) lines.push(`(파일별 리포트 없음 — ${m.report.error})`, "");
     for (const n of m.images ?? []) {
-      const rel = i.images?.[n.path];
+      const rel = o.images?.[n.path];
       if (rel) lines.push(imageMarkdown(rel), "");
       // 그림 자료는 리포트가 곧 그림 분석 글이다 — 두 번 싣지 않는다.
       if (rep && m.kind === "image") continue;
@@ -1013,5 +1188,143 @@ export function reviewNote(i: {
     if (m.imagesLeft) lines.push(`(그림 ${m.imagesLeft}장은 상한으로 분석하지 않았습니다)`, "");
   });
   if (skipped.length) lines.push("## 읽지 못한 자료", "", ...skipped.map((m) => `- ${m.name} — ${m.reason || "읽지 못했습니다"}${m.path ? ` ([원본](${fileUrl(m.path)}))` : ""}`), "");
-  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+  return lines;
+}
+
+const tidy = (lines: string[]) => lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+
+/** `1차 상세 분석.md` — 1차 리포트 전문 + 받은 자료(원본 · 파일별 리포트 링크 · 그림) · 2차로 가는 링크. */
+export function detailNote(i: {
+  title: string;
+  input: ReviewInput;
+  detail: ReviewDetail;
+  links: AnalysisLinks;
+  at: string;
+  images?: Record<string, string>;
+  emls?: Record<string, string>;
+  via?: string;
+}): string {
+  const all = i.input.materials;
+  const skipped = all.filter((m) => !usable(m)).length;
+  return tidy([
+    `# ${DETAIL_NOTE} — ${i.title}`,
+    "",
+    `> ${i.via ?? "업무 보드의 요청 분석"} · 자료만 읽고 쓴 1차 리포트 · ${i.at} · 자료 ${all.length}건${skipped ? `(읽지 못함 ${skipped})` : ""}`,
+    `> 이 리포트로 위키에 다시 물은 결과 — ${i.links.wiki}`,
+    "",
+    i.detail.body.trim(),
+    "",
+    ...materialSection(all, { images: i.images, emls: i.emls, reports: i.links.files }),
+  ]);
+}
+
+/** `2차 위키 검토.md` — 2차 전문 + 바탕이 된 1차 · 파일별 리포트 링크 + 근거 페이지. */
+export function wikiNote(i: { title: string; outcome: ReviewOutcome; links: AnalysisLinks; at: string; via?: string }): string {
+  const o = i.outcome;
+  const reps = Object.values(i.links.files);
+  return tidy([
+    `# ${WIKI_NOTE} — ${i.title}`,
+    "",
+    `> ${i.via ?? "업무 보드의 요청 분석"} · 1차 리포트로 위키에 다시 물은 2차 검토 · ${i.at} · ${o.empty ? "위키 근거 없음" : `근거 페이지 ${o.used.length}장`}`,
+    `> 바탕 — ${i.links.detail}${reps.length ? ` · 파일별 리포트 ${reps.length}건` : ""}`,
+    "",
+    o.answer.trim(),
+    "",
+    ...(o.cited.length ? ["## 근거 페이지", "", ...o.cited.map((p) => `- [[${p.stem}|${p.title.replace(/[[\]|]/g, "-")}]]`), ""] : []),
+  ]);
+}
+
+/**
+ * 서브업무 노트 · 위키 등록의 허브 — 할 일 + 원본 리포트 링크(1차 요약 · 파일별) + 2차 전문. 2차는 따로 두지 않으므로
+ * `links.wiki` 가 이 노트를 가리킨다(`analysisLinks(…, wikiAt)`).
+ */
+export function hubNote(i: { title: string; input: ReviewInput; outcome: ReviewOutcome; links: AnalysisLinks; dir: string; at: string; copied?: { images: number; emls: number }; via?: string }): string {
+  const o = i.outcome;
+  const all = i.input.materials;
+  const skipped = all.filter((m) => !usable(m));
+  const reps = withReport(all);
+  const steps = o.suggestion?.steps ?? [];
+  return tidy([
+    `# ${i.title}`,
+    "",
+    `> ${i.via ?? "업무 보드의 요청 분석"}으로 만들었습니다 · ${i.at} · 자료 ${all.length}건${skipped.length ? `(읽지 못함 ${skipped.length})` : ""}${reps.length ? ` · 파일별 리포트 ${reps.length}건` : ""}${o.empty ? " · 위키 근거 없음" : ""}`,
+    "",
+    ...(steps.length ? ["## 할 일", "", ...steps.map((x) => `- [ ] ${x}`), ""] : []),
+    "## 원본 리포트",
+    "",
+    `- ${i.links.detail} — 자료만 읽고 무슨 내용인지 쓴 1차 리포트${o.detail.summary ? `: ${o.detail.summary.replace(/\s*\n\s*/g, " ")}` : ""}`,
+    ...(reps.length ? [`- 파일별 리포트 ${reps.length}건 — ${reps.map((m) => i.links.files[m.id]).filter(Boolean).join(" · ")}`] : []),
+    ...(i.copied && (i.copied.images || i.copied.emls)
+      ? [`- 받은 자료 — \`${i.dir}/\`${i.copied.emls ? ` · 원본 메일 ${i.copied.emls}통` : ""}${i.copied.images ? ` · 그림 ${i.copied.images}장` : ""}`]
+      : []),
+    ...(skipped.length ? [`- 읽지 못한 자료 ${skipped.length}건 — 사유는 1차 상세 분석의 끝에`] : []),
+    "",
+    `## ${WIKI_NOTE}`,
+    "",
+    demote(o.answer.trim(), 1),
+    "",
+  ]);
+}
+
+/**
+ * 분석 폴더에 쓸 노트들(`dir` 기준 경로 · 글) — `1차 상세 분석.md`, (`wikiAt` 이 없으면) `2차 위키 검토.md`, `파일별 리포트/NN 이름.md`.
+ * `images` · `emls` 는 원래 경로 → `dir` 기준 경로(복사한 것). 노트끼리 서로 링크한다.
+ */
+export function analysisFiles(i: {
+  title: string;
+  input: ReviewInput;
+  outcome: ReviewOutcome;
+  dir: string;
+  at: string;
+  images?: Record<string, string>;
+  emls?: Record<string, string>;
+  wikiAt?: string | null;
+  via?: string;
+}): { rel: string; text: string }[] {
+  const links = analysisLinks(i.dir, i.input.materials, i.wikiAt);
+  const out = [
+    {
+      rel: `${DETAIL_NOTE}.md`,
+      text: detailNote({ title: i.title, input: i.input, detail: i.outcome.detail, links, at: i.at, images: i.images, emls: i.emls, via: i.via }),
+    },
+  ];
+  if (!i.wikiAt) out.push({ rel: `${WIKI_NOTE}.md`, text: wikiNote({ title: i.title, outcome: i.outcome, links, at: i.at, via: i.via }) });
+  const names = reportFileNames(i.input.materials);
+  for (const m of withReport(i.input.materials)) {
+    out.push({ rel: `${REPORTS_DIR}/${names[m.id]}.md`, text: fileReportNote({ title: i.title, material: m, at: i.at, via: i.via, back: links.detail }) });
+  }
+  return out;
+}
+
+/**
+ * 신규 업무의 index.md 에 앱이 넣는 것(AI 없이) — `## 요청 분석`(날짜 · 2차 · 1차 · 파일별 링크 + 요약 한 줄), `## 할 일`(처리 제안),
+ * `## 확인 필요`, `## 진행 기록`(요청 접수 한 줄). 섹션이 없으면 만들고, 같은 줄은 두 번 넣지 않는다(`applyBriefFile`).
+ */
+export function analysisIndexPlan(i: { outcome: ReviewOutcome; materials: Material[]; dir: string; date: string }): BriefPlan {
+  const links = analysisLinks(i.dir, i.materials);
+  const reps = withReport(i.materials);
+  const day = shortDate(i.date);
+  const sg = i.outcome.suggestion;
+  const summary = (sg?.summary || i.outcome.summary || i.outcome.detail.summary).replace(/\s*\n\s*/g, " ").trim();
+  const blocks: BriefBlock[] = [];
+  const add = (section: string, lines: string[]) => {
+    if (!lines.length) return;
+    const heading = `## ${section}`;
+    const key = blockKey(BRIEF_INDEX, heading);
+    blocks.push({ key, path: BRIEF_INDEX, heading, fallback: heading, lines, from: [key] });
+  };
+  add("요청 분석", [
+    `- ${day} ${links.wiki} · ${links.detail}${reps.length ? ` · 파일별 리포트 ${reps.length}건` : ""}`,
+    ...(summary ? [`  - ${summary}`] : []),
+    ...(reps.length ? [`  - 파일별: ${reps.map((m) => links.files[m.id]).join(" · ")}`] : []),
+  ]);
+  add("할 일", (sg?.steps ?? []).map((x) => `- [ ] ${x}`));
+  add("확인 필요", (sg?.unknowns ?? []).map((u) => `- ${u}`));
+  add(LOG_HEADING, [`- ${day} 요청 접수 · 분석 — ${wikiLink(`${i.dir}/${WIKI_NOTE}`, "요청 분석")}`]);
+  return { blocks, checks: [] };
+}
+
+/** 메모 · 기존 업무에 넣을 때의 분석 글 — 2차 전문 + 1차 요약. */
+export function outcomeText(o: ReviewOutcome): string {
+  return [o.answer.trim(), ...(o.detail.summary ? ["", "## 1차 상세 분석 요약", "", o.detail.summary] : [])].join("\n");
 }

@@ -142,4 +142,48 @@ describe("기존 업무에 넣기", () => {
     const none = await p.placeRound({ route: null, task: TASK, title: "x", report: "", docs: DOCS, focus: null, today: "2026-12-10", inject: "" });
     expect(none.error).toBe(p.NO_PLACE_ROUTE);
   });
+  it("리포트 링크 토큰 — 프롬프트에 목록, 계획은 토큰을 지닌 채, 미리보기는 링크로, 모르는 토큰은 지운다", async () => {
+    const tokens = [
+      { token: "R1", label: "1차 상세 분석" },
+      { token: "R2", label: "2차 위키 검토" },
+      { token: "F1", label: "파일별 리포트 — 절차.docx" },
+    ];
+    const preview = { R1: "[[d/1차 상세 분석|1차 상세 분석]]", R2: "[[d/2차 위키 검토|2차 위키 검토]]", F1: "[[d/파일별 리포트/01 절차 (docx)|01 절차 (docx)]]" };
+    replies = [
+      '```reviewplace\n{"summary":"x","content":[{"to":null,"heading":"요청 분석","lines":["- 금요일 배포 {F1}","- 승인 필요 {R1} {F9}"]}],"notes":[{"text":"배포 요청 접수","to":null}]}\n```',
+    ];
+    const r = await p.placeRound({ route: { model: "m" }, links: { tokens, preview }, task: TASK, title: "배포 요청", report: "## 요약", docs: DOCS, focus: null, today: "2026-12-10", inject: "" });
+    expect(r.error).toBeNull();
+    expect(prompts[0]).toContain("# 리포트 원본");
+    expect(prompts[0]).toContain("- {F1} 파일별 리포트 — 절차.docx");
+    expect(prompts[0]).toContain("근거한 리포트의 토큰을 붙입니다");
+    // 계획에는 토큰이 남는다 — 적용할 때 실제로 만든 폴더의 링크로 바꾼다.
+    const lines = r.plan!.blocks.flatMap((b) => b.lines);
+    expect(lines).toContain("- 금요일 배포 {F1}");
+    const idx = r.changes.find((c) => c.path === "index.md")!.after;
+    expect(idx).toContain("- 금요일 배포 [[d/파일별 리포트/01 절차 (docx)|01 절차 (docx)]]");
+    expect(idx).toContain("- 승인 필요 [[d/1차 상세 분석|1차 상세 분석]]\n");
+    expect(idx).not.toContain("{");
+    // 토큰이 이미 있으면 진행 기록에 따로 붙이지 않는다.
+    expect(idx).toContain("- 12/10(목) 배포 요청 접수\n");
+    // 토큰 없는 링크 표 — 프롬프트에 원본 목록이 없다.
+    const plain = p.buildPlacePrompt({ task: TASK, title: "x", report: "", files: briefFiles(DOCS), focus: null, today: "2026-12-10", inject: "" });
+    expect(plain).not.toContain("# 리포트 원본");
+  });
+
+  it("토큰이 하나도 없으면 진행 기록 첫 줄에 2차 링크, 진행 기록도 없으면 index.md 에 한 줄", () => {
+    const key = "index.md\n## 진행 기록";
+    const log = { key, path: "index.md", heading: "## 진행 기록", fallback: "## 진행 기록", lines: ["", "- 12/10(목) 접수", "- 12/10(목) 둘째"], from: [key] };
+    const body = { key: "index.md\n## 개요", path: "index.md", heading: "## 개요", fallback: "## 개요", lines: ["- 금요일"], from: ["index.md\n## 개요"] };
+    const got = p.ensureLink({ blocks: [body, log], checks: [] }, "2026-12-10");
+    expect(got.blocks[1]!.lines).toEqual(["", "- 12/10(목) 접수 {R2}", "- 12/10(목) 둘째"]);
+    // 이미 토큰이 있으면 그대로.
+    expect(p.ensureLink(got, "2026-12-10")).toBe(got);
+    const bare = p.ensureLink({ blocks: [body], checks: [] }, "2026-12-10");
+    expect(bare.blocks[1]).toMatchObject({ path: "index.md", heading: "## 진행 기록", lines: ["- 12/10(목) 요청 분석 결과를 반영 {R2}"] });
+    const linked = p.linkPlan(bare, { R2: "[[d/2차 위키 검토|2차 위키 검토]]" });
+    expect(linked.blocks[1]!.lines).toEqual(["- 12/10(목) 요청 분석 결과를 반영 [[d/2차 위키 검토|2차 위키 검토]]"]);
+    expect(linked.blocks[0]!.lines).toEqual(["- 금요일"]);
+    expect(p.linkPlan({ blocks: [{ ...body, lines: ["- a {F3}  b"] }], checks: [] }, {}).blocks[0]!.lines).toEqual(["- a b"]);
+  });
 });

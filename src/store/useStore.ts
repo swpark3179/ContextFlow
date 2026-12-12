@@ -40,6 +40,7 @@ import { applyOrder, reorderedList } from "../lib/reorder";
 import { keepTabs, tabKey } from "../lib/tabs";
 import { restoredNote, takeRestored } from "../lib/backup";
 import { sanitizeFolderName } from "../lib/vaultPaths";
+import { BRIEF_INDEX, applyBriefFile, planFiles, type BriefPlan } from "../lib/assist/brief";
 import { templatePrefill } from "../lib/templates";
 import { aiRecommend } from "../lib/aiRecommend";
 import {
@@ -371,16 +372,36 @@ export interface NewTaskState {
   attach?: NewTaskAttach;
 }
 
-/** 새 업무와 함께 적을 것(`NewTaskState.attach`). */
+/** 분석 폴더 · 복사한 파일 · 최상위 노트 — `NewTaskAttach` 가 노트 · index.md 계획을 만들 때 받는다. */
+export interface AttachCtx {
+  /** 실제로 만든 분석 폴더(업무 폴더 기준) — 같은 이름이 있으면 ` (2)` 가 붙은 것. */
+  dir: string;
+  /** 원래 경로 → `dir` 기준 경로(복사한 그림 · 원본 메일). 못 옮긴 것은 없다. */
+  images: Record<string, string>;
+  emls: Record<string, string>;
+  /** 만든 최상위 노트(업무 폴더 기준 경로) — `note` 가 없으면 `null`. */
+  note: string | null;
+}
+
+/**
+ * 새 업무 · 서브업무와 함께 적을 것(`NewTaskState.attach` · 보드의 서브업무 등록). 요청 분석의 원본 리포트는 업무 폴더 안의
+ * 분석 폴더(`dir`)에 파일로 남기고, 최상위 노트(서브업무) · index.md(신규 업무)에서 링크한다.
+ */
 export interface NewTaskAttach {
-  /** 업무 폴더 최상위에 만들 노트 이름(`.md`). 같은 이름이 있으면 `(2)` 가 붙는다. */
-  name: string;
-  /** 업무 폴더로 복사할 그림(절대 경로) — `images/` 로 간다. */
+  /** 새 업무 창에 보일 한 줄(무엇을 함께 적는지). */
+  label: string;
+  /** 원본을 둘 폴더(업무 폴더 기준) — 같은 이름이 있으면 ` (2)` 가 붙는다. */
+  dir: string;
+  /** 복사할 그림(절대 경로) — `<dir>/images/` 로 간다. */
   images: string[];
-  /** 업무 폴더로 복사할 원본 메일(절대 경로) — 최상위로 간다. */
+  /** 복사할 원본 메일(절대 경로) — `<dir>/` 로 간다. */
   emls: string[];
-  /** 복사한 그림 · 메일의 업무 폴더 기준 경로(원래 경로 → 복사한 경로)를 받아 노트 본문을 만든다. */
-  build: (files: { images: Record<string, string>; emls: Record<string, string> }) => string;
+  /** 분석 폴더에 쓸 노트(`dir` 기준 경로 · 글). */
+  files: (ctx: AttachCtx) => { rel: string; text: string }[];
+  /** 업무 폴더 최상위에 만들 노트(서브업무) — 이름(`.md`, 같은 이름이 있으면 ` (2)`) · 본문. */
+  note?: { name: string; build: (ctx: AttachCtx) => string };
+  /** index.md 에 덧붙일 것(신규 업무) — 디스크의 index.md 에 `applyBriefFile` 로 얹는다. */
+  index?: (ctx: AttachCtx) => BriefPlan;
 }
 
 /** 하나씩 복사한다 — 원래 경로와 복사한 경로를 짝지으려면(같은 이름은 비켜 가므로 이름으로는 못 짝짓는다). 못 옮긴 것은 뺀다. */
@@ -398,23 +419,47 @@ async function copyEach(folder: string, target: string, paths: string[]): Promis
 }
 
 /**
- * 업무 폴더에 분석 노트를 적는다(새 업무 · 서브업무 공통) — 그림은 `images/` 로, 원본 메일은 최상위로 복사한 뒤 그 경로로
- * 본문을 만든다. 같은 이름의 노트가 있으면 `이름 (2).md` 처럼 비켜 간다. 만든 노트의 업무 폴더 기준 경로.
+ * 업무 폴더에 요청 분석의 원본을 적는다(새 업무 · 서브업무 공통) — 분석 폴더를 만들고(이름이 겹치면 ` (2)`), 그림은
+ * `<dir>/images/` 로 · 원본 메일은 `<dir>/` 로 복사한 뒤, 분석 폴더의 노트 · 최상위 노트를 쓰고 index.md 에 링크를 덧붙인다.
+ * 만든 최상위 노트의 업무 폴더 기준 경로(없으면 분석 폴더).
  */
 export async function writeAttach(folder: string, a: NewTaskAttach): Promise<string> {
-  const images = a.images.length ? await copyEach(folder, "images", a.images) : {};
-  const emls = a.emls.length ? await copyEach(folder, "", a.emls) : {};
-  const base = a.name.replace(/\.md$/i, "");
-  let made = "";
-  for (let n = 1; n <= 9 && !made; n++) {
+  let dir = "";
+  for (let n = 1; n <= 20 && !dir; n++) {
     try {
-      made = await api.createTaskFile(folder, `${n === 1 ? base : `${base} (${n})`}.md`);
+      dir = (await api.createTaskDir(folder, n === 1 ? a.dir : `${a.dir} (${n})`)).replace(/\/+$/, "");
     } catch (e) {
-      if (api.errKind(e) !== "already_exists" || n === 9) throw e;
+      if (api.errKind(e) !== "already_exists" || n === 20) throw e;
     }
   }
-  await api.writeTextFile(joinPath(folder, made), a.build({ images, emls }));
-  return made;
+  const local = (m: Record<string, string>) =>
+    Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v.startsWith(`${dir}/`) ? v.slice(dir.length + 1) : v]));
+  const images = local(a.images.length ? await copyEach(folder, `${dir}/images`, a.images) : {});
+  const emls = local(a.emls.length ? await copyEach(folder, dir, a.emls) : {});
+  let note: string | null = null;
+  if (a.note) {
+    const base = a.note.name.replace(/\.md$/i, "");
+    for (let n = 1; n <= 9 && !note; n++) {
+      try {
+        note = await api.createTaskFile(folder, `${n === 1 ? base : `${base} (${n})`}.md`);
+      } catch (e) {
+        if (api.errKind(e) !== "already_exists" || n === 9) throw e;
+      }
+    }
+  }
+  const ctx: AttachCtx = { dir, images, emls, note };
+  for (const f of a.files(ctx)) await api.writeTextFile(joinPath(folder, `${dir}/${f.rel}`), f.text);
+  if (a.note && note) await api.writeTextFile(joinPath(folder, note), a.note.build(ctx));
+  if (a.index) {
+    const f = planFiles(a.index(ctx)).find((x) => x.path === BRIEF_INDEX);
+    if (f) {
+      const path = joinPath(folder, BRIEF_INDEX);
+      const disk = await api.readTextFile(path);
+      const next = applyBriefFile(disk, f.blocks, f.checks).text;
+      if (next !== disk) await api.writeTextFile(path, next);
+    }
+  }
+  return note ?? dir;
 }
 
 /** 새 업무 대화상자를 열 때의 빈 칸. 여는 곳(사이드바 · 메뉴 · Ctrl+N)이 모두 이것을 쓴다. */

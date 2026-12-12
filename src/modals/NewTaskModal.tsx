@@ -247,7 +247,7 @@ function NewTaskView() {
               />
             </div>
             {nt.attach && (
-              // 업무 보드의 [요청 분석] 에서 왔다 — 만들면 분석 노트 · 그림 · 원본 메일이 업무 폴더에 함께 들어간다.
+              // 업무 보드의 [요청 분석] 에서 왔다 — 만들면 원본 리포트 · 그림 · 원본 메일이 업무 폴더의 분석 폴더에 들어가고 index.md 가 링크한다.
               <div
                 style={{
                   fontSize: 11.5,
@@ -259,7 +259,7 @@ function NewTaskView() {
                   padding: "6px 9px",
                 }}
               >
-                요청 분석 결과를 ‘{nt.attach.name}’ 로 함께 적습니다
+                {nt.attach.label}
                 {nt.attach.images.length ? ` · 그림 ${nt.attach.images.length}장` : ""}
                 {nt.attach.emls.length ? ` · 원본 메일 ${nt.attach.emls.length}통` : ""}
               </div>
