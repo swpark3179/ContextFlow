@@ -117,3 +117,14 @@ describe("i-WMS 묶기", () => {
     expect(groupInline(es, ts).map((x) => x.title)).toEqual(["DNS 서버에 a.com 을 1.1.1.1 에 맵핑", "x", "y"]);
   });
 });
+
+describe("i-WMS 묶기 — 나누기로 고른 템플릿", () => {
+  it("split 에 든 템플릿은 줄마다 둔다", () => {
+    const ts = [tpl("t", "DNS 매핑"), tpl("u", "방화벽")];
+    const es = [entry(3, "a", { tplId: "t" }), entry(2, "b", { tplId: "u" }), entry(1, "c", { tplId: "t" }), entry(4, "d", { tplId: "u" })];
+    const g = groupInline(es, ts, new Set(["t"]));
+    expect(g.map((x) => x.title)).toEqual(["a", "방화벽 2건", "c"]);
+    expect(leadMap(es, ts, new Set(["t"])).get(3)).toBe(3);
+    expect(leadMap(es, ts, new Set(["t"])).get(4)).toBe(2);
+  });
+});

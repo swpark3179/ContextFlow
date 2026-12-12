@@ -21,8 +21,8 @@ import * as iwmsApi from "../lib/iwms/api";
 import { problemsOf, rowsOf } from "../lib/iwms/check";
 import { SAME, duplicateOf, type Duplicate } from "../lib/iwms/duplicates";
 import { collectMaterial } from "../lib/iwms/material";
-import { targetsOf, type Target } from "../lib/iwms/marks";
-import { groupInline } from "../lib/inline";
+import { targetsFor, type Target } from "../lib/iwms/marks";
+import type { DayEntry } from "../lib/daylog";
 import { useInline } from "../store/inlineStore";
 import { fallbackNote, mergeDrafts, noteLines, type Draft } from "../lib/iwms/parse";
 import { NOTE_LINE_MAX, NOTE_MAX, noteLineLimit, type CodeTable } from "../lib/iwms/prompts";
@@ -34,7 +34,9 @@ import {
   type CommitOut,
   type IwmsCategory,
   type IwmsDay,
+  type IwmsMark,
   type IwmsPreview,
+  type IwmsPush,
   type IwmsSettings,
   type PreviewOut,
   type UndoOut,
@@ -109,6 +111,8 @@ function PushView({ day }: { day: string }) {
   const [aiError, setAiError] = useState("");
   const [iday, setIday] = useState<IwmsDay | null>(null);
   const [targets, setTargets] = useState<Target[]>([]);
+  /** 읽어 온 그날 기록 · 대가 선택 · 입력 이력 — [나누기] · [묶기] 로 대상을 다시 셀 때 쓴다. */
+  const [src, setSrc] = useState<{ entries: DayEntry[]; marks: IwmsMark[]; pushes: IwmsPush[] } | null>(null);
   const [included, setIncluded] = useState<Set<number>>(new Set());
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [table, setTable] = useState<CodeTable | null>(null);
@@ -211,9 +215,12 @@ function PushView({ day }: { day: string }) {
           useInline.getState().load(),
         ]);
         // 같은 날 같은 인라인 템플릿의 기록은 한 행으로 — 대가 구분 · 입력 이력은 대표 줄(가장 먼저 남긴 줄)에 붙는다.
-        const t = targetsOf(groupInline(entries, useInline.getState().templates), marks, pushes);
+        // 검토 화면에서 [나누기] 로 바꿔 둔 템플릿(`splitTemplates`)은 줄마다.
+        const split = new Set(s.splitTemplates ?? []);
+        const t = targetsFor(entries, useInline.getState().templates, split, marks, pushes);
         const d = await useIwms.getState().day(day);
         if (!alive) return;
+        setSrc({ entries, marks, pushes });
         // 이 앱으로 넣었거나, 손으로 이미 넣은 것과 같아 보이는 줄은 기본으로 뺀다 — 같은 일이 두 번 잡힌다.
         const picked = t.filter((x) => !x.pushed.length && (duplicateOf(x.entry.title, d)?.score ?? 0) < SAME);
         setTargets(t);
@@ -284,6 +291,42 @@ function PushView({ day }: { day: string }) {
       };
       setDrafts((prev) => [...prev, blank]);
     }
+  };
+
+  /**
+   * [나누기] · [묶기] — 그 인라인 템플릿을 같은 날 한 행으로 묶을지 줄마다 넣을지 바꾸고 설정에 기억한다(다음에도 그대로).
+   * 그 템플릿의 대상만 다시 세고(넣던 것이었으면 새 줄도 넣는다 — 이미 넣은 줄 · 같아 보이는 줄은 빼고), 넣을 줄 전체를 다시
+   * 정제한다(사람이 고친 칸은 그대로). 분은 건당 분 × 건수 기준이 새 모양을 따라간다.
+   */
+  const toggleGroup = async (t: Target) => {
+    const g = t.group;
+    if (!g || !src || !settings || !iday || busy) return;
+    const next = new Set(settings.splitTemplates ?? []);
+    if (g.split) next.delete(g.tplId);
+    else next.add(g.tplId);
+    const saved = { ...settings, splitTemplates: [...next] };
+    try {
+      await useIwms.getState().saveSettings(saved);
+    } catch (e) {
+      setError(`묶기 설정을 저장하지 못했습니다 — ${api.errMessage(e)}`);
+      return;
+    }
+    const mine = (x: Target) => x.entry.tplId === g.tplId;
+    const fresh = targetsFor(src.entries, useInline.getState().templates, next, src.marks, src.pushes);
+    const wasOn = targets.some((x) => mine(x) && included.has(x.entry.id));
+    const old = new Set(targets.filter(mine).map((x) => x.entry.id));
+    const inc = new Set([...included].filter((id) => !old.has(id)));
+    if (wasOn) {
+      for (const x of fresh) {
+        if (mine(x) && !x.pushed.length && (duplicateOf(x.entry.title, iday)?.score ?? 0) < SAME) inc.add(x.entry.id);
+      }
+    }
+    const keep = drafts.filter((d) => inc.has(d.entryId) && !old.has(d.entryId));
+    setTargets(fresh);
+    setIncluded(inc);
+    setDrafts(keep);
+    const picked = fresh.filter((x) => inc.has(x.entry.id));
+    if (picked.length) await runRefine(iday, saved, picked, keep);
   };
 
   const live = rows.map((t) => draftOf(t.entry.id)).filter((d): d is Draft => !!d);
@@ -549,8 +592,9 @@ function PushView({ day }: { day: string }) {
                 const dup = iday ? duplicateOf(t.entry.title, iday) : null;
                 // 초안이 오기 전의 넣을 줄 — 빠진 줄로 그리면 [넣기] 가 눌리고 뺀 것처럼 보인다.
                 if (on && !d && waiting) return <SkeletonRow key={t.entry.id} t={t} />;
+                const onGroup = t.group && !busy ? () => void toggleGroup(t) : undefined;
                 if (!on || !d) {
-                  return <ExcludedRow key={t.entry.id} t={t} dup={dup} onInclude={() => setIncluding(t, true)} />;
+                  return <ExcludedRow key={t.entry.id} t={t} dup={dup} onInclude={() => setIncluding(t, true)} onGroup={onGroup} />;
                 }
                 return (
                   <DraftRow
@@ -568,6 +612,7 @@ function PushView({ day }: { day: string }) {
                     onMinutes={(m) => update(d.entryId, { minutes: m, edited: { minutes: true } })}
                     onNote={(n) => update(d.entryId, { note: n, edited: { note: true } })}
                     onExclude={() => setIncluding(t, false)}
+                    onGroup={onGroup}
                   />
                 );
               })}
@@ -1111,8 +1156,9 @@ function SkeletonRow({ t }: { t: Target }) {
   return (
     <div style={{ display: "flex", gap: 10, padding: "9px 14px", borderBottom: "1px solid #f0ede7" }}>
       <div style={{ flex: "0 0 230px", minWidth: 0, display: "flex", flexDirection: "column", gap: 4 }}>
-        <div>
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <PriceTag price={t.price} />
+          {t.group && <GroupChip g={t.group} />}
         </div>
         <div style={{ fontSize: 12.5, color: TEXT.ink, lineHeight: 1.5, wordBreak: "break-all" }}>{t.entry.title}</div>
       </div>
@@ -1176,13 +1222,64 @@ function PriceTag({ price }: { price: "O" | "N" }) {
   );
 }
 
+/** 이미 넣은 줄의 사유 — 지금과 다른 모양(묶음 · 줄마다)으로 넣었으면 그렇게 적는다. */
+function pushedText(t: Target): string {
+  if (t.pushedAs === "group") return "묶음 행으로 이미 입력함";
+  if (t.pushedAs === "split") return "줄마다 이미 입력한 기록이 있음";
+  return "이미 이 앱으로 입력함";
+}
+
+/**
+ * 인라인 템플릿 묶음 칩 — 묶인 행은 `DNS 매핑 3건 묶음 · 나누기`, 나뉜 행은 `3건 중 하나 · 묶기`. 누르면 그 유형의 모양을 바꾸고
+ * 기억한다(설정의 `splitTemplates`). `onToggle` 이 없으면(정제 중 등) 표시만.
+ */
+function GroupChip({ g, onToggle }: { g: NonNullable<Target["group"]>; onToggle?: () => void }) {
+  const label = g.split ? `${g.name} ${g.count}건 중 하나` : `${g.count}건 묶음`;
+  const act = g.split ? "묶기" : "나누기";
+  return (
+    <span
+      title={
+        g.split
+          ? `‘${g.name}’ 기록을 줄마다 넣고 있습니다 — [묶기] 를 누르면 같은 날 기록을 한 행으로 묶고, 다음에도 묶습니다`
+          : `같은 날 ‘${g.name}’ 기록 ${g.count}건을 한 행으로 묶었습니다 — [나누기] 를 누르면 줄마다 넣고, 다음에도 나눕니다`
+      }
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 5,
+        fontSize: 11,
+        lineHeight: "17px",
+        padding: "0 2px 0 6px",
+        borderRadius: 3,
+        whiteSpace: "nowrap",
+        color: "#2f5cbb",
+        background: "#eef3fd",
+        maxWidth: 200,
+        overflow: "hidden",
+      }}
+    >
+      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{label}</span>
+      {onToggle && (
+        <Box
+          role="button"
+          onClick={onToggle}
+          style={{ fontWeight: 600, padding: "0 4px", borderRadius: 3, cursor: "pointer" }}
+          hover={{ background: "#dfe8fb" }}
+        >
+          {act}
+        </Box>
+      )}
+    </span>
+  );
+}
+
 /** 이미 i-WMS 에 있는 것과 닮았다는 한 줄. */
 function dupText(dup: Duplicate): string {
   const first = dup.row.note.split("\n")[0] ?? "";
   return `i-WMS 에 ${dup.score >= SAME ? "이미 있음" : "비슷한 행"}: ${dup.category.ciName} › ${dup.category.task} · ${dup.row.minutes}분 "${first}"`;
 }
 
-function ExcludedRow({ t, dup, onInclude }: { t: Target; dup: Duplicate | null; onInclude: () => void }) {
+function ExcludedRow({ t, dup, onInclude, onGroup }: { t: Target; dup: Duplicate | null; onInclude: () => void; onGroup?: () => void }) {
   const pushed = t.pushed.reduce((n, p) => n + p.minutes, 0);
   return (
     <div
@@ -1200,8 +1297,9 @@ function ExcludedRow({ t, dup, onInclude }: { t: Target; dup: Duplicate | null; 
       <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
         {t.entry.title}
       </span>
+      {t.group && <GroupChip g={t.group} onToggle={onGroup} />}
       {t.pushed.length > 0 ? (
-        <span>이 앱으로 입력함 · {pushed}분</span>
+        <span>{pushedText(t)} · {pushed}분</span>
       ) : (
         dup && (
           <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 460 }}>
@@ -1239,6 +1337,7 @@ function DraftRow({
   onMinutes,
   onNote,
   onExclude,
+  onGroup,
 }: {
   t: Target;
   d: Draft;
@@ -1257,6 +1356,8 @@ function DraftRow({
   onMinutes: (m: number) => void;
   onNote: (n: string) => void;
   onExclude: () => void;
+  /** [나누기] · [묶기] — 같은 날 같은 인라인 템플릿이 둘 이상일 때만. 바쁘면 없다. */
+  onGroup?: () => void;
 }) {
   // 대안을 위로 — AI 가 고민한 후보를 먼저 보인다.
   const alt = new Set(d.alternatives.map(categoryKey));
@@ -1289,10 +1390,11 @@ function DraftRow({
       <div style={{ flex: "0 0 230px", minWidth: 0, display: "flex", flexDirection: "column", gap: 4 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <PriceTag price={t.price} />
+          {t.group && <GroupChip g={t.group} onToggle={onGroup} />}
         </div>
         <div style={{ fontSize: 12.5, color: TEXT.ink, lineHeight: 1.5, wordBreak: "break-all" }}>{t.entry.title}</div>
         {t.pushed.length > 0 && (
-          <WarnLine action={{ label: "이번엔 빼기", run: onExclude }}>이미 이 앱으로 입력함 — 중복 주의</WarnLine>
+          <WarnLine action={{ label: "이번엔 빼기", run: onExclude }}>{pushedText(t)} — 중복 주의</WarnLine>
         )}
         {dup && <WarnLine action={t.pushed.length ? undefined : { label: "이번엔 빼기", run: onExclude }}>{dupText(dup)}</WarnLine>}
         {d.issues.map((m) => (

@@ -104,6 +104,8 @@ export interface IwmsSettings {
   /** 옛 설정 파일에는 없다 — 읽는 쪽은 `noteLineLimit` 으로 기본 2줄을 쓴다. */
   noteStyle?: NoteStyle;
   categories: Designated[];
+  /** 같은 날 여러 건이어도 한 행으로 묶지 않고 줄마다 넣는 인라인 템플릿 id(검토 화면의 [나누기]). 옛 설정에는 없다. */
+  splitTemplates?: string[];
 }
 
 /** 오늘의 한일 한 줄의 대가 선택. 고르지 않은 줄(입력 안 함)은 목록에 없다. */

@@ -88,6 +88,8 @@ function DayLogView({ day }: { day: string }) {
   const [handoff] = useState(() => liveHandoff(useIwms.getState().handoff));
   useEffect(() => {
     if (useIwms.getState().handoff) useIwms.setState({ handoff: null });
+    // 묶기 설정(`splitTemplates`)을 알아야 줄마다의 대가 구분을 바르게 보인다.
+    if (!useIwms.getState().settings) void useIwms.getState().load();
   }, []);
   const dir = useRef(handoff ? -1 : 0);
   /** 방금 i-WMS 에 넣은 줄 — 그 줄의 `i-WMS ✓` 칩이 튄다. */
@@ -199,13 +201,25 @@ function DayLogView({ day }: { day: string }) {
    * 같은 날 같은 인라인 템플릿의 기록은 i-WMS 에 한 행으로 간다 — 대가 구분 · 입력 이력은 대표 줄(가장 먼저
    * 남긴 줄)에 붙고, 묶인 줄은 모두 그 값을 보인다. 어느 줄에서 골라도 대표 줄에 적힌다.
    */
-  const lead = leadMap(visible, inlineTemplates);
+  const splitIds = useIwms((x) => x.settings?.splitTemplates);
+  const split = new Set(splitIds ?? []);
+  const lead = leadMap(visible, inlineTemplates, split);
   const leadOf = (id: number) => lead.get(id) ?? id;
+  /**
+   * i-WMS 검토에서 [나누기] 로 바꾼 템플릿의 줄은 줄마다 i-WMS 행이다 — 자기 대가 구분이 없으면 묶었을 때의 대표 줄 것을
+   * 물려받고, 자기 입력 이력이 없으면 묶음으로 넣은 이력을 보인다(`targetsFor` 와 같은 규칙).
+   */
+  const joined = leadMap(visible, inlineTemplates);
+  const priceFor = (id: number) => priceOf.get(leadOf(id)) ?? priceOf.get(joined.get(id) ?? id) ?? null;
+  const pushedFor = (id: number) => {
+    const own = pushedOf.get(leadOf(id)) ?? [];
+    return own.length ? own : (pushedOf.get(joined.get(id) ?? id) ?? []);
+  };
   const groupSize = new Map<number, number>();
   for (const id of lead.values()) groupSize.set(id, (groupSize.get(id) ?? 0) + 1);
   const tplName = (id: string | null | undefined) => (id ? inlineTemplates.find((t) => t.id === id)?.name : undefined);
   /** 대가 구분을 고른 i-WMS 행 — 지금 보이는 줄만 센다(지운 줄의 선택은 이미 빠져 있다). */
-  const marked = new Set(visible.map((e) => leadOf(e.id)).filter((id) => priceOf.has(id))).size;
+  const marked = new Set(visible.filter((e) => priceFor(e.id)).map((e) => leadOf(e.id))).size;
   /** 다른 날짜를 읽는 중 — 옛 목록을 흐리게 두고 누르지 못하게 한다. */
   const stale = loading && shownDay !== day;
   // 오늘 수는 도크가 원본이다 — 되돌리기를 기다리는 줄은 이미 빠져 있다.
@@ -396,8 +410,8 @@ function DayLogView({ day }: { day: string }) {
                 <EntryRow
                   key={e.id}
                   entry={e}
-                  price={priceOf.get(leadOf(e.id)) ?? null}
-                  pushed={pushedOf.get(leadOf(e.id)) ?? []}
+                  price={priceFor(e.id)}
+                  pushed={pushedFor(e.id)}
                   inlineLabel={
                     tplName(e.tplId)
                       ? `${tplName(e.tplId)}${(groupSize.get(leadOf(e.id)) ?? 1) > 1 ? ` · ${groupSize.get(leadOf(e.id))}건 묶음` : ""}`

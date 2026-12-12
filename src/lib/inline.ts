@@ -172,11 +172,13 @@ export interface GroupedEntry extends DayEntry {
  * 대표 줄은 **가장 먼저 남긴 줄**(id 가 가장 작다) — 대가 구분 · 입력 이력이 이 id 에 붙으므로, 그날 기록이
  * 늘어도 대표가 바뀌지 않는다. 제목은 `DNS 매핑 3건`, 내용은 남긴 문장 목록이다. 한 건이면 접지 않는다.
  * 템플릿이 사라진 기록은 보통 줄로 둔다. 순서는 원래 목록에서 대표 줄의 자리다.
+ *
+ * `split` 에 든 템플릿은 묶지 않는다 — i-WMS 검토 화면에서 그 유형을 [나누기] 로 바꿔 둔 것(`IwmsSettings.splitTemplates`).
  */
-export function groupInline(entries: DayEntry[], templates: InlineTemplate[]): GroupedEntry[] {
+export function groupInline(entries: DayEntry[], templates: InlineTemplate[], split?: ReadonlySet<string>): GroupedEntry[] {
   const byTpl = new Map<string, DayEntry[]>();
   for (const e of entries) {
-    if (!e.tplId || !templates.some((t) => t.id === e.tplId)) continue;
+    if (!e.tplId || split?.has(e.tplId) || !templates.some((t) => t.id === e.tplId)) continue;
     byTpl.set(e.tplId, [...(byTpl.get(e.tplId) ?? []), e]);
   }
   const out: GroupedEntry[] = [];
@@ -203,9 +205,9 @@ export function groupInline(entries: DayEntry[], templates: InlineTemplate[]): G
 }
 
 /** 줄 id → 묶음의 대표 id(묶이지 않은 줄은 자기 자신). 날짜 팝업의 대가 구분 표시가 쓴다. */
-export function leadMap(entries: DayEntry[], templates: InlineTemplate[]): Map<number, number> {
+export function leadMap(entries: DayEntry[], templates: InlineTemplate[], split?: ReadonlySet<string>): Map<number, number> {
   const map = new Map<number, number>();
-  for (const g of groupInline(entries, templates)) {
+  for (const g of groupInline(entries, templates, split)) {
     for (const id of g.members ?? [g.id]) map.set(id, g.id);
   }
   return map;
