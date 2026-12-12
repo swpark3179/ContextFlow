@@ -4,6 +4,7 @@ import {
   SLOT_INFO,
   SLOT_KEYS,
   featureSlot,
+  PINNED_SLOT,
   looksLikeGuid,
   modelLabel,
   type AiFeature,
@@ -85,7 +86,7 @@ export function slotModel(s: Pick<AiState, "settings">, slot: SlotKey): string {
 
 /** 기능이 고른 것 — 슬롯 이름 또는 모델 id. 지정이 없으면 기능의 기본 슬롯. */
 export function featureChoice(s: Pick<AiState, "settings">, feature: AiFeature): string {
-  return s.settings?.features?.[feature]?.trim() || featureSlot(feature);
+  return PINNED_SLOT[feature] ?? (s.settings?.features?.[feature]?.trim() || featureSlot(feature));
 }
 
 /** 선택(슬롯 이름 · 모델 id) → 모델 id. */

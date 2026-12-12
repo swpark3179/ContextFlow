@@ -1202,6 +1202,115 @@ svg {
   animation: none;
 }
 
+/*
+ * 보드 배치 애니메이션(`AI 로 배치` · `격자로 정돈`) — 노드의 `data-arrange` 로 단계를 고른다.
+ * think: AI 가 검토하는 동안 고른 카드가 숨 쉬듯 빛난다. lift: 날아가는 동안 들린 그림자. land: 내려앉으며 한 번 튄다.
+ * 유령 틀(`cf-arrange-ghost`)은 갈 자리를 먼저 보이고, 내려앉은 카드에 이어진 선은 잠깐 빛난다(`cf-arrange-glow`).
+ * 애니메이션은 인라인 그림자보다 앞서므로 카드 고유의 그림자를 건드리지 않고 덮었다 돌려준다.
+ */
+@keyframes cfArrangeThink {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px rgba(58, 111, 216, 0.18),
+      0 1px 3px rgba(35, 33, 30, 0.08);
+  }
+  50% {
+    box-shadow:
+      0 0 0 5px rgba(58, 111, 216, 0.3),
+      0 6px 18px rgba(58, 111, 216, 0.16);
+  }
+}
+@keyframes cfArrangeLift {
+  to {
+    box-shadow:
+      0 0 0 2px rgba(58, 111, 216, 0.22),
+      0 16px 32px rgba(35, 33, 30, 0.2);
+    transform: scale(1.035);
+  }
+}
+@keyframes cfArrangeLand {
+  0% {
+    box-shadow:
+      0 0 0 2px rgba(58, 111, 216, 0.22),
+      0 16px 32px rgba(35, 33, 30, 0.2);
+    transform: scale(1.035);
+  }
+  45% {
+    box-shadow:
+      0 0 0 6px rgba(58, 111, 216, 0.22),
+      0 2px 6px rgba(35, 33, 30, 0.1);
+    transform: scale(0.975);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+@keyframes cfArrangeGhost {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes cfArrangeGlow {
+  0% {
+    stroke-opacity: 0;
+  }
+  30% {
+    stroke-opacity: 0.55;
+  }
+  100% {
+    stroke-opacity: 0;
+  }
+}
+[data-arrange="think"] {
+  animation: cfArrangeThink 1.6s ease-in-out infinite;
+}
+[data-arrange="lift"] {
+  animation: cfArrangeLift 160ms var(--e-out) forwards;
+  z-index: 2;
+}
+[data-arrange="land"] {
+  animation: cfArrangeLand 420ms var(--e-pop);
+}
+.cf-arrange-ghost {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1.5px dashed rgba(58, 111, 216, 0.55);
+  border-radius: 8px;
+  background: rgba(58, 111, 216, 0.05);
+  pointer-events: none;
+  animation: cfArrangeGhost 220ms var(--e-out) backwards;
+  transition: opacity 260ms linear;
+}
+.cf-arrange-glow {
+  animation: cfArrangeGlow 700ms ease-out forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-arrange="think"] {
+    animation: cfFade 2s ease-in-out infinite;
+  }
+  [data-arrange="lift"],
+  [data-arrange="land"],
+  .cf-arrange-ghost,
+  .cf-arrange-glow {
+    animation: none;
+  }
+}
+:root[data-motion="reduce"] [data-arrange="think"] {
+  animation: cfFade 2s ease-in-out infinite;
+}
+:root[data-motion="reduce"] [data-arrange="lift"],
+:root[data-motion="reduce"] [data-arrange="land"],
+:root[data-motion="reduce"] .cf-arrange-ghost,
+:root[data-motion="reduce"] .cf-arrange-glow {
+  animation: none;
+}
+
 /* Native window chrome is disabled; this makes the custom title bar draggable. */
 [data-tauri-drag-region] {
   -webkit-user-select: none;

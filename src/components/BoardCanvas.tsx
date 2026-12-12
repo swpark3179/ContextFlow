@@ -39,6 +39,7 @@ import {
   type RefObject,
 } from "react";
 import type { TaskMeta } from "../lib/api";
+import type { ArrangeFx } from "../lib/boardMotion";
 import {
   INK_COLOR,
   checkNode,
@@ -238,6 +239,8 @@ export interface BoardCanvasProps {
   onSubsHidden: (n: number) => void;
   /** 서브업무 카드에서 선을 이으려 했다. */
   onNoLink: () => void;
+  /** 배치 애니메이션의 연출(`AI 로 배치` · `격자로 정돈`) — 없으면 그리지 않는다. */
+  arrange?: ArrangeFx | null;
 }
 
 export default function BoardCanvas(p: BoardCanvasProps) {
@@ -1104,9 +1107,17 @@ export default function BoardCanvas(p: BoardCanvasProps) {
           transform: `translate(${r2(cam.panX)}px, ${r2(cam.panY)}px) scale(${cam.zoom})`,
         }}
       >
+        {p.arrange?.ghosts.map((g, k) => (
+          <div
+            key={`ghost${k}`}
+            className="cf-arrange-ghost"
+            style={{ left: g.x, top: g.y, width: g.w, height: g.h, opacity: p.arrange?.ghostsOut ? 0 : 1 }}
+          />
+        ))}
         {groups.map((n) => (
           <GroupNode
             key={n.id}
+            fx={p.arrange?.nodes.get(n.id) === "think" ? "think" : undefined}
             n={n}
             selected={selSet.has(n.id)}
             snap={snapNow?.id === n.id}
@@ -1158,6 +1169,9 @@ export default function BoardCanvas(p: BoardCanvasProps) {
                       setEdit({ id: ed.id, kind: "edge" });
                     }}
                   />
+                  {p.arrange?.glow.has(ed.id) && (
+                    <path className="cf-arrange-glow" d={d} stroke="#3a6fd8" strokeWidth={7} strokeLinecap="round" strokeOpacity={0} fill="none" />
+                  )}
                   <path d={d} stroke={col} strokeWidth={on ? 2.5 : 1.8} fill="none" />
                   {(ed.toEnd ?? "arrow") === "arrow" && <polygon points={arrowHead(to, c2)} fill={col} />}
                   {ed.fromEnd === "arrow" && <polygon points={arrowHead(from, c1)} fill={col} />}
@@ -1249,6 +1263,7 @@ export default function BoardCanvas(p: BoardCanvasProps) {
               selected={selected}
               snap={snapNow?.id === n.id}
               fresh={p.fresh.has(n.id)}
+              fx={p.arrange?.nodes.get(n.id)}
               dim={dim}
               onDown={(e) => onNodeDown(e, n)}
               onDouble={(e) => onNodeDouble(e, n)}
@@ -1495,6 +1510,7 @@ function NodeShell({
   selected,
   snap,
   fresh,
+  fx,
   dim,
   onDown,
   onDouble,
@@ -1525,6 +1541,8 @@ function NodeShell({
   /** 끄는 선의 끝이 여기에 붙는다. */
   snap: boolean;
   fresh: boolean;
+  /** 배치 애니메이션의 단계 — CSS 가 `data-arrange` 로 그림자 · 튐을 그린다. */
+  fx?: "think" | "lift" | "land";
   dim: boolean;
   onDown: (e: RME) => void;
   onDouble: (e: RME) => void;
@@ -1552,6 +1570,7 @@ function NodeShell({
   return (
     <div
       data-node={n.id}
+      data-arrange={fx}
       className={fresh ? "cf-enter" : undefined}
       onMouseDown={onDown}
       onDoubleClick={onDouble}
@@ -1643,6 +1662,7 @@ function InkShape({ n, selected, inv, onDown }: { n: CanvasNode; selected: boole
 
 function GroupNode({
   n,
+  fx,
   selected,
   snap,
   editing,
@@ -1653,6 +1673,8 @@ function GroupNode({
   inv,
 }: {
   n: CanvasNode;
+  /** AI 가 배치를 검토하는 동안 — 영역은 크므로 튀지 않고 숨쉬기만. */
+  fx?: "think";
   selected: boolean;
   snap: boolean;
   editing: boolean;
@@ -1665,6 +1687,7 @@ function GroupNode({
   const c = colorOf(n.color) ?? { bd: "#d5d0c6", bg: "rgba(240,237,231,.45)" };
   return (
     <div
+      data-arrange={fx}
       style={{
         position: "absolute",
         left: n.x,

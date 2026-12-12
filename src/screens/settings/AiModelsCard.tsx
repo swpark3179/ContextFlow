@@ -3,6 +3,7 @@ import { AiSignal, AiStep, Box, Collapse, Input, Select } from "../../lib/ui";
 import { AI, TEXT } from "../../lib/design";
 import {
   AI_FEATURES,
+  PINNED_SLOT,
   SLOT_INFO,
   SLOT_KEYS,
   featureSlot,
@@ -219,85 +220,110 @@ export default function AiModelsCard() {
             const def = featureSlot(f.id);
             const custom = !(SLOT_KEYS as string[]).includes(choice);
             const model = resolveChoice(ai, choice);
-            const open = openFeature === f.id;
+            const pinned = PINNED_SLOT[f.id];
+            const open = !pinned && openFeature === f.id;
             return (
               <div key={f.id} style={{ borderTop: "1px solid #f4f1ec", padding: "8px 0" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                   <div style={{ flex: "0 0 150px", minWidth: 0 }} title={f.note}>
                     <div style={{ fontSize: 12.5, fontWeight: 500 }}>{f.label}</div>
                   </div>
-                  <div role="radiogroup" aria-label={`${f.label} 모델`} style={{ display: "flex", gap: 4, flexWrap: "wrap", flex: 1 }}>
-                    {SLOT_KEYS.map((k) => {
-                      const on = !custom && choice === k;
-                      return (
-                        <Box
-                          key={k}
-                          role="radio"
-                          aria-checked={on}
-                          tabIndex={0}
-                          onClick={() => {
-                            setOpenFeature(null);
-                            guard(ai.saveFeature(f.id, k === def ? "" : k));
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
+                  {pinned ? (
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
+                      <span
+                        style={{
+                          height: 24,
+                          padding: "0 9px",
+                          display: "flex",
+                          alignItems: "center",
+                          borderRadius: 4,
+                          fontSize: 11.5,
+                          whiteSpace: "nowrap",
+                          border: "1px solid #cddcf8",
+                          background: "#eef3fd",
+                          color: "#2f5cbb",
+                          fontWeight: 600,
+                        }}
+                      >
+                        {SLOT_INFO[pinned].label}
+                        <span style={{ marginLeft: 4, fontSize: 10.5, color: TEXT.hint, fontWeight: 400 }}>고정</span>
+                      </span>
+                      <span style={{ fontSize: 11, color: TEXT.hint }}>이 기능은 늘 이 슬롯의 모델을 씁니다</span>
+                    </div>
+                  ) : (
+                    <div role="radiogroup" aria-label={`${f.label} 모델`} style={{ display: "flex", gap: 4, flexWrap: "wrap", flex: 1 }}>
+                      {SLOT_KEYS.map((k) => {
+                        const on = !custom && choice === k;
+                        return (
+                          <Box
+                            key={k}
+                            role="radio"
+                            aria-checked={on}
+                            tabIndex={0}
+                            onClick={() => {
+                              setOpenFeature(null);
                               guard(ai.saveFeature(f.id, k === def ? "" : k));
-                            }
-                          }}
-                          className="cf-focus"
-                          style={{
-                            height: 24,
-                            padding: "0 9px",
-                            display: "flex",
-                            alignItems: "center",
-                            borderRadius: 4,
-                            fontSize: 11.5,
-                            cursor: "pointer",
-                            whiteSpace: "nowrap",
-                            border: `1px solid ${on ? "#cddcf8" : "#e6e2da"}`,
-                            background: on ? "#eef3fd" : "#fff",
-                            color: on ? "#2f5cbb" : TEXT.body,
-                            fontWeight: on ? 600 : 400,
-                            transition: "background var(--m-quick) linear, border-color var(--m-quick) linear",
-                          }}
-                          hover={on ? undefined : { background: "#f7f5f1" }}
-                        >
-                          {SLOT_INFO[k].label}
-                          {k === def && <span style={{ marginLeft: 4, fontSize: 10.5, color: TEXT.hint, fontWeight: 400 }}>기본</span>}
-                        </Box>
-                      );
-                    })}
-                    <Box
-                      role="radio"
-                      aria-checked={custom}
-                      tabIndex={0}
-                      onClick={() => setOpenFeature(open ? null : f.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          setOpenFeature(open ? null : f.id);
-                        }
-                      }}
-                      className="cf-focus"
-                      style={{
-                        height: 24,
-                        padding: "0 9px",
-                        display: "flex",
-                        alignItems: "center",
-                        borderRadius: 4,
-                        fontSize: 11.5,
-                        cursor: "pointer",
-                        border: `1px solid ${custom ? "#cddcf8" : "#e6e2da"}`,
-                        background: custom ? "#eef3fd" : "#fff",
-                        color: custom ? "#2f5cbb" : TEXT.sub,
-                        fontWeight: custom ? 600 : 400,
-                      }}
-                      hover={custom ? undefined : { background: "#f7f5f1" }}
-                    >
-                      모델 지정…
-                    </Box>
-                  </div>
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                guard(ai.saveFeature(f.id, k === def ? "" : k));
+                              }
+                            }}
+                            className="cf-focus"
+                            style={{
+                              height: 24,
+                              padding: "0 9px",
+                              display: "flex",
+                              alignItems: "center",
+                              borderRadius: 4,
+                              fontSize: 11.5,
+                              cursor: "pointer",
+                              whiteSpace: "nowrap",
+                              border: `1px solid ${on ? "#cddcf8" : "#e6e2da"}`,
+                              background: on ? "#eef3fd" : "#fff",
+                              color: on ? "#2f5cbb" : TEXT.body,
+                              fontWeight: on ? 600 : 400,
+                              transition: "background var(--m-quick) linear, border-color var(--m-quick) linear",
+                            }}
+                            hover={on ? undefined : { background: "#f7f5f1" }}
+                          >
+                            {SLOT_INFO[k].label}
+                            {k === def && <span style={{ marginLeft: 4, fontSize: 10.5, color: TEXT.hint, fontWeight: 400 }}>기본</span>}
+                          </Box>
+                        );
+                      })}
+                      <Box
+                        role="radio"
+                        aria-checked={custom}
+                        tabIndex={0}
+                        onClick={() => setOpenFeature(open ? null : f.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setOpenFeature(open ? null : f.id);
+                          }
+                        }}
+                        className="cf-focus"
+                        style={{
+                          height: 24,
+                          padding: "0 9px",
+                          display: "flex",
+                          alignItems: "center",
+                          borderRadius: 4,
+                          fontSize: 11.5,
+                          cursor: "pointer",
+                          border: `1px solid ${custom ? "#cddcf8" : "#e6e2da"}`,
+                          background: custom ? "#eef3fd" : "#fff",
+                          color: custom ? "#2f5cbb" : TEXT.sub,
+                          fontWeight: custom ? 600 : 400,
+                        }}
+                        hover={custom ? undefined : { background: "#f7f5f1" }}
+                      >
+                        모델 지정…
+                      </Box>
+                    </div>
+                  )}
                   <span
                     title={model ?? ""}
                     style={{ flex: "0 0 150px", fontSize: 11.5, color: TEXT.sub, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
