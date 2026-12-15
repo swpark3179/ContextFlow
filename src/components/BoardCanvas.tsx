@@ -39,7 +39,7 @@ import {
   type RefObject,
 } from "react";
 import type { TaskMeta } from "../lib/api";
-import type { ArrangeFx } from "../lib/boardMotion";
+import type { ArrangeFx, ArrangePhase } from "../lib/boardMotion";
 import {
   INK_COLOR,
   checkNode,
@@ -113,6 +113,10 @@ import {
   noteFont,
   type RegState,
 } from "./BoardCards";
+
+/** 배치 연출의 단계를 노드 종류에 맞게 — 영역은 숨쉬기 · 크기 바뀜만, 카드는 크기 바뀜이 없다. */
+const groupFx = (f: ArrangePhase | undefined) => (f === "think" || f === "grow" ? f : undefined);
+const cardFx = (f: ArrangePhase | undefined) => (f === "grow" ? undefined : f);
 
 /** `pen` = 선 도구 — 자유선(획마다 노드 하나). 카드끼리 잇는 선은 선택 도구에서 카드 변의 점을 끈다. */
 export type Tool = "select" | "note" | "area" | "pen";
@@ -1110,14 +1114,14 @@ export default function BoardCanvas(p: BoardCanvasProps) {
         {p.arrange?.ghosts.map((g, k) => (
           <div
             key={`ghost${k}`}
-            className="cf-arrange-ghost"
+            className={g.box ? "cf-arrange-ghost box" : "cf-arrange-ghost"}
             style={{ left: g.x, top: g.y, width: g.w, height: g.h, opacity: p.arrange?.ghostsOut ? 0 : 1 }}
           />
         ))}
         {groups.map((n) => (
           <GroupNode
             key={n.id}
-            fx={p.arrange?.nodes.get(n.id) === "think" ? "think" : undefined}
+            fx={groupFx(p.arrange?.nodes.get(n.id))}
             n={n}
             selected={selSet.has(n.id)}
             snap={snapNow?.id === n.id}
@@ -1263,7 +1267,7 @@ export default function BoardCanvas(p: BoardCanvasProps) {
               selected={selected}
               snap={snapNow?.id === n.id}
               fresh={p.fresh.has(n.id)}
-              fx={p.arrange?.nodes.get(n.id)}
+              fx={cardFx(p.arrange?.nodes.get(n.id))}
               dim={dim}
               onDown={(e) => onNodeDown(e, n)}
               onDouble={(e) => onNodeDouble(e, n)}
@@ -1673,8 +1677,8 @@ function GroupNode({
   inv,
 }: {
   n: CanvasNode;
-  /** AI 가 배치를 검토하는 동안 — 영역은 크므로 튀지 않고 숨쉬기만. */
-  fx?: "think";
+  /** AI 가 배치를 검토하는 동안 숨쉬기(`think`), 배치로 크기가 바뀌는 동안 테두리가 밝다(`grow`) — 영역은 크므로 튀지 않는다. */
+  fx?: "think" | "grow";
   selected: boolean;
   snap: boolean;
   editing: boolean;

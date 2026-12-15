@@ -107,7 +107,7 @@ export interface BoardMenuActions {
   restack: (ids: string[], op: StackOp) => void;
   /** [격자로 정돈] — 고른 것만. */
   arrange: (ids: string[]) => void;
-  /** [AI 로 배치] — 고른 것만. AI 가 묶음 · 흐름 방향을 고르고, 선으로 이어진 것은 함께 화살표 방향으로. */
+  /** [AI 로 배치] — 고른 것만. AI 가 묶음 · 흐름 방향을 고르고, 선으로 이어진 것은 함께 화살표 방향으로 — 카드가 든 영역 안에서. */
   arrangeAI: (ids: string[]) => void;
   /** 그 자리에 인라인 템플릿 카드를 놓는다(칸은 비고 기록 전). */
   addInline: (at: Pt, tplId: string) => void;
@@ -425,8 +425,8 @@ export default function BoardMenu({
           badge="✦"
           tone="violet"
           label="AI 로 배치"
-          hint="선 유지 · 의미별 묶음"
-          title="AI 가 고른 것의 묶음 · 흐름 방향을 검토하고 날려 보냅니다 — 화살표로 이어진 것은 이어진 채 화살표 방향으로"
+          hint="영역 안에서 · 선 유지"
+          title="AI 가 고른 것의 묶음 · 흐름 방향을 검토하고 날려 보냅니다 — 카드는 자기가 든 영역 안에서, 화살표는 엇갈리지 않게 이어진 채 화살표 방향으로. 모자라면 영역을 넓히고 이웃을 비켜 놓습니다"
           off={broken || units < 2}
           why={units < 2 ? "따로 놓을 것이 하나뿐입니다 — 영역에 든 것은 영역을 따라갑니다" : undefined}
           onClick={run(() => act.arrangeAI(ids))}

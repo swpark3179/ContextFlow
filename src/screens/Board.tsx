@@ -127,8 +127,8 @@ import { joinPath, nowStamp, today } from "../lib/format";
 import type { ClipImage } from "../lib/images";
 import { parsePattern } from "../lib/inline";
 import { AiSignal, Box, Input, Popover, reducedMotion } from "../lib/ui";
-import { applyPlan, arrangeInput, arrangeRound, fixPlan, unitTargets } from "../lib/boardLayout";
-import { GLOW_MS, frameAt, fxAt, motionPlan, type ArrangeFx } from "../lib/boardMotion";
+import { applyPlan, arrangeInput, arrangeRound, arrangeSummary, fixPlan, unitTargets } from "../lib/boardLayout";
+import { ARRANGE_SPAN, GLOW_MS, frameAt, fxAt, motionPlan, type ArrangeFx, type Ghost, type MotionOptions } from "../lib/boardMotion";
 import { routeRun, useAi } from "../store/aiStore";
 import BoardCanvas, { type BoardCanvasHandle, type MenuTarget, type Tool } from "../components/BoardCanvas";
 import BoardCategoryPanel from "../components/BoardCategoryPanel";
@@ -923,13 +923,14 @@ export default function Board() {
    * 프레임은 화면에만 그리고(저장 · 되돌리기 없이) 다 내려앉으면 한 번 적용한다 — Ctrl+Z 한 번에 되돌린다. 날아가는 동안
    * 누르거나 키를 치면 곧바로 끝자리로. 동작 줄이기면 곧바로. 그 사이 보드가 바뀌었으면 적용하지 않고 `false`.
    */
-  const animateTo = (next: CanvasDoc, ghosts: Rect[]): Promise<boolean> => {
+  const animateTo = (next: CanvasDoc, ghosts: Ghost[], opts: MotionOptions = {}): Promise<boolean> => {
     motion.current?.finish();
     cancelAnimationFrame(fxTail.current);
     const from = docRef.current;
     if (!from) return Promise.resolve(false);
-    const plan = motionPlan(from, next);
-    const lead = ghosts.length ? 240 : 0;
+    const plan = motionPlan(from, next, opts);
+    // 갈 자리를 먼저 보인다 — 무대 연출(AI 로 배치)은 영역의 새 크기까지 읽을 수 있게 조금 더.
+    const lead = ghosts.length ? (opts.span ? 320 : 240) : 0;
     return new Promise((done) => {
       const m = { raf: 0, finish: () => {} };
       let over = false;
@@ -988,7 +989,7 @@ export default function Board() {
   };
 
   /** 고른 범위와 갈 자리를 화면에 담고 날려 보낸다. */
-  const flyTo = async (from: CanvasDoc, next: CanvasDoc, ghosts: Rect[], ids: string[]): Promise<boolean> => {
+  const flyTo = async (from: CanvasDoc, next: CanvasDoc, ghosts: Ghost[], ids: string[], opts: MotionOptions = {}): Promise<boolean> => {
     const moved = new Set(ids);
     const r = bounds([
       ...from.nodes.filter((n) => moved.has(n.id)),
@@ -996,7 +997,7 @@ export default function Board() {
     ]);
     await reveal(r);
     if (docRef.current !== from) return false;
-    return animateTo(next, ghosts);
+    return animateTo(next, ghosts, opts);
   };
 
   const nothingToArrange = () =>
@@ -1016,8 +1017,9 @@ export default function Board() {
   };
 
   /**
-   * [AI 로 배치] — AI 가 고른 것의 묶음 · 흐름 방향 · 순서를 고르고 앱이 좌표를 계산한다. 선으로 이어진 것은 늘 한 묶음에
-   * 화살표 방향으로. AI 연결이 없거나 답이 깨지면 규칙으로 놓고 알린다. 기다리는 동안 고른 카드가 숨 쉬고, 아래 알약에서 끊는다.
+   * [AI 로 배치] — AI 가 고른 것의 묶음 · 흐름 방향 · 순서를 고르고 앱이 좌표를 계산한다. 카드는 자기가 든 영역(카테고리 박스)
+   * 안에 놓이고, 모자라면 영역을 넓히고 이웃을 밀어낸다. 선으로 이어진 것은 늘 한 묶음에 화살표 방향으로, 엇갈림이 가장 적게.
+   * AI 연결이 없거나 답이 깨지면 규칙으로 놓고 알린다. 기다리는 동안 고른 카드와 상위 영역이 숨 쉬고, 아래 알약에서 끊는다.
    */
   const arrangeAI = async (ids: string[]) => {
     const d = docRef.current;
@@ -1027,8 +1029,14 @@ export default function Board() {
     motion.current?.finish();
     const abort = new AbortController();
     const members = input.units.flatMap((u) => u.members);
+    const parents = input.scopes.flatMap((sc) => (sc.parent ? [sc.parent] : []));
     setArranging({ n: input.units.length, abort });
-    setArrangeFx({ nodes: new Map(members.map((id) => [id, "think" as const])), ghosts: [], ghostsOut: false, glow: new Set() });
+    setArrangeFx({
+      nodes: new Map([...members, ...parents].map((id) => [id, "think" as const])),
+      ghosts: [],
+      ghostsOut: false,
+      glow: new Set(),
+    });
     let r: Awaited<ReturnType<typeof arrangeRound>> = null;
     try {
       r = await arrangeRound(
@@ -1047,21 +1055,23 @@ export default function Board() {
     const cur = docRef.current;
     const again = cur && !broken ? arrangeInput(cur, ids) : null;
     if (!cur || !again) return nothingToArrange();
-    const plan = cur === d ? r.plan : fixPlan(r.plan, again.units.map((u) => u.id), again.comps);
-    const out = applyPlan(cur, again.units, again.edges, plan);
-    if (!out.moved.length) {
+    const plan = cur === d ? r.plan : fixPlan(r.plan, again.units.map((u) => u.id), again.comps, again.scopeOf);
+    const out = applyPlan(cur, again, plan);
+    if (!out.moved.length && !out.pushed.length && !out.boxes.length) {
       s.toast("이미 그 구성으로 놓여 있습니다", plan.reason || "옮길 것이 없습니다", TOAST.muted);
       return;
     }
-    if (!(await flyTo(cur, out.doc, [...out.targets.values()], out.moved))) return;
+    const ghosts: Ghost[] = [
+      ...out.boxes.map((b) => ({ ...b.to, box: true })),
+      ...again.units.filter((u) => out.moved.includes(u.id)).flatMap((u) => (out.targets.has(u.id) ? [out.targets.get(u.id)!] : [])),
+    ];
+    const touched = [...out.moved, ...out.pushed, ...out.boxes.map((b) => b.id)];
+    if (!(await flyTo(cur, out.doc, ghosts, touched, { span: ARRANGE_SPAN, fly: new Set(out.fly) }))) return;
+    const summary = arrangeSummary(out);
+    const undoAction = { action: { label: "되돌리기", run: undo } };
     if (r.ai)
-      s.toast("AI 로 배치했습니다", `${plan.reason || "의미별로 묶고 선의 흐름을 살렸습니다"} — Ctrl+Z 로 되돌립니다`, TOAST.violet, {
-        action: { label: "되돌리기", run: undo },
-      });
-    else
-      s.toast("규칙으로 배치했습니다", `${r.fallback} — 선으로 이어진 것은 흐름대로`, TOAST.info, {
-        action: { label: "되돌리기", run: undo },
-      });
+      s.toast("AI 로 배치했습니다", `${plan.reason || "의미별로 묶고 선의 흐름을 살렸습니다"}${summary} — Ctrl+Z 로 되돌립니다`, TOAST.violet, undoAction);
+    else s.toast("규칙으로 배치했습니다", `${r.fallback} — 선으로 이어진 것은 흐름대로${summary}`, TOAST.info, undoAction);
   };
 
   /** 여럿 지우기 — 업무 카드는 빼고(완료하면 빠진다), 서브업무 카드는 보드에서만 숨긴다. */

@@ -314,6 +314,15 @@ export function overlaps(a: Rect, b: Rect): boolean {
 
 const grow = (r: Rect, d: number): Rect => ({ x: r.x - d, y: r.y - d, w: r.w + d * 2, h: r.h + d * 2 });
 
+/** 영역의 안쪽 여백 · 이름표 몫 — [AI 로 배치] 가 영역 안 칸과 영역 맞춤에 쓴다. */
+export const GROUP_PAD = PAD;
+export const GROUP_HEAD = HEAD;
+
+/** 영역 안에 카드를 놓을 칸 — 이름표 아래, 안쪽 여백을 뺀 것. */
+export function contentRect(g: Pick<CanvasNode, "x" | "y" | "width" | "height">): Rect {
+  return { x: g.x + PAD, y: g.y + HEAD, w: Math.max(0, g.width - PAD * 2), h: Math.max(0, g.height - HEAD - PAD) };
+}
+
 const holds = (r: Rect, p: { x: number; y: number }) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
 
 /** 영역을 `r` 이 들어가게 넓힌 것(안쪽 여백 `PAD`). 이미 들어가면 그대로. */
