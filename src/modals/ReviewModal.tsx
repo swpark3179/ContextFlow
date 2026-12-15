@@ -9,7 +9,8 @@
  * 2. 분석 — 글 → 첨부 순서대로 읽는다(`collectMaterials`): 메일은 머리 줄 · 본문 · 체크한 그림, 폴더는 하위 파일 전부를 이름순으로,
  *    파일은 내용(텍스트 · Office · 그림). DRM 으로 보이는 파일 · 읽지 못하는 형식 · 실패는 사유를 붙여 건너뛰고 다음으로 간다.
  *    이어 파일별 리포트 → **① 1차 상세 분석**(자료만으로 무슨 내용인지) → 위키 질의 준비 → 근거 찾기 → **② 2차 위키 검토**(1차
- *    리포트로 위키에 다시 물은 결과). 쓰는 글은 단계 머리와 함께 흘러나온다(`FlowAnim` analyze).
+ *    리포트로 위키에 다시 물은 결과). 쓰는 글은 단계 머리와 함께 흘러나온다(`FlowAnim` analyze). 1차 · 2차의 응답이 비면 한 번 더
+ *    묻고, 그래도 비면 멈추지 않고 대체 내용으로 이어 가 결과에 경고를 띄운다(설정 오류 · [멈추기] 만 멈춘다).
  *    **바깥을 누르거나 Esc 를 눌러도 멈추지 않는다** — 창이 화면 아래 진행 알약으로 접히고 분석은 뒤에서 이어진다. 멈추는 것은
  *    [멈추기] 뿐이다. 접힌 채 끝나면 알약과 토스트가 알린다.
  * 3. 결과 — 자료 띠(읽음 · 건너뜀 · 실패와 사유) · 탭 **[① 상세 분석] [② 위키 검토] [파일별 리포트 N]**(기본 ②, 인용 페이지는 창 안에서
@@ -358,6 +359,7 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
           setPartial(t);
         },
         onDetail: setDetail,
+        onNote: setNow,
       });
       setOutcome(out);
       setUsed({ collected: got, direct: attachments.filter((x) => x.kind === "eml" && !x.error).map((x) => x.path) });
@@ -369,9 +371,12 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
         category: sg?.category ?? "",
         template: "(없음)",
       });
+      // 2차만 비었으면 1차부터 보인다.
+      if (out.error && !out.detail.error) setTab("detail");
       setPhase("result");
       if (useReview.getState().minimized) {
-        useStore.getState().toast("요청 분석이 끝났습니다", sg?.title || got.input.subject, TOAST.violet, {
+        const blank = out.error || out.detail.error ? " (일부 단계의 응답이 비어 있음)" : "";
+        useStore.getState().toast("요청 분석이 끝났습니다", `${sg?.title || got.input.subject}${blank}`, TOAST.violet, {
           action: { label: "결과 보기", run: () => useReview.getState().expand() },
         });
       }
@@ -830,7 +835,8 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
                     {detail && stage !== "detail" && (
                       <details style={{ borderTop: "1px solid #f0ede7", paddingTop: 8 }}>
                         <summary style={{ fontSize: 12, color: AI.fg, cursor: "pointer", fontWeight: 600 }}>
-                          ① 1차 상세 분석 — 끝남{detail.summary ? <span style={{ fontWeight: 400, color: TEXT.sub }}> · {detail.summary}</span> : null}
+                          {detail.error ? "① 1차 상세 분석 — 응답이 비어 원본 자료로 이어 감" : "① 1차 상세 분석 — 끝남"}
+                          {detail.summary ? <span style={{ fontWeight: 400, color: TEXT.sub }}> · {detail.summary}</span> : null}
                         </summary>
                         <div style={{ fontSize: 12.5, lineHeight: 1.7, color: TEXT.ink, marginTop: 6, maxHeight: 260, overflow: "auto" }}>
                           <MarkdownView blocks={detailBlocks} inline />
@@ -909,6 +915,14 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
                     {dropNote && <Notice tone="muted">{dropNote}</Notice>}
                     {outcome.empty && (
                       <Notice tone="warn">위키가 비어 있어 근거 없이 분석했습니다 — 위키 → [파일 학습] 으로 관련 문서를 학습시키면 근거가 붙습니다.</Notice>
+                    )}
+                    {outcome.detail.error && (
+                      <Notice tone="warn">
+                        ① 1차 상세 분석의 응답이 비어 있어 원본 자료(파일별 리포트)로 ② 를 썼습니다 — {outcome.detail.error}
+                      </Notice>
+                    )}
+                    {outcome.error && (
+                      <Notice tone="warn">② 2차 위키 검토의 응답이 비어 있어 ① 과 찾은 위키 페이지만 보입니다 — {outcome.error} · [다시 분석] 으로 다시 물을 수 있습니다</Notice>
                     )}
                     {outcome.suggestion && (
                       <div style={{ border: `1px solid ${AI.softBd}`, background: AI.soft, borderRadius: 7, padding: "9px 12px", display: "flex", flexDirection: "column", gap: 4 }}>

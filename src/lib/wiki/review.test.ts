@@ -8,8 +8,9 @@ interface Call {
   args: Record<string, unknown>;
 }
 const calls: Call[] = [];
-/** run_agent 가 차례로 돌려줄 응답. */
-let replies: string[] = [];
+/** run_agent 가 차례로 돌려줄 응답 — 글이면 성공, 객체면 그 오류로 실패한다. */
+type Reply = string | { error: string; code?: string; permanent?: boolean };
+let replies: Reply[] = [];
 /** review_analyze_image 가 경로마다 낼 결과 — 문자열이면 오류 kind. */
 let analyze: Record<string, { text: string } | string> = {};
 let pages: unknown[] = [];
@@ -36,10 +37,15 @@ vi.mock("@tauri-apps/api/core", () => ({
         return [{ path: "procedures/배포 절차.md", content: "---\ntype: procedure\n---\n# 배포 절차\n1. 빌드\n2. 승인 후 배포", hash: "h" }];
       case "run_agent": {
         const ch = args.onEvent as { onmessage: (ev: RunEvent) => void };
-        const text = replies.shift() ?? "";
+        const reply = replies.shift() ?? "";
         void Promise.resolve().then(() => {
-          ch.onmessage({ type: "textDelta", delta: text });
-          ch.onmessage({ type: "end", code: null, status: "succeeded" });
+          if (typeof reply === "string") {
+            ch.onmessage({ type: "textDelta", delta: reply });
+            ch.onmessage({ type: "end", code: null, status: "succeeded" });
+          } else {
+            ch.onmessage({ type: "error", message: reply.error, code: reply.code ?? null, permanent: reply.permanent ?? true });
+            ch.onmessage({ type: "end", code: null, status: "failed" });
+          }
         });
         return "run";
       }
@@ -345,11 +351,105 @@ describe("검토", () => {
     expect(first).toContain("## 읽지 못한 자료");
   });
 
-  it("1차가 비면 2차로 가지 않는다", async () => {
-    replies = [""];
-    await expect(r.reviewRequest({ root: "/v", input: MAIL, route, ai, categories: [] })).rejects.toThrow();
+  it("1차가 비면 한 번 더 묻고, 그래도 비면 멈추지 않고 원본 자료로 2차를 쓴다", async () => {
+    replies = ["", "", REVIEW];
+    const notes: string[] = [];
+    let early: string | undefined;
+    const out = await r.reviewRequest({
+      root: "/v",
+      input: ALL,
+      route,
+      ai,
+      categories: [],
+      onNote: (n) => notes.push(n),
+      onDetail: (d) => (early = d.error),
+    });
+    const runs = prompts();
+    expect(runs).toHaveLength(3);
+    expect(runs[1]).toBe(runs[0]);
+    expect(notes).toEqual([r.RETRY_NOTE.detail]);
+    expect(early).toContain("빈 응답");
+    expect(out.detail.error).toContain("한 번 더 물어도 같았습니다");
+    expect(out.detail.body).toContain("1차 상세 분석의 응답이 비어 있습니다");
+    expect(out.detail.questions).toEqual([]);
+    // 2차는 1차 대신 원본 자료(입력한 글 · 메일 · 읽지 못한 자료)를 싣는다 — 입력한 글을 따로 두 번 싣지 않는다.
+    expect(runs[2]).toContain("1차 상세 분석의 응답이 비어 원본 자료를 대신 싣습니다");
+    expect(runs[2]).toContain('<material id="m2" kind="메일" name="요청.eml">');
+    expect(runs[2]).toContain("## 읽지 못한 자료");
+    expect(runs[2]).not.toContain("<detail>");
+    expect(runs[2]).not.toContain("<request>");
+    expect(runs[2]).toContain("자료의 요청 사항마다");
+    expect(out.answer).toContain("- 승인 후 배포한다 [[배포 절차]]");
+    expect(out.error).toBeUndefined();
+    expect(out.suggestion?.title).toBe("v2 운영 배포");
+  });
+
+  it("1차가 비어 위키가 있으면 R1 이 원본 자료로 검색어 · 페이지를 고른다", async () => {
+    pages = [PAGE];
+    replies = ["", "", '```reviewfind\n{"summary":"금요일 배포","keywords":["배포"],"pages":["배포 절차"]}\n```', REVIEW];
+    const stages: string[] = [];
+    const out = await r.reviewRequest({ root: "/v", input: MAIL, route, ai, categories: [], onStage: (st) => stages.push(st) });
+    expect(stages).toEqual(["detail", "find", "search", "write"]);
+    const runs = prompts();
+    expect(runs).toHaveLength(4);
+    expect(runs[2]).toContain("# 받은 요청 · 자료 (1차 상세 분석의 응답이 비어 원본 자료를 싣습니다)");
+    expect(runs[2]).toContain("금요일에 v2 배포 부탁드립니다");
+    expect(out.summary).toBe("금요일 배포");
+    expect(out.used.map((p) => p.stem)).toEqual(["배포 절차"]);
+  });
+
+  it("두 번째에 1차가 오면 그것을 쓴다", async () => {
+    replies = ["", DETAIL, REVIEW];
+    const out = await r.reviewRequest({ root: "/v", input: MAIL, route, ai, categories: [] });
+    expect(prompts()).toHaveLength(3);
+    expect(out.detail.error).toBeUndefined();
+    expect(out.detail.summary).toBe("금요일 배포 요청");
+    expect(prompts()[2]).toContain("<detail>\n## 개요");
+  });
+
+  it("2차가 비면 한 번 더 묻고, 그래도 비면 1차와 찾은 위키 페이지로 결과를 낸다", async () => {
+    pages = [PAGE];
+    replies = [DETAIL, "", ""];
+    const notes: string[] = [];
+    const out = await r.reviewRequest({ root: "/v", input: MAIL, route, ai, categories: [], onNote: (n) => notes.push(n) });
+    expect(prompts()).toHaveLength(3);
+    expect(notes).toEqual([r.RETRY_NOTE.write]);
+    expect(out.error).toContain("빈 응답");
+    expect(out.detail.summary).toBe("금요일 배포 요청");
+    expect(out.answer).toContain("2차 위키 검토의 응답이 비어 있습니다");
+    expect(out.answer).toContain("- [[배포 절차|배포 절차]] — 운영 배포 순서");
+    expect(out.answer).toContain("- Q1. 운영 배포 승인 절차는?");
+    expect(out.cited.map((p) => p.stem)).toEqual(["배포 절차"]);
+    expect(out.suggestion).toBeNull();
+  });
+
+  it("2차가 펜스만 주면 본문은 앱이 적고 업무 제안은 살린다", async () => {
+    const fence = REVIEW.slice(REVIEW.indexOf("```reviewtask"));
+    replies = [DETAIL, fence, fence];
+    const out = await r.reviewRequest({ root: "/v", input: MAIL, route, ai, categories: ["인프라"] });
+    expect(out.error).toBeTruthy();
+    expect(out.answer).toContain("- 위키가 비어 있습니다");
+    expect(out.suggestion?.title).toBe("v2 운영 배포");
+  });
+
+  it("콘텐츠 필터로 실패하면 다시 묻지 않고 사유를 남긴 채 이어 간다", async () => {
+    replies = [{ error: "FabriX 콘텐츠 필터에 막혔습니다", code: "content_filter" }, REVIEW];
+    const out = await r.reviewRequest({ root: "/v", input: MAIL, route, ai, categories: [] });
+    expect(prompts()).toHaveLength(2);
+    expect(out.detail.error).toBe("FabriX 콘텐츠 필터에 막혔습니다");
+    expect(out.answer).toContain("## 처리 제안");
+  });
+
+  it("설정 오류(인증 · 연결 · 모델)는 지금처럼 멈춘다", async () => {
+    replies = [{ error: "FabriX HTTP 401 — invalid token", code: "invalid_api_key" }];
+    await expect(r.reviewRequest({ root: "/v", input: MAIL, route, ai, categories: [] })).rejects.toThrow("HTTP 401");
     expect(prompts()).toHaveLength(1);
     expect(calls.some((c) => c.cmd === "wiki_status")).toBe(false);
+    // 2차에서 나도 멈춘다.
+    calls.length = 0;
+    replies = [DETAIL, { error: "FabriX 연결 정보가 없습니다 — 설정 → AI 에서 저장하세요." }];
+    await expect(r.reviewRequest({ root: "/v", input: MAIL, route, ai, categories: [] })).rejects.toThrow("연결 정보가 없습니다");
+    expect(prompts()).toHaveLength(2);
   });
 
   it("1차 응답 — 펜스를 떼고 질문 · 검색어를 다듬는다, 펜스가 없으면 개요가 요약", () => {
@@ -547,6 +647,17 @@ describe("분석 폴더 · 링크", () => {
     // 할 일 · 확인 필요가 없으면 그 블록은 만들지 않는다.
     const bare = r.analysisIndexPlan({ outcome: { ...outcome, suggestion: null }, materials: [TEXT_M], dir, date: "2026-12-12" });
     expect(bare.blocks.map((b) => b.heading)).toEqual(["## 요청 분석", "## 진행 기록"]);
+  });
+
+  it("1차가 비었던 분석의 노트 — 1차 노트는 안내 줄 + 받은 자료, 허브는 1차 요약 없이 링크", () => {
+    const blank = { ...outcome, detail: r.blankDetail("AI 가 빈 응답을 보냈습니다") };
+    const [detail] = r.analysisFiles({ title: "v2 운영 배포", input, outcome: blank, dir, at }).map((f) => f.text) as [string];
+    expect(detail).toContain("> 1차 상세 분석의 응답이 비어 있습니다 — AI 가 빈 응답을 보냈습니다");
+    expect(detail).toContain("## 받은 자료");
+    expect(detail).toContain("### 2. 요청.eml — 메일");
+    const md = r.hubNote({ title: "x", input, outcome: blank, links: r.analysisLinks(dir, input.materials), dir, at });
+    expect(md).toContain(`- ${detailLink} — 자료만 읽고 무슨 내용인지 쓴 1차 리포트\n`);
+    expect(r.outcomeText(blank)).toBe(outcome.answer);
   });
 
   it("메모 · 기존 업무에 넣는 글 — 2차 전문 + 1차 요약", () => {

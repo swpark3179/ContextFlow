@@ -63,6 +63,19 @@ export function isRetryable(error: string | null): boolean {
   return error === null ? true : !PERMANENT_MARKS.some((m) => error.includes(m));
 }
 
+/**
+ * 설정이 잘못돼 어떤 프롬프트를 보내도 같은 실패 — 연결 정보 없음 · 인증 · 모델. 여러 단계를 잇는 기능이 한 단계의 실패를
+ * 넘기고 이어 갈 때도 이것만은 멈춘다(다음 단계도 똑같이 실패한다). 콘텐츠 필터 · 400 · 422 는 프롬프트마다 다를 수 있어 넣지 않는다.
+ */
+const SETUP_MARKS = ["연결 정보가 없습니다", "값이 없습니다", "모델을 고르세요", "HTTP 401", "HTTP 403", "HTTP 404"];
+const SETUP_CODES = ["invalid_api_key", "model_not_found", "no_model"];
+
+export function isSetupError(r: { error: string | null; code?: string }): boolean {
+  if (r.code && SETUP_CODES.includes(r.code)) return true;
+  const e = r.error;
+  return !!e && SETUP_MARKS.some((m) => e.includes(m));
+}
+
 export interface RunOnceOptions {
   /** 부분 응답이 자랄 때마다. 진행 표시용. */
   onPartial?: (text: string) => void;

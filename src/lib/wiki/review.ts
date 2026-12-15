@@ -16,18 +16,23 @@
  *    페이지를 고르고) 질문마다 · 검색어로 로컬 검색(BM25)해 최대 `REVIEW_PAGES` 장을 읽고, 질의별 답 · 관련 선례 · 검토 의견 ·
  *    확인할 점 · 처리 제안을 쓴다(스트림). 끝에 `reviewtask` 펜스(업무로 등록할 때 쓸 제목 · 요약 · 태그 · 카테고리 · 할 일 · 확인 필요).
  *
+ * **응답이 비어도 멈추지 않는다** — 1차 · 2차는 호출이 성공했는데 쓸 글이 비면 한 번 더 묻고(`runFilled`), 그래도 비거나 재시도 끝에
+ * 실패하면 사유(`error`)를 남기고 대체 내용으로 이어 간다: 1차가 비면 원본 자료(파일별 리포트가 있으면 그 리포트, `requestText`)를
+ * 바탕으로 R1 · 2차를 쓰고(`blankDetail`), 2차가 비면 찾은 위키 페이지 · 질문을 앱이 적어 결과로 낸다(`blankReviewAnswer`). 멈추는 것은
+ * 취소와 설정 오류(연결 정보 · 인증 · 모델 — `isSetupError`, 다음 단계도 똑같이 실패한다)뿐이다.
+ *
  * 위키에는 아무것도 쓰지 않는다 — 결과는 화면(팝업)이 받아 업무 · 기존 업무 · 위키 · 메모로 옮기거나 버린다. 옮길 때는 정제한 요약만이
  * 아니라 **원본 리포트를 파일로**(`요청 분석/<날짜 제목>/` — 1차 · 2차 · 파일별 리포트 · 원본 메일 · 그림, `analysisFiles`) 남기고
  * 알맞은 자리에서 위키 링크로 잇는다(`analysisLinks` · `analysisIndexPlan` · `hubNote`). 읽지 못한 자료의 목록은 모델이 아니라
  * 앱이 쓴다(`skippedLines`) — 사유가 그대로 남게.
  */
-import type { AiRoute } from "../ai";
+import type { AiRoute, RunArgs } from "../ai";
 import * as api from "../api";
 import { extractFencedJson } from "../fencedJson";
 import { imageMarkdown, toPng } from "../images";
 import { BRIEF_INDEX, LOG_HEADING, blockKey, shortDate, type BriefBlock, type BriefPlan } from "../assist/brief";
 import { injectionFor } from "../promptPacks";
-import { CANCELED, runWithRetry } from "../runOnce";
+import { CANCELED, isSetupError, runWithRetry, type RunOnceOptions, type RunResult } from "../runOnce";
 import { escapeDelims } from "./blocks";
 import { extractWikiLinks, resolveLink } from "./links";
 import type { PackSource } from "./pipeline";
@@ -76,6 +81,8 @@ export const DETAIL_LABEL = "reviewdetail";
 export const DETAIL_INPUT_CAP = 40_000;
 export const DETAIL_MAX_TOKENS = 12_288;
 export const DETAIL_IN_REVIEW_CAP = 16_000;
+/** 1차가 비어 원본 자료를 대신 실을 때의 상한(자료 본문은 `DETAIL_IN_REVIEW_CAP` 안에서 나누고, 머리 줄 몫을 더한다). */
+const BASIS_CAP = DETAIL_IN_REVIEW_CAP + 8_000;
 /** 위키에 물어볼 질문 · 검색어 수. */
 export const QUESTIONS_MAX = 6;
 /** 질문 하나로 찾는 페이지 수. */
@@ -187,6 +194,8 @@ export interface ReviewDetail {
   keywords: string[];
   /** 위키에 물어볼 것(절차 · 선례 · 담당 · 주의점). */
   questions: string[];
+  /** 응답이 비어 대체했다 — 그 사유. 있으면 `body` 는 안내 한 줄이고 2차는 원본 자료로 썼다. */
+  error?: string;
 }
 
 export interface ReviewOutcome {
@@ -203,6 +212,8 @@ export interface ReviewOutcome {
   empty: boolean;
   /** 한 줄 요약 — 위키 질의 준비(R1)의 요약, 없으면 1차 요약. */
   summary: string;
+  /** 2차 응답이 비어 대체했다 — 그 사유. 있으면 `answer` 는 앱이 적은 근거 후보 · 질문이다(`blankReviewAnswer`). */
+  error?: string;
 }
 
 const cap = (s: string, n: number) => ([...s].length > n ? [...s].slice(0, n).join("") + "\n…(이하 생략)" : s);
@@ -378,16 +389,31 @@ export function parseDetail(text: string): ReviewDetail {
   };
 }
 
-/** 1차 상세 분석을 쓴다(스트림). 위키는 보지 않는다. 비면 던진다. */
+/** 1차가 끝내 비었을 때의 리포트 — 안내 한 줄과 사유. 요약 · 검색어 · 질문은 없다(R1 · 제목으로 찾는다). */
+export function blankDetail(reason: string): ReviewDetail {
+  return {
+    body: `> 1차 상세 분석의 응답이 비어 있습니다 — ${reason}\n> 2차 위키 검토는 받은 자료(파일별 리포트가 있으면 그 리포트)를 그대로 읽고 썼습니다.`,
+    summary: "",
+    keywords: [],
+    questions: [],
+    error: reason,
+  };
+}
+
+/**
+ * 1차 상세 분석을 쓴다(스트림). 위키는 보지 않는다. 비면 한 번 더 묻고(`onRetry`), 그래도 비거나 실패하면 던지지 않고
+ * `blankDetail`(사유)을 돌려준다. 취소 · 설정 오류만 던진다.
+ */
 export async function detailReport(o: {
   input: ReviewInput;
   route: AiRoute;
   ai: PackSource;
   signal?: AbortSignal;
   onPartial?: (text: string) => void;
+  onRetry?: () => void;
 }): Promise<ReviewDetail> {
   const ok = o.input.materials.filter(usable);
-  const r = await runWithRetry(
+  const { run: r, blank } = await runFilled(
     {
       model: o.route.model,
       systemPrompt: DETAIL_SYSTEM,
@@ -401,27 +427,29 @@ export async function detailReport(o: {
       }),
     },
     { signal: o.signal, onPartial: o.onPartial ? (t) => o.onPartial!(stripFences(t, [DETAIL_LABEL])) : undefined },
+    (t) => !!parseDetail(t).body,
+    o.onRetry,
   );
-  canceled(o.signal);
-  const d = parseDetail(r.text);
-  if (!d.body) throw new Error(r.error ?? "1차 상세 분석의 응답이 비어 있습니다");
-  return d;
+  return blank ? blankDetail(blank) : parseDetail(r.text);
 }
 
 // ── 2차 위키 검토 ─────────────────────────────────────────────────────────
 
-/** 호출 R1(위키가 클 때 · 1차에 검색어가 없을 때) — 1차 리포트로 요약 · 검색어 · 목록에서 읽을 페이지를 고른다. */
-export function buildReviewFindPrompt(i: { request: string; catalog: api.WikiPageMeta[] }): string {
+/**
+ * 호출 R1(위키가 클 때 · 1차에 검색어가 없을 때) — 1차 리포트로 요약 · 검색어 · 목록에서 읽을 페이지를 고른다. `fallback` 이면
+ * 1차가 비어 `request` 가 원본 자료(`requestText`)다.
+ */
+export function buildReviewFindPrompt(i: { request: string; catalog: api.WikiPageMeta[]; fallback?: boolean }): string {
   const list = catalogLines(i.catalog, new Set());
   return [
-    "# 1차 상세 분석 (받은 요청 · 자료를 읽고 쓴 리포트)",
+    i.fallback ? "# 받은 요청 · 자료 (1차 상세 분석의 응답이 비어 원본 자료를 싣습니다)" : "# 1차 상세 분석 (받은 요청 · 자료를 읽고 쓴 리포트)",
     "",
     i.request,
     "",
     ...(list.length ? ["# 위키 페이지 목록 (이름 · 요약)", "", ...list, ""] : []),
     "# 할 일",
     "",
-    "이 리포트를 위키에 비추어 검토하려 합니다. 먼저 위키에서 무엇을 찾아야 하는지 정합니다.",
+    `이 ${i.fallback ? "요청 · 자료" : "리포트"}를 위키에 비추어 검토하려 합니다. 먼저 위키에서 무엇을 찾아야 하는지 정합니다.`,
     "- `summary`: 요청 · 자료가 무엇에 관한 것이고 무엇을 바라는지 두세 문장으로.",
     "- `keywords`: 위키에서 찾을 검색어 최대 8개 — 시스템 · 화면 · 기능 이름, 작업 종류, 오류 문구처럼 위키 본문에 나올 낱말.",
     list.length ? "- `pages`: 위 목록에서 읽어 볼 페이지 이름 최대 8개(목록에 있는 이름 그대로)." : "- `pages`: 빈 배열.",
@@ -447,9 +475,14 @@ export function parseReviewFind(text: string): { summary: string; keywords: stri
   };
 }
 
-/** 호출 R2 — 2차 위키 검토 본문 + `reviewtask`. 입력은 1차 리포트(와 요청자가 적은 글) · 질문 · 위키 근거. */
+/**
+ * 호출 R2 — 2차 위키 검토 본문 + `reviewtask`. 입력은 1차 리포트(와 요청자가 적은 글) · 질문 · 위키 근거. `basis` 가 있으면 1차가
+ * 비어 그 자리에 원본 자료(`requestText` — 이미 연락처를 가렸다)를 싣는다.
+ */
 export function buildReviewPrompt(i: {
   detail: ReviewDetail;
+  /** 1차가 비었을 때 1차 대신 싣는 원본 자료. */
+  basis?: string;
   /** 요청자가 입력 칸에 적은 글(없으면 빈 글) — 1차 리포트에도 녹아 있지만 원문을 짧게 함께 싣는다. */
   request: string;
   summary: string;
@@ -469,18 +502,18 @@ export function buildReviewPrompt(i: {
   const list = catalogLines(i.catalog, new Set(i.pages.map((p) => p.stem)));
   const empty = !i.pages.length && !i.catalog.length;
   const qs = i.detail.questions;
+  const fb = !!i.basis?.trim();
+  /** 근거로 삼는 글의 이름 — 1차 리포트, 1차가 비었으면 받은 자료. */
+  const src = fb ? "자료" : "1차 리포트";
   return [
-    "# 1차 상세 분석 (받은 요청 · 자료만 읽고 쓴 리포트)",
-    "",
-    "<detail>",
-    escapeDelims(cap(maskContacts(i.detail.body), DETAIL_IN_REVIEW_CAP)),
-    "</detail>",
-    "",
+    ...(fb
+      ? ["# 받은 요청 · 자료 (1차 상세 분석의 응답이 비어 원본 자료를 대신 싣습니다)", "", "<materials>", escapeDelims(cap(i.basis!.trim(), BASIS_CAP)), "</materials>", ""]
+      : ["# 1차 상세 분석 (받은 요청 · 자료만 읽고 쓴 리포트)", "", "<detail>", escapeDelims(cap(maskContacts(i.detail.body), DETAIL_IN_REVIEW_CAP)), "</detail>", ""]),
     i.request.trim() ? `# 요청자가 적은 글\n\n<request>\n${escapeDelims(cap(maskContacts(i.request.trim()), 1_500))}\n</request>\n` : "",
     i.summary ? `(요청 요약: ${i.summary})\n` : "",
     "# 위키에 물어볼 것",
     "",
-    qs.length ? qs.map((q, k) => `Q${k + 1}. ${q}`).join("\n") : "(따로 정한 질문 없음 — 1차 리포트의 요청 사항마다 위키 근거를 찾습니다)",
+    qs.length ? qs.map((q, k) => `Q${k + 1}. ${q}`).join("\n") : `(따로 정한 질문 없음 — ${src}의 요청 사항마다 위키 근거를 찾습니다)`,
     "",
     "# 관련 위키 페이지 (관련도 순)",
     "",
@@ -496,8 +529,15 @@ export function buildReviewPrompt(i: {
     i.inject,
     "# 할 일 — 2차 위키 검토 (반드시 지킬 형식)",
     "",
-    "1차 상세 분석을 위키에 비추어 검토합니다. 1차가 \"무슨 내용인지\" 였다면, 여기서는 위키에 적힌 절차 · 선례 · 주의점을 근거로",
-    "\"어떻게 처리할지\" 를 받은 사람이 바로 처리할 수 있게 씁니다. 1차 리포트의 내용을 되풀이해 옮기지 않습니다.",
+    ...(fb
+      ? [
+          "위 받은 요청 · 자료를 위키에 비추어 검토합니다(1차 상세 분석은 응답이 비어 없습니다). 위키에 적힌 절차 · 선례 · 주의점을 근거로",
+          "\"어떻게 처리할지\" 를 받은 사람이 바로 처리할 수 있게 씁니다. 자료를 그대로 옮겨 적지 않습니다.",
+        ]
+      : [
+          "1차 상세 분석을 위키에 비추어 검토합니다. 1차가 \"무슨 내용인지\" 였다면, 여기서는 위키에 적힌 절차 · 선례 · 주의점을 근거로",
+          "\"어떻게 처리할지\" 를 받은 사람이 바로 처리할 수 있게 씁니다. 1차 리포트의 내용을 되풀이해 옮기지 않습니다.",
+        ]),
     "아래 섹션을 이 순서로 씁니다(내용이 없는 섹션은 한 줄로 '없음').",
     "",
     "## 요약",
@@ -505,7 +545,7 @@ export function buildReviewPrompt(i: {
     "## 질의별 답",
     qs.length
       ? "- 위 질문마다 `### Q1. 질문` 소제목 아래 위키 근거로 답합니다. 문장 끝에 근거 페이지를 `[[이름]]` 으로 인용합니다."
-      : "- 1차 리포트의 요청 사항마다 `### 요청 사항` 소제목 아래 위키 근거로 답합니다. 문장 끝에 근거 페이지를 `[[이름]]` 으로 인용합니다.",
+      : `- ${src}의 요청 사항마다 \`### 요청 사항\` 소제목 아래 위키 근거로 답합니다. 문장 끝에 근거 페이지를 \`[[이름]]\` 으로 인용합니다.`,
     "- 위키에 근거가 없으면 그 답에 '위키에 관련 기록이 없습니다' 라고 씁니다 — 추측으로 채우지 않습니다.",
     "## 관련 선례 · 지난 업무",
     "- 위키에 있는 비슷한 지난 업무 · 결정 · 장애와 그때 어떻게 했는지를 글머리로, `[[이름]]` 인용과 함께.",
@@ -516,7 +556,7 @@ export function buildReviewPrompt(i: {
     "## 처리 제안",
     "- 할 일을 순서대로 번호 목록으로.",
     "",
-    "- 1차 리포트 · 위키에 없는 사실을 지어내지 않습니다. 개인 연락처 · 비밀번호는 옮기지 않습니다.",
+    `- ${src} · 위키에 없는 사실을 지어내지 않습니다. 개인 연락처 · 비밀번호는 옮기지 않습니다.`,
     "",
     `맨 마지막에 \`\`\`${TASK_LABEL} 펜스 하나를 둡니다 — 이 요청을 업무로 등록할 때 씁니다. 펜스 뒤에는 아무것도 쓰지 않습니다.`,
     "",
@@ -549,6 +589,26 @@ export function parseReviewTask(text: string, categories: string[] = []): Review
     steps: list(v.steps, 8, 200),
     unknowns: [...new Set(list(v.unknowns, QUESTIONS_MAX, 200))],
   };
+}
+
+/**
+ * 2차가 끝내 비었을 때의 결과 — 모델 대신 앱이 적는다: 사유, 찾은 위키 페이지(근거 후보, `[[이름|제목]]` 이라 인용 칩이 된다),
+ * 1차의 질문.
+ */
+export function blankReviewAnswer(i: { reason: string; pages: api.WikiPageMeta[]; questions: string[]; empty: boolean }): string {
+  return [
+    "## 요약",
+    "",
+    `- 2차 위키 검토의 응답이 비어 있습니다 — ${i.reason}`,
+    "- 처리 방법은 ① 1차 상세 분석과 아래 위키 페이지를 직접 보세요.",
+    "",
+    "## 관련 위키 페이지",
+    "",
+    ...(i.pages.length
+      ? i.pages.map((p) => `- [[${p.stem}|${p.title.replace(/[[\]|]/g, "-")}]]${p.summary?.trim() ? ` — ${p.summary.trim()}` : ""}`)
+      : [i.empty ? "- 위키가 비어 있습니다" : "- 찾은 페이지가 없습니다"]),
+    ...(i.questions.length ? ["", "## 위키에 물어볼 것", "", ...i.questions.map((q, k) => `- Q${k + 1}. ${q}`)] : []),
+  ].join("\n");
 }
 
 /** 메모로 줄이는 요청. */
@@ -584,6 +644,45 @@ export function cleanMemo(text: string, limit: number): string {
 
 function canceled(signal?: AbortSignal) {
   if (signal?.aborted) throw new Error(CANCELED);
+}
+
+/** 끝내 비었을 때의 사유 — 오류가 있으면 그것, 없으면 빈 까닭. */
+function blankReason(r: RunResult, retried: boolean): string {
+  if (r.error) return r.error;
+  const why = r.truncated
+    ? "출력 길이 상한에서 끊겨 답이 없습니다"
+    : r.thinking?.trim()
+      ? "AI 가 생각만 하고 답을 쓰지 않았습니다"
+      : "AI 가 빈 응답을 보냈습니다";
+  return retried ? `${why}(한 번 더 물어도 같았습니다)` : why;
+}
+
+/**
+ * 한 번 돌리고, 호출은 성공했는데 쓸 글이 비었으면(`filled` 가 아니면) `onRetry` 를 부르고 한 번 더 묻는다. 재시도 끝의 오류는 다시
+ * 묻지 않는다(`runWithRetry` 가 이미 다시 보냈다). 취소 · 설정 오류(`isSetupError`)는 던지고, 끝내 빈 것은 `blank`(사유)로 돌려준다 —
+ * 부르는 쪽이 대체 내용으로 이어 간다.
+ */
+async function runFilled(
+  args: RunArgs,
+  opts: RunOnceOptions,
+  filled: (text: string) => boolean,
+  onRetry?: () => void,
+): Promise<{ run: RunResult; blank: string | null }> {
+  const once = async () => {
+    const r = await runWithRetry(args, opts);
+    canceled(opts.signal);
+    if (isSetupError(r)) throw new Error(r.error ?? "AI 연결 설정을 확인하세요");
+    return r;
+  };
+  let run = await once();
+  if (filled(run.text)) return { run, blank: null };
+  if (!run.ok) return { run, blank: blankReason(run, false) };
+  onRetry?.();
+  const again = await once();
+  if (filled(again.text)) return { run: again, blank: null };
+  // 둘 다 비었으면 글이 더 남은 쪽(펜스만 온 것 등)을 — 부르는 쪽이 거기서 건질 것을 건진다.
+  if (again.text.trim().length >= run.text.trim().length) run = again;
+  return { run, blank: blankReason(run, true) };
 }
 
 /**
@@ -904,9 +1003,16 @@ export async function fileReport(o: {
 /** 분석의 단계 — 화면이 단계 줄 · 애니메이션을 맞춘다. */
 export type ReviewStage = "detail" | "find" | "search" | "write";
 
+/** 응답이 비어 한 번 더 물을 때의 진행 줄. */
+export const RETRY_NOTE = {
+  detail: "① 1차 상세 분석 — 응답이 비어 한 번 더 묻는 중",
+  write: "② 2차 위키 검토 — 응답이 비어 한 번 더 묻는 중",
+} as const;
+
 /**
  * 1차 상세 분석 → 2차 위키 검토. 위키가 비어도 2차는 근거 없이 쓴다(`empty` — 질의별 답은 '위키에 관련 기록이 없습니다').
- * 1차를 끝내면 `onDetail` 로 먼저 넘긴다(화면이 곧바로 보인다).
+ * 1차를 끝내면 `onDetail` 로 먼저 넘긴다(화면이 곧바로 보인다). 1차 · 2차가 비어도 멈추지 않는다 — 1차가 비면 원본 자료로 2차를,
+ * 2차가 비면 근거 후보로 결과를 낸다(`detail.error` · `error`). 던지는 것은 취소 · 설정 오류뿐이다.
  */
 export async function reviewRequest(o: {
   root: string;
@@ -919,6 +1025,8 @@ export async function reviewRequest(o: {
   /** 쓰는 중인 글 — 1차 · 2차를 따로. */
   onPartial?: (stage: "detail" | "write", text: string) => void;
   onDetail?: (detail: ReviewDetail) => void;
+  /** 진행 줄 — 응답이 비어 한 번 더 물을 때(`RETRY_NOTE`). */
+  onNote?: (note: string) => void;
 }): Promise<ReviewOutcome> {
   // ── 1차: 무슨 내용인지 ──────────────────────────────────────────────
   o.onStage?.("detail");
@@ -928,8 +1036,15 @@ export async function reviewRequest(o: {
     ai: o.ai,
     signal: o.signal,
     onPartial: o.onPartial ? (t) => o.onPartial!("detail", t) : undefined,
+    onRetry: () => {
+      o.onNote?.(RETRY_NOTE.detail);
+      o.onPartial?.("detail", "");
+    },
   });
   o.onDetail?.(detail);
+  // 1차가 비었으면 다음 단계는 원본 자료(파일별 리포트가 있으면 그 리포트)를 바탕으로 한다.
+  const fallback = !!detail.error;
+  const basis = fallback ? requestText(o.input, { cap: DETAIL_IN_REVIEW_CAP, reports: true }) : "";
 
   const status = await api.wikiStatus(o.root, 0).catch(() => null);
   canceled(o.signal);
@@ -949,7 +1064,11 @@ export async function reviewRequest(o: {
         systemPrompt: system,
         temperature: 0.1,
         maxTokens: FINDREQ_MAX_TOKENS,
-        prompt: buildReviewFindPrompt({ request: cap(detail.body, DETAIL_IN_REVIEW_CAP), catalog: pages.length > FIND_THRESHOLD ? pages : [] }),
+        prompt: buildReviewFindPrompt({
+          request: fallback ? cap(basis, BASIS_CAP) : cap(detail.body, DETAIL_IN_REVIEW_CAP),
+          catalog: pages.length > FIND_THRESHOLD ? pages : [],
+          fallback,
+        }),
       },
       { signal: o.signal },
     );
@@ -976,7 +1095,7 @@ export async function reviewRequest(o: {
     canceled(o.signal);
     const picked = pickContextPages([planPaths, ...hits.map((h) => h.map((x) => x.path))], REVIEW_PAGES);
     used = picked.map((p) => pages.find((x) => x.path === p)).filter((p): p is api.WikiPageMeta => !!p);
-    bodies = used.length ? await api.wikiReadPages(o.root, used.map((p) => p.path)) : [];
+    bodies = used.length ? await api.wikiReadPages(o.root, used.map((p) => p.path)).catch(() => [] as api.WikiPage[]) : [];
     canceled(o.signal);
   }
 
@@ -988,7 +1107,7 @@ export async function reviewRequest(o: {
     kind: p.kind,
     content: bodies.find((b) => b.path === p.path)?.content ?? "",
   }));
-  const r2 = await runWithRetry(
+  const { run: r2, blank } = await runFilled(
     {
       model: o.route.model,
       systemPrompt: system,
@@ -996,7 +1115,9 @@ export async function reviewRequest(o: {
       maxTokens: REVIEW_MAX_TOKENS,
       prompt: buildReviewPrompt({
         detail,
-        request: typed,
+        basis: fallback ? basis : undefined,
+        // 1차가 비었으면 입력한 글은 원본 자료에 이미 들어 있다.
+        request: fallback ? "" : typed,
         summary,
         pages: queryPages,
         catalog: pages,
@@ -1005,10 +1126,15 @@ export async function reviewRequest(o: {
       }),
     },
     { signal: o.signal, onPartial: o.onPartial ? (t) => o.onPartial!("write", stripFences(t, [TASK_LABEL])) : undefined },
+    (t) => !!stripFences(t, [TASK_LABEL]).trim(),
+    () => {
+      o.onNote?.(RETRY_NOTE.write);
+      o.onPartial?.("write", "");
+    },
   );
-  canceled(o.signal);
-  const answer = stripFences(r2.text, [TASK_LABEL]).trim();
-  if (!answer) throw new Error(r2.error ?? "2차 위키 검토의 응답이 비어 있습니다");
+  const answer = blank
+    ? blankReviewAnswer({ reason: blank, pages: used, questions: detail.questions, empty: !pages.length })
+    : stripFences(r2.text, [TASK_LABEL]).trim();
   const cited: api.WikiPageMeta[] = [];
   for (const l of extractWikiLinks(answer)) {
     const p = resolveLink(l.target, pages);
@@ -1022,6 +1148,7 @@ export async function reviewRequest(o: {
     used,
     empty: !pages.length,
     summary: summary || detail.summary,
+    ...(blank ? { error: blank } : {}),
   };
 }
 
