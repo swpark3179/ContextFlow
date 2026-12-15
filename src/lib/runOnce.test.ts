@@ -30,7 +30,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 
-const { runOnce, runWithRetry, isRetryable, thinkingTail, CANCELED } = await import("./runOnce");
+const { runOnce, runWithRetry, isRetryable, isSetupError, thinkingTail, CANCELED } = await import("./runOnce");
 
 const ARGS = { model: "019a774a-c6ad-7518-b37c-d651c2696c66", prompt: "q", systemPrompt: "" };
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -130,6 +130,18 @@ describe("재시도 규칙(FabriX)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("설정 오류", () => {
+  it("연결 정보 · 인증 · 모델만 설정 오류 — 콘텐츠 필터 · 일시적 실패 · 빈 응답은 아니다", () => {
+    expect(isSetupError({ error: "FabriX 연결 정보가 없습니다 — 설정 → AI 에서 …" })).toBe(true);
+    expect(isSetupError({ error: "FabriX HTTP 401 — invalid token" })).toBe(true);
+    expect(isSetupError({ error: "x", code: "model_not_found" })).toBe(true);
+    expect(isSetupError({ error: "FabriX 모델을 고르세요 — 모델 슬롯이 비어 있습니다.", code: "no_model" })).toBe(true);
+    expect(isSetupError({ error: "FabriX 콘텐츠 필터에 막혔습니다", code: "content_filter" })).toBe(false);
+    expect(isSetupError({ error: "FabriX HTTP 500 — 서버 오류" })).toBe(false);
+    expect(isSetupError({ error: null })).toBe(false);
   });
 });
 
