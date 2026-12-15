@@ -1204,8 +1204,10 @@ svg {
 
 /*
  * 보드 배치 애니메이션(`AI 로 배치` · `격자로 정돈`) — 노드의 `data-arrange` 로 단계를 고른다.
- * think: AI 가 검토하는 동안 고른 카드가 숨 쉬듯 빛난다. lift: 날아가는 동안 들린 그림자. land: 내려앉으며 한 번 튄다.
- * 유령 틀(`cf-arrange-ghost`)은 갈 자리를 먼저 보이고, 내려앉은 카드에 이어진 선은 잠깐 빛난다(`cf-arrange-glow`).
+ * think: AI 가 검토하는 동안 고른 카드와 그 상위 영역이 숨 쉬듯 빛난다. lift: 날아가는 동안 들린 그림자. land: 내려앉으며
+ * 한 번 튄다. grow: 영역이 넓어지거나 꼭 맞게 줄어드는 동안 테두리가 밝다.
+ * 유령 틀(`cf-arrange-ghost`)은 갈 자리를 먼저 보이고(영역의 새 크기는 `.box` — 굵은 점선), 내려앉은 카드에 이어진 선은
+ * 잠깐 빛난다(`cf-arrange-glow`).
  * 애니메이션은 인라인 그림자보다 앞서므로 카드 고유의 그림자를 건드리지 않고 덮었다 돌려준다.
  */
 @keyframes cfArrangeThink {
@@ -1277,6 +1279,12 @@ svg {
 [data-arrange="land"] {
   animation: cfArrangeLand 420ms var(--e-pop);
 }
+[data-arrange="grow"] {
+  box-shadow:
+    0 0 0 3px rgba(124, 92, 214, 0.22),
+    0 8px 22px rgba(35, 33, 30, 0.08);
+  transition: box-shadow 200ms linear;
+}
 .cf-arrange-ghost {
   position: absolute;
   box-sizing: border-box;
@@ -1286,6 +1294,11 @@ svg {
   pointer-events: none;
   animation: cfArrangeGhost 220ms var(--e-out) backwards;
   transition: opacity 260ms linear;
+}
+.cf-arrange-ghost.box {
+  border: 2px dashed rgba(124, 92, 214, 0.55);
+  border-radius: 10px;
+  background: rgba(124, 92, 214, 0.04);
 }
 .cf-arrange-glow {
   animation: cfArrangeGlow 700ms ease-out forwards;
