@@ -438,6 +438,15 @@ function DayLogView({ day }: { day: string }) {
         <GhostButton onClick={() => setAdding({ title: "", body: "" })}>＋ 항목 추가</GhostButton>
         <span style={{ fontSize: 11, color: "#6a665e" }}>{visible.length}건 · 제목을 누르면 내용이 열립니다</span>
         <div style={{ flex: 1 }} />
+        <GhostButton
+          onClick={() => {
+            close();
+            useStore.getState().setScreen("report");
+          }}
+          title="주 · 월 · 연으로 모아 보고 보고서를 만듭니다"
+        >
+          업무 리포트
+        </GhostButton>
         <PrimaryButton onClick={close}>닫기</PrimaryButton>
       </ModalFooter>
     </Modal>

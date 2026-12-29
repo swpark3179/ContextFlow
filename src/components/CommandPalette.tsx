@@ -97,6 +97,7 @@ function PaletteBody() {
         close();
         void s.openDayLog();
       }],
+      ["업무 리포트 — 주 · 월 · 연 통계와 보고서", "화면", () => go("report")],
       ["워크스페이스로", "화면", () => go("workspace")],
       ["업무 보드 — 전체 현황을 한 화면에", "화면", () => {
         close();
@@ -169,7 +170,7 @@ function PaletteBody() {
       }
     }
     // 묶음 순서 → 점수 → 이름. 묶음마다 상한.
-    const caps: Record<Item["group"], number> = { 동작: query ? 4 : 7, "인라인 기록": 4, 업무: 6, 위키: 6, "보관한 업무": 3 };
+    const caps: Record<Item["group"], number> = { 동작: query ? 4 : 8, "인라인 기록": 4, 업무: 6, 위키: 6, "보관한 업무": 3 };
     const byGroup = GROUP_ORDER.flatMap((g) =>
       out
         .filter((x) => x.group === g)

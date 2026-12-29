@@ -2,7 +2,7 @@
  * 업무량 — 오늘의 한일 줄마다 정하는 **카테고리 · 수행시간**(순수 함수). Rust `worklog.rs` 와 짝이다.
  *
  * 카테고리는 설정에서 직접 적은 목록이고, 대가 구분(대가포함 · 대가미포함)은 카테고리에 딸린 값이다. 기록은
- * `today.db` 에만 남는다 — 바깥 시스템으로 보내지 않는다. ContextFlow 의 업무 카테고리(`lib/category.ts`)와는 다른
+ * `today.db` 에만 남는다 — 나가는 때는 사용자가 업무 리포트에서 AI 를 부를 때뿐이다. ContextFlow 의 업무 카테고리(`lib/category.ts`)와는 다른
  * 것이라, 둘을 잇는 것은 `mapFrom` 하나다.
  */
 import { isWithin, keyOf } from "./category";

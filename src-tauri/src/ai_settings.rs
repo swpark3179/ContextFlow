@@ -93,7 +93,7 @@ pub struct PromptConfig {
 /// 지점마다 그 요청의 **출력 계약 앞**에 붙는다. 시스템 프롬프트에는 주입하지 않는다 —
 /// 판단의 정체성을 사용자 지침이 통과하면 결과가 왜 기울었는지 추적할 수 없다
 /// (`src/lib/promptPacks.ts` 참조).
-pub const HOOKS: [&str; 11] = [
+pub const HOOKS: [&str; 12] = [
     "recommend.rank",
     "wiki.ingest",
     "wiki.query",
@@ -105,13 +105,14 @@ pub const HOOKS: [&str; 11] = [
     "task.issue",
     "wiki.learn",
     "board.review",
+    "report.write",
 ];
 
 /// 훅 하나에 붙일 수 있는 팩 수. 프롬프트가 무한정 길어지는 것을 막는 1차 방어선이다.
 pub const MAX_PACKS_PER_HOOK: usize = 5;
 
 /// 모델을 고를 수 있는 기능 — 프런트 `AI_FEATURES` 와 1:1. 기능별 기본 슬롯은 프런트가 정한다.
-pub const FEATURES: [&str; 14] = [
+pub const FEATURES: [&str; 16] = [
     "recommend",
     "wiki.ingest",
     "wiki.query",
@@ -126,6 +127,8 @@ pub const FEATURES: [&str; 14] = [
     "board.memo",
     "board.place",
     "board.arrange",
+    "report.classify",
+    "report.write",
 ];
 
 /// 화면에 한 번 알릴 일(마이그레이션 결과). 사용자가 닫거나 연결을 다시 저장하면 지운다.

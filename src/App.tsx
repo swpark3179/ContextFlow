@@ -12,6 +12,7 @@ import TaskMenu from "./components/TaskMenu";
 import Workspace from "./screens/Workspace";
 import Templates from "./screens/Templates";
 import Archive from "./screens/Archive";
+import Report from "./screens/Report";
 import Settings from "./screens/Settings";
 import Wiki from "./screens/Wiki";
 import Board from "./screens/Board";
@@ -415,6 +416,7 @@ export default function App() {
               {s.screen === "workspace" && <Workspace />}
               {s.screen === "templates" && <Templates />}
               {s.screen === "archive" && <Archive />}
+              {s.screen === "report" && <Report />}
               {s.screen === "settings" && <Settings />}
               {s.screen === "wiki" && <Wiki />}
               {s.screen === "board" && <Board />}
