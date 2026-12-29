@@ -30,7 +30,7 @@ use crate::worklog::DayWork;
 const DB_FILE: &str = "today.db";
 
 /// 스키마 버전. 컬럼을 늘릴 때는 이 값을 올리고 `migrate` 에 계단을 하나 더 붙인다.
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 /// `folder` 에 붙은 부분 유니크 인덱스가 이 스키마의 핵심이다. "같은 날 같은 업무는 한
 /// 줄" 규칙을 DB 제약으로 지키면서, 팝업에서 손으로 넣는 자유 항목(`folder IS NULL`)은
@@ -149,6 +149,29 @@ SELECT entry_id, category, task, price, total, pushed_at FROM (
   WHERE p.undone_at IS NULL AND p.price IN ('O', 'N')
   GROUP BY p.entry_id, p.ci_key, p.wbsid
 ) WHERE rank = 1;
+";
+
+/// v6 — 업무 유형(`worktype.rs`). 업무 리포트가 "어떤 종류의 일이 많았나" 를 셀 때 쓰는 이름이다.
+///
+/// 유형은 Vault 의 어휘다 — 카테고리에 매이지 않아, 같은 유형이 여러 카테고리에 걸쳐 있을 수 있다. `entry_types` 를
+/// 업무가 아니라 **줄마다** 두는 것은 업무 폴더가 옮겨지거나 이름이 바뀌어도(`relocate`) 따로 따라갈 것이 없게
+/// 하려는 것이다. 같은 업무의 새 줄은 읽을 때 물려받는다. 인라인 템플릿 줄은 템플릿이 곧 유형이라 여기 없다.
+const DDL_V6: &str = "
+CREATE TABLE IF NOT EXISTS work_types (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  vault_root TEXT    NOT NULL,
+  name       TEXT    NOT NULL COLLATE NOCASE,
+  created_at TEXT    NOT NULL,
+  updated_at TEXT    NOT NULL,
+  UNIQUE (vault_root, name)
+);
+CREATE TABLE IF NOT EXISTS entry_types (
+  entry_id   INTEGER PRIMARY KEY,
+  type_id    INTEGER NOT NULL,
+  source     TEXT    NOT NULL CHECK (source IN ('ai', 'user')),
+  updated_at TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS entry_types_type ON entry_types(type_id);
 ";
 
 /// 기록 한 줄. `folder` 가 `None` 이면 업무와 연결되지 않은 자유 항목이라 눌러 갈 곳이 없다.
@@ -317,6 +340,9 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
     if version < 5 {
         conn.execute_batch(DDL_V5)?;
     }
+    if version < 6 {
+        conn.execute_batch(DDL_V6)?;
+    }
     // pragma 는 바인딩을 받지 않는다. 값이 코드 안의 상수라 문자열 조립이 안전하다.
     conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     Ok(())
@@ -328,11 +354,11 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
 
 /// 업무량은 다른 표에 있어 하위 질의로 붙인다 — `RETURNING` 에는 JOIN 을 쓸 수 없는데, 다시 접힌 줄 · 고친 줄도
 /// 정해 둔 값을 그대로 들고 돌아가야 한다.
-const SELECT_COLS: &str = "id, day, folder, title, body, at, tpl_id, vals_json, sub,
+pub(crate) const SELECT_COLS: &str = "id, day, folder, title, body, at, tpl_id, vals_json, sub,
   (SELECT json_object('categoryId', w.category_id, 'categoryName', w.category_name, 'price', w.price, 'minutes', w.minutes)
      FROM day_work w WHERE w.entry_id = entries.id)";
 
-fn row_to_entry(row: &Row<'_>) -> rusqlite::Result<DayEntry> {
+pub(crate) fn row_to_entry(row: &Row<'_>) -> rusqlite::Result<DayEntry> {
     let vals: Option<String> = row.get(7)?;
     Ok(DayEntry {
         id: row.get(0)?,
@@ -354,10 +380,11 @@ pub(crate) fn entry_by_id(conn: &Connection, id: i64) -> Result<DayEntry> {
         .ok_or_else(|| AppError::new("not_found", "이미 지워진 기록입니다"))
 }
 
-/// 줄과 그 줄의 업무량을 함께 지운다.
+/// 줄과 그 줄의 업무량 · 유형을 함께 지운다.
 fn delete_entry(conn: &Connection, id: i64) -> Result<()> {
     conn.execute("DELETE FROM entries WHERE id = ?1", [id])?;
     conn.execute("DELETE FROM day_work WHERE entry_id = ?1", [id])?;
+    conn.execute("DELETE FROM entry_types WHERE entry_id = ?1", [id])?;
     Ok(())
 }
 
@@ -617,8 +644,9 @@ pub(crate) fn rebase_vault(conn: &Connection, old: &str, new: &str) -> Result<u6
     let want = norm(old);
     let mut roots: Vec<String> = Vec::new();
     {
-        let mut stmt =
-            conn.prepare("SELECT DISTINCT vault_root FROM entries UNION SELECT DISTINCT vault_root FROM inline_templates")?;
+        let mut stmt = conn.prepare(
+            "SELECT vault_root FROM entries UNION SELECT vault_root FROM inline_templates UNION SELECT vault_root FROM work_types",
+        )?;
         for root in stmt.query_map([], |r| r.get::<_, String>(0))? {
             roots.push(root?);
         }
@@ -635,6 +663,7 @@ pub(crate) fn rebase_vault(conn: &Connection, old: &str, new: &str) -> Result<u6
         )?;
         n += tx.execute("UPDATE OR REPLACE entries SET vault_root = ?2 WHERE vault_root = ?1", (root, new))? as u64;
         tx.execute("UPDATE inline_templates SET vault_root = ?2 WHERE vault_root = ?1", (root, new))?;
+        crate::worktype::rebase(&tx, root, new)?;
     }
     tx.commit()?;
     Ok(n)
@@ -962,6 +991,18 @@ pub(crate) mod tests {
         note(conn, None, title, "09:00").id
     }
 
+    /// 날짜 · Vault · 업무를 골라 한 줄 — `worktype.rs` 의 테스트가 쓴다.
+    pub(crate) fn add(
+        conn: &Connection,
+        vault: &str,
+        day: &str,
+        folder: Option<&str>,
+        sub: Option<&str>,
+        title: &str,
+    ) -> i64 {
+        insert_line(conn, vault, day, "09:00", folder, sub, title, None).unwrap().id
+    }
+
     const V: &str = "/vault";
     const DAY: &str = "2026-09-11";
 
@@ -1046,7 +1087,7 @@ pub(crate) mod tests {
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(titles(&conn, DAY), ["v1 시절의 기록"]);
-        for table in ["inline_templates", "day_work"] {
+        for table in ["inline_templates", "day_work", "work_types", "entry_types"] {
             let n: i64 = conn
                 .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1", [table], |r| r.get(0))
                 .unwrap();
@@ -1410,6 +1451,7 @@ pub(crate) mod tests {
         let row = note(&conn, Some("/t/a"), "a", "09:00");
         let other = note(&conn, Some("/t/b"), "b", "09:00");
         conn.execute("INSERT INTO day_work VALUES (?1, 'k', '분석', 'O', 60, 'x')", [row.id]).unwrap();
+        conn.execute("INSERT INTO entry_types VALUES (?1, 1, 'ai', 'x')", [row.id]).unwrap();
         // 업무를 다시 손대 접혀도 정해 둔 값은 그대로 돌아온다.
         let again = note(&conn, Some("/t/a"), "a", "11:00");
         assert_eq!(again.id, row.id);
@@ -1417,7 +1459,10 @@ pub(crate) mod tests {
         assert_eq!(entry_by_id(&conn, other.id).unwrap().work, None);
 
         delete_entry(&conn, row.id).unwrap();
-        assert_eq!(conn.query_row("SELECT COUNT(*) FROM day_work", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        for table in ["day_work", "entry_types"] {
+            let n: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap();
+            assert_eq!(n, 0, "{table}");
+        }
         assert_eq!(entry_by_id(&conn, row.id).unwrap_err().kind, "not_found");
     }
 
