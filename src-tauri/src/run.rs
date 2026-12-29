@@ -31,6 +31,9 @@ pub enum RunEvent {
     /// 프런트는 잘림과 형식 위반을 구별하지 못해 "형식을 지키세요" 라는 엉뚱한 재질의를
     /// 보내고, 같은 상한에서 똑같이 잘린다.
     Truncated,
+    /// 답이 한 글자도 없이 끝났다 — 무엇이 왔는지(종료 사유 · 추론 글자 수 · 쓰지 않은 이벤트). 오류가 아니다: 빈 답을 어떻게
+    /// 할지는 부르는 쪽이 정하고, 이 글은 까닭을 화면에 보이는 데만 쓴다.
+    Trace { note: String },
     /// 실패. `permanent` 면 다시 보내도 같은 결과(설정 · 인증 · 모델 · 콘텐츠 필터)라 프런트가 재시도하지
     /// 않는다. `retry_after_ms` 는 429 의 `Retry-After`.
     Error { message: String, code: Option<String>, permanent: bool, retry_after_ms: Option<u64> },

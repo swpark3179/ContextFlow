@@ -19,6 +19,8 @@ export interface RunResult {
   usage?: { inputTokens?: number; outputTokens?: number };
   /** 추론 토큰(보여 주지 않는 생각). 답이 비었을 때 "생각만 하다 끝났다" 를 가려내는 데 쓴다. */
   thinking?: string;
+  /** 답 없이 끝났을 때 백엔드가 남긴 것 — `종료 stop · 추론 8123자 …`. */
+  trace?: string;
   /** 다시 보내도 같은 실패(설정 · 인증 · 모델 · 콘텐츠 필터) — 백엔드가 알려 준다. */
   permanent?: boolean;
   /** 429 의 `Retry-After`(ms). */
@@ -112,6 +114,7 @@ export function runOnce(args: RunArgs, opts: RunOnceOptions = {}): Promise<RunRe
     let retryAfterMs: number | undefined;
     let code: string | undefined;
     let truncated = false;
+    let trace: string | undefined;
     let done = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let runId: string | null = null;
@@ -162,6 +165,7 @@ export function runOnce(args: RunArgs, opts: RunOnceOptions = {}): Promise<RunRe
       }
       else if (ev.type === "usage") usage = { inputTokens: ev.inputTokens, outputTokens: ev.outputTokens };
       else if (ev.type === "truncated") truncated = true;
+      else if (ev.type === "trace") trace = ev.note;
       else if (ev.type === "error") {
         failure = ev.message;
         permanent = !!ev.permanent;
@@ -177,6 +181,7 @@ export function runOnce(args: RunArgs, opts: RunOnceOptions = {}): Promise<RunRe
           truncated,
           usage,
           thinking,
+          ...(trace ? { trace } : {}),
           ...(ok ? {} : { permanent, retryAfterMs, code }),
         });
       }
