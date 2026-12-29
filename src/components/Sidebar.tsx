@@ -142,7 +142,7 @@ function flyRow(el: HTMLElement, dir: "out" | "in", token: object) {
 
 /**
  * 아래 도크의 메인 전환 — **워크스페이스 ↔ 위키**. 둘이 이 앱의 두 축이라 같은 크기의 두 칸으로 나란히
- * 두고, 선택 표시(흰 pill)가 칸 사이를 미끄러진다. 템플릿 · 보관함 · 설정은 그 아래 작은 보조 링크다.
+ * 두고, 선택 표시(흰 pill)가 칸 사이를 미끄러진다. 템플릿 · 보관함 · 리포트 · 설정은 그 아래 작은 보조 링크다.
  *
  * 보관함 도크 줄은 없앴다 — 보관한 업무는 결국 위키로 반영되므로, 보관으로 빠지는 행도 위키 칸으로
  * 날아간다(`flyRow` 의 `data-dock="wiki"`).
@@ -154,6 +154,7 @@ function flyRow(el: HTMLElement, dir: "out" | "in", token: object) {
 const SUB_NAV: [Screen, string][] = [
   ["templates", "템플릿"],
   ["archive", "보관함"],
+  ["report", "리포트"],
   ["settings", "설정"],
 ];
 

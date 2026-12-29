@@ -77,7 +77,7 @@ export default function WorkCategoriesCard() {
         <div style={{ padding: 12, display: "flex", flexDirection: "column", gap: 10 }}>
           <div style={hintStyle}>
             오늘의 한일에 적는 카테고리입니다. 업무 보드에서 등록할 때나 오늘의 한일에서 수행시간과 함께 고릅니다. 기록은 이
-            PC 에만 저장하고 다른 시스템으로 보내지 않습니다.
+            PC 에만 저장합니다. 업무 리포트에서 AI 를 부를 때만 FabriX 로 나갑니다.
           </div>
           {error && <Notice tone="error">카테고리를 읽지 못했습니다 — {error}</Notice>}
 

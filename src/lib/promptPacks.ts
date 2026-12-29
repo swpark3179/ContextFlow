@@ -30,7 +30,8 @@ export type PromptHook =
   | "task.brief"
   | "task.issue"
   | "wiki.learn"
-  | "board.review";
+  | "board.review"
+  | "report.write";
 
 export const PROMPT_HOOKS: { id: PromptHook; label: string; note: string }[] = [
   { id: "recommend.rank", label: "추천 순위", note: "순위 요청의 출력 형식 앞" },
@@ -75,6 +76,11 @@ export const PROMPT_HOOKS: { id: PromptHook; label: string; note: string }[] = [
     id: "board.review",
     label: "요청 분석",
     note: "보드에서 받은 요청 · 첨부(글 · 메일 · 파일 · 폴더)를 위키로 분석하는 요청의 출력 형식 앞 (예: 검토 관점 · 회신 어투)",
+  },
+  {
+    id: "report.write",
+    label: "업무 리포트",
+    note: "주 · 월 · 연 업무 보고서를 쓰는 요청의 출력 형식 앞 (예: 보고 어투 · 강조할 성과 기준 · 팀 용어)",
   },
 ];
 

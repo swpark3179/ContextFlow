@@ -695,6 +695,46 @@ export const removeDayEntry = (id: number) => invoke<void>("remove_day_entry", {
 export const setDayWork = (entryId: number, work: DayWork | null) =>
   invoke<DayEntry>("set_day_work", { entryId, work });
 
+/** 업무 유형 하나(`src-tauri/src/worktype.rs`) — 업무 리포트가 카테고리 아래에서 일을 나누는 이름. */
+export interface WorkType {
+  id: number;
+  name: string;
+}
+
+/** 기간의 한 줄 — 기록에 업무 단위와 유형을 붙인 것. */
+export interface RangeRow extends DayEntry {
+  /** 같은 업무인지 가르는 키. 뜻을 읽지 말고 같은지만 본다. */
+  unit: string;
+  /** `null` = 미분류. 인라인 템플릿 줄은 늘 `null` 이다(템플릿이 곧 유형이다). */
+  typeId: number | null;
+  typeSource: "ai" | "user" | null;
+}
+
+export interface DayRange {
+  /** 오래된 것부터. */
+  rows: RangeRow[];
+  /** 이 Vault 에서 쓰는 유형 전부 — 기간 밖의 것도 있다. */
+  types: WorkType[];
+}
+
+/** 기간의 기록 전부(양끝 포함)와 업무 유형. */
+export const dayRange = (vault: string, from: string, to: string) =>
+  invoke<DayRange>("day_range", { vault, from, to });
+
+/**
+ * 업무마다 유형을 정한다 — 그 업무의 줄 아무거나 하나(`entryId`)로 가리키면 줄 전부에 적힌다. `name` 이 `null` 이면
+ * 미분류로 되돌린다. `source` 가 `ai` 면 사용자가 정한 업무는 건너뛴다. 바뀐 업무 수를 돌려준다.
+ */
+export const assignWorkTypes = (
+  vault: string,
+  items: { entryId: number; name: string | null }[],
+  source: "ai" | "user",
+) => invoke<number>("assign_work_types", { vault, items, source });
+
+/** 유형의 이름을 바꾼다. 이미 있는 이름이면 그 유형으로 합친다. */
+export const renameWorkType = (vault: string, id: number, name: string) =>
+  invoke<WorkType>("rename_work_type", { vault, id, name });
+
 /** 업무량 카테고리(`~/.contextflow/iwms.json`, `src-tauri/src/worklog.rs`). */
 export interface WorkSettings {
   categories: WorkCategory[];

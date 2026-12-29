@@ -62,7 +62,9 @@ export type AiFeature =
   | "board.review"
   | "board.memo"
   | "board.place"
-  | "board.arrange";
+  | "board.arrange"
+  | "report.classify"
+  | "report.write";
 
 /**
  * 기능과 기본 슬롯. 긴 입력을 오래 쓰는 일(반영 · 점검 · 정정 · 가이드)은 복잡한 분석, 한국어 문서를 쓰는 일
@@ -137,6 +139,18 @@ export const AI_FEATURES: { id: AiFeature; label: string; note: string; slot: Sl
     label: "AI 로 배치",
     note: "보드에서 고른 카드 · 메모를 의미별로 묶고 흐름 방향을 정하는 일 — 좌표는 앱이 계산하고, 화살표로 이어진 것은 늘 함께 둔다",
     slot: "simple",
+  },
+  {
+    id: "report.classify",
+    label: "업무 유형 분류",
+    note: "업무 리포트에서 오늘의 한일을 같은 종류의 일끼리 묶고 이름을 붙이는 일 — 처음 보는 업무만 묻는다",
+    slot: "simple",
+  },
+  {
+    id: "report.write",
+    label: "업무 리포트 작성",
+    note: "주 · 월 · 연 기록에서 기술적으로 유의미한 업무를 고르고 보고서를 쓰는 일 — 수치와 표는 앱이 계산한다",
+    slot: "complex",
   },
 ];
 

@@ -61,7 +61,7 @@ import { useWiki } from "./wikiStore";
 const SNAPSHOT_FILE = ".context_snapshot.json";
 
 /** `board` = 업무 보드(`screens/Board.tsx`) — 사이드바를 감추고 화면 전체를 쓴다. */
-export type Screen = "workspace" | "templates" | "archive" | "settings" | "wiki" | "board";
+export type Screen = "workspace" | "templates" | "archive" | "settings" | "wiki" | "board" | "report";
 /** `text` = 편집기, 나머지는 읽기 전용 뷰어. 같은 파일은 한 번에 한 모드로만 열린다. */
 export type TabMode = "md" | "text" | "html" | "bstorm";
 
