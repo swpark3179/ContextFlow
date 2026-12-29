@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ancestorsOf,
+  createProblem,
   dirPaths,
   dropMode,
   freshEntry,
@@ -8,6 +9,7 @@ import {
   ghostStatus,
   mkParentFor,
   nestTree,
+  newFileName,
   normalizeName,
   renameProblem,
   type TreeItem,
@@ -143,6 +145,50 @@ describe("renameProblem", () => {
   it("백엔드처럼 앞뒤 공백과 끝의 점을 다듬고 판정한다", () => {
     expect(normalizeName(" a.md. ")).toBe("a.md");
     expect(renameProblem(" index.md. ", "notes.md", LIST)).toMatch(/같은 이름/);
+  });
+});
+
+describe("createProblem", () => {
+  const files = [...LIST, f("v1.2 배포/", true), f("v1.2 배포/노트.md"), f(" 앞 공백/", true)];
+
+  it("점이 든 폴더 아래의 이름은 그대로 받는다", () => {
+    expect(createProblem("회의록", "v1.2 배포/", "file", files)).toBeNull();
+    expect(createProblem("2026.12.29 회의", "v1.2 배포/", "file", files)).toBeNull();
+    expect(createProblem("1. 초안", "", "folder", files)).toBeNull();
+  });
+
+  it("쓸 수 없는 이름은 까닭과 함께 돌려보낸다", () => {
+    for (const bad of ["a:b", "질문?", 'a"b', "a|b", "새:폴더/노트"]) {
+      expect(createProblem(bad, "", "file", files)).toMatch(/쓸 수 없습니다/);
+    }
+    expect(createProblem(".숨김", "", "file", files)).toMatch(/점으로 시작/);
+    expect(createProblem("nul", "", "file", files)).toMatch(/장치 이름/);
+    expect(createProblem("가".repeat(253), "", "file", files)).toMatch(/너무 깁니다/);
+  });
+
+  it("붙을 확장자까지 보고 같은 이름을 찾는다", () => {
+    expect(createProblem("노트", "v1.2 배포/", "file", files)).toMatch(/같은 이름/);
+    expect(createProblem("노트", "v1.2 배포/", "bstorm", files)).toBeNull();
+    expect(createProblem("v1.2 배포/노트", "", "file", files)).toMatch(/같은 이름/);
+    expect(createProblem("REFS", "", "folder", files)).toMatch(/같은 이름/);
+  });
+
+  it("빈 이름은 취소고, 이미 있는 중간 폴더의 이름은 따지지 않는다", () => {
+    expect(createProblem("  ", "", "file", files)).toBeNull();
+    expect(createProblem(".bs.md", "", "bstorm", files)).toBeNull();
+    expect(createProblem(" 앞 공백/메모", "", "file", files)).toBeNull();
+    expect(createProblem("refs/새 폴더/메모", "", "file", files)).toBeNull();
+  });
+
+  it("확장자는 영문자를 포함한 짧은 꼬리만이다", () => {
+    expect(["v1.2", "1. 회의", "2026.12.29", "a.txt", "묶음.7z", "회의록"].map(newFileName)).toEqual([
+      "v1.2.md",
+      "1. 회의.md",
+      "2026.12.29.md",
+      "a.txt",
+      "묶음.7z",
+      "회의록.md",
+    ]);
   });
 });
 

@@ -2,7 +2,7 @@ import { create } from "zustand";
 import * as api from "../lib/api";
 import type { TaskMeta, TemplateMeta, Recommendation } from "../lib/api";
 import type { FileEntry } from "../lib/tree";
-import { AI_SIGNAL_KINDS, normalizeStatus, TOAST, TOAST_MS, UNDO_MS, type AiSignalKind } from "../lib/design";
+import { AI_SIGNAL_KINDS, extOf, normalizeStatus, TOAST, TOAST_MS, UNDO_MS, type AiSignalKind } from "../lib/design";
 import { basename, daysSince, hhmm, joinPath, nowStamp, today } from "../lib/format";
 import { setImageWidth, splitFrontmatter, toggleTaskLine } from "../lib/markdown";
 import { replaceTableLines } from "../lib/mdTable";
@@ -74,7 +74,7 @@ export interface Tab {
 export function viewerFor(path: string): Exclude<TabMode, "text"> | null {
   // `.bs.md` 는 `.md` 로도 끝난다 — 마크다운 검사보다 **먼저** 봐야 캔버스가 잡힌다.
   if (path.toLowerCase().endsWith(BSTORM_EXT)) return "bstorm";
-  const ext = path.includes(".") ? (path.split(".").pop() as string).toLowerCase() : "";
+  const ext = extOf(path);
   if (ext === "md") return "md";
   if (ext === "html" || ext === "htm") return "html";
   return null;
@@ -3016,8 +3016,7 @@ export const useStore = create<State & Actions>((set, get) => ({
   },
 
   openWith: (path) => {
-    const ext = path.includes(".") ? (path.split(".").pop() as string).toLowerCase() : "";
-    set({ ow: { path, ext, pick: 0, always: false }, ctx: null });
+    set({ ow: { path, ext: extOf(path), pick: 0, always: false }, ctx: null });
     get().setUi({ sel: path });
   },
 

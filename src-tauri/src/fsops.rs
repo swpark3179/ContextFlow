@@ -162,12 +162,58 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<FileNode>, depth: usize) -> Resul
     Ok(())
 }
 
-pub fn create_file(folder: &Path, rel: &str) -> Result<String> {
-    let mut rel = rel.trim().to_string();
-    // Design rule: a name without an extension becomes a markdown note.
-    if !rel.contains('.') {
-        rel.push_str(".md");
+/// 새로 만들 상대 경로를 다듬는다 — `/` 로 이은 이름들과 마지막 이름을 돌려준다.
+///
+/// **이미 있는 상위 폴더의 이름은 손대지 않는다.** 앱 밖에서 만든 폴더는 앞에 공백이 있든 점이 들었든
+/// 적힌 그대로가 이름이다. 새로 만들 이름(중간 폴더 포함)만 `clean_name` 을 거친다.
+fn new_path(folder: &Path, rel: &str) -> Result<(Vec<String>, String)> {
+    let rel = rel.replace('\\', "/");
+    // `..` · 드라이브 문자는 이름을 따지기 전에 막는다.
+    safe_join(folder, &rel)?;
+    let mut segs: Vec<&str> = rel.split('/').filter(|s| !s.is_empty() && *s != ".").collect();
+    let last = clean_name(segs.pop().unwrap_or_default())?;
+    let mut dir = folder.to_path_buf();
+    let mut parents = Vec::with_capacity(segs.len());
+    for seg in segs {
+        let name = if has_entry(&dir, seg) { seg.to_string() } else { clean_name(seg)? };
+        dir.push(&name);
+        parents.push(name);
     }
+    Ok((parents, last))
+}
+
+/// `dir` 에 정확히 이 이름의 항목이 있는가. `Path::exists` 는 쓰지 않는다 — Windows 는 `메모.` 을 물어도
+/// `메모` 가 있으면 있다고 답해, 트리에 없는 이름이 경로로 돌아간다.
+fn has_entry(dir: &Path, name: &str) -> bool {
+    fs::read_dir(dir).is_ok_and(|rows| rows.flatten().any(|e| e.file_name() == name))
+}
+
+/// 이름 끝에 확장자를 적었는가. 점이 들었다고 다 확장자는 아니다 — `v1.2` · `2026.12.29 회의` · `1. 회의` 의
+/// 점은 이름의 일부다. 마지막 점 뒤가 **영문자를 포함한 영숫자 10자 이하**일 때만 확장자로 본다.
+fn has_ext(name: &str) -> bool {
+    match name.rsplit_once('.') {
+        Some((head, ext)) => {
+            !head.is_empty()
+                && ext.len() <= 10
+                && ext.chars().all(|c| c.is_ascii_alphanumeric())
+                && ext.chars().any(|c| c.is_ascii_alphabetic())
+        }
+        None => false,
+    }
+}
+
+/// 빈 파일을 만든다. 확장자를 적지 않은 이름은 마크다운 노트가 된다.
+///
+/// 확장자는 **마지막 이름에서만** 찾는다. 경로 전체에서 점을 찾던 때는 `1. 요구사항/` 이나 `v1.2 배포/`
+/// 아래에 만든 노트에 `.md` 가 붙지 않아, 편집기로 열 수 없는 확장자 없는 파일이 생겼다.
+pub fn create_file(folder: &Path, rel: &str) -> Result<String> {
+    let (mut segs, mut name) = new_path(folder, rel)?;
+    if !has_ext(&name) {
+        name.push_str(".md");
+        check_length(&name)?;
+    }
+    segs.push(name);
+    let rel = segs.join("/");
     let path = safe_join(folder, &rel)?;
     if path.exists() {
         return Err(AppError::new("already_exists", format!("같은 이름의 파일이 이미 있습니다: {}", rel)));
@@ -180,7 +226,9 @@ pub fn create_file(folder: &Path, rel: &str) -> Result<String> {
 }
 
 pub fn create_dir(folder: &Path, rel: &str) -> Result<String> {
-    let rel = rel.trim().trim_end_matches('/').to_string();
+    let (mut segs, name) = new_path(folder, rel)?;
+    segs.push(name);
+    let rel = segs.join("/");
     let path = safe_join(folder, &rel)?;
     if path.exists() {
         return Err(AppError::new("already_exists", format!("같은 이름의 폴더가 이미 있습니다: {}", rel)));
@@ -635,15 +683,32 @@ pub fn move_path(folder: &Path, rel: &str, target_dir: &str) -> Result<String> {
 /// 것은 **이름 하나**이지 경로가 아니다.
 const BAD_NAME_CHARS: &[char] = &['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
 
-/// 업무 폴더 안에서 파일·폴더의 **이름만** 바꾼다. 있던 자리는 그대로다.
+/// Windows 가 장치로 읽는 이름. 확장자를 붙여도(`nul.md`) 파일이 만들어지지 않는다.
+const DEVICE_NAMES: &[&str] = &[
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1",
+    "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+/// 이름 하나의 길이 상한(UTF-16 단위). NTFS 의 값이다.
+const NAME_MAX: usize = 255;
+
+fn check_length(name: &str) -> Result<()> {
+    if name.encode_utf16().count() > NAME_MAX {
+        return Err(AppError::new("invalid_path", format!("이름이 너무 깁니다 ({}자까지).", NAME_MAX)));
+    }
+    Ok(())
+}
+
+/// 사용자가 적은 이름 하나를 다듬고 검사한다. 만들기와 이름 바꾸기가 같은 규칙을 쓴다
+/// (프런트의 `lib/explorerTree.ts` `nameProblem` 과 짝).
 ///
-/// 돌려주는 새 상대 경로는 `move_path` 와 같은 규약을 따른다 — 폴더는 `/` 로 끝난다.
 /// 이름을 고쳐 쓰지 않고 **거절하는** 쪽을 고른 이유는, 조용히 다른 이름으로 만들어 두면
-/// 사용자가 적은 이름과 트리에 나타난 이름이 갈라지기 때문이다.
-pub fn rename_path(folder: &Path, rel: &str, new_name: &str) -> Result<String> {
+/// 사용자가 적은 이름과 트리에 나타난 이름이 갈라지기 때문이다. `:` 는 특히 위험하다 — NTFS 가
+/// 대체 데이터 스트림으로 읽어, 오류 없이 앞부분 이름의 빈 파일만 남긴다.
+fn clean_name(raw: &str) -> Result<String> {
     // 끝의 점과 공백은 Windows 가 파일 이름에서 잘라 버린다 — 적힌 대로 만들어지지
     // 않을 이름이라 여기서 미리 다듬는다.
-    let name = new_name.trim().trim_end_matches('.').trim();
+    let name = raw.trim().trim_end_matches('.').trim();
     if name.is_empty() {
         return Err(AppError::new("invalid", "새 이름이 비어 있습니다"));
     }
@@ -653,13 +718,30 @@ pub fn rename_path(folder: &Path, rel: &str, new_name: &str) -> Result<String> {
             r#"이름에 \ / : * ? " < > | 는 쓸 수 없습니다."#,
         ));
     }
-    // 점으로 시작하는 이름은 `list_tree` 가 건너뛴다 — 바꾸는 순간 트리에서 사라진다.
+    // 점으로 시작하는 이름은 `list_tree` 가 건너뛴다 — 만드는 순간 트리에서 사라진다.
     if name.starts_with('.') {
         return Err(AppError::new(
             "invalid_path",
             "점으로 시작하는 이름은 탐색기에 나타나지 않습니다.",
         ));
     }
+    let stem = name.split('.').next().unwrap_or(name).trim().to_ascii_lowercase();
+    if DEVICE_NAMES.contains(&stem.as_str()) {
+        return Err(AppError::new(
+            "invalid_path",
+            format!("{} 는 Windows 가 장치 이름으로 쓰는 이름입니다.", name),
+        ));
+    }
+    check_length(name)?;
+    Ok(name.to_string())
+}
+
+/// 업무 폴더 안에서 파일·폴더의 **이름만** 바꾼다. 있던 자리는 그대로다.
+///
+/// 돌려주는 새 상대 경로는 `move_path` 와 같은 규약을 따른다 — 폴더는 `/` 로 끝난다.
+pub fn rename_path(folder: &Path, rel: &str, new_name: &str) -> Result<String> {
+    let name = clean_name(new_name)?;
+    let name = name.as_str();
 
     let trimmed = rel.trim_end_matches('/');
     let src = safe_join(folder, trimmed)?;
@@ -1099,6 +1181,73 @@ mod tests {
         assert_eq!(create_file(d.path(), "회의록").unwrap(), "회의록.md");
         assert_eq!(create_file(d.path(), "data.csv").unwrap(), "data.csv");
         assert!(d.path().join("회의록.md").is_file());
+    }
+
+    #[test]
+    fn dots_in_parent_folders_do_not_count_as_an_extension() {
+        let d = TempDir::new("mk-dotted");
+        let long = "2026.12 차세대 시스템 [1차] (운영·개발) & v1.2 배포 준비 - 요구사항 정리 및 협의 자료 모음";
+        for dir in ["1. 요구사항", "v1.2 배포", "refs/2026.12.29 회의", long] {
+            fs::create_dir_all(d.path().join(dir)).unwrap();
+            let rel = create_file(d.path(), &format!("{dir}/노트")).unwrap();
+            assert_eq!(rel, format!("{dir}/노트.md"));
+            assert!(d.path().join(&rel).is_file());
+            let tree = list_tree(d.path()).unwrap();
+            assert!(!tree.iter().find(|r| r.p == rel).unwrap().bin, "{rel} 은 편집기로 열려야 한다");
+        }
+    }
+
+    #[test]
+    fn dots_inside_a_name_are_not_an_extension_either() {
+        let d = TempDir::new("mk-dots");
+        for (typed, made) in [
+            ("v1.2", "v1.2.md"),
+            ("1. 회의", "1. 회의.md"),
+            ("2026.12.29 회의", "2026.12.29 회의.md"),
+            ("2026.12.29", "2026.12.29.md"),
+            ("메모.", "메모.md"),
+            ("  앞뒤 공백  ", "앞뒤 공백.md"),
+            ("v1.2.txt", "v1.2.txt"),
+            ("묶음.7z", "묶음.7z"),
+            ("구상.bs.md", "구상.bs.md"),
+        ] {
+            assert_eq!(create_file(d.path(), typed).unwrap(), made);
+            assert!(d.path().join(made).is_file());
+        }
+    }
+
+    #[test]
+    fn unusable_new_names_are_refused_and_leave_nothing_behind() {
+        let d = TempDir::new("mk-bad");
+        for bad in ["a:b", "a*b.md", "질문?", "a\"b", "<a>", "a|b", "a\tb", ".숨김", "nul", "Con.md", "새 폴더:/노트"] {
+            assert_eq!(create_file(d.path(), bad).unwrap_err().kind, "invalid_path", "{bad}");
+            assert_eq!(create_dir(d.path(), bad).unwrap_err().kind, "invalid_path", "{bad}");
+        }
+        assert_eq!(create_file(d.path(), " . ").unwrap_err().kind, "invalid");
+        assert_eq!(create_file(d.path(), &"가".repeat(254)).unwrap_err().kind, "invalid_path");
+        assert!(create_file(d.path(), "../밖").is_err());
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn existing_parent_names_are_kept_as_they_are() {
+        let d = TempDir::new("mk-parent");
+        // 앱 밖에서 만든 이름 — 앞의 공백 · 점으로 시작 · 끝의 점은 새 이름이었다면 거절하거나 다듬었을 것이다.
+        for dir in [" 앞 공백", ".설정", "끝점."] {
+            fs::create_dir_all(d.path().join(dir)).unwrap();
+            assert_eq!(create_file(d.path(), &format!("{dir}/노트")).unwrap(), format!("{dir}/노트.md"));
+        }
+        assert_eq!(create_file(d.path(), "새 폴더. / 안쪽 /노트").unwrap(), "새 폴더/안쪽/노트.md");
+        assert_eq!(create_file(d.path(), "refs\\노트").unwrap(), "refs/노트.md");
+    }
+
+    #[test]
+    fn new_folders_report_the_name_that_was_actually_made() {
+        let d = TempDir::new("mkdir");
+        assert_eq!(create_dir(d.path(), "보고서.").unwrap(), "보고서/");
+        assert_eq!(create_dir(d.path(), "보고서/1. 초안/").unwrap(), "보고서/1. 초안/");
+        assert!(d.path().join("보고서/1. 초안").is_dir());
+        assert_eq!(create_dir(d.path(), "보고서").unwrap_err().kind, "already_exists");
     }
 
     #[test]
