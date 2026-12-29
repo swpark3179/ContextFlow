@@ -25,11 +25,12 @@ use rusqlite::{named_params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, Result};
+use crate::worklog::DayWork;
 
 const DB_FILE: &str = "today.db";
 
 /// 스키마 버전. 컬럼을 늘릴 때는 이 값을 올리고 `migrate` 에 계단을 하나 더 붙인다.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 /// `folder` 에 붙은 부분 유니크 인덱스가 이 스키마의 핵심이다. "같은 날 같은 업무는 한
 /// 줄" 규칙을 DB 제약으로 지키면서, 팝업에서 손으로 넣는 자유 항목(`folder IS NULL`)은
@@ -54,11 +55,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS entries_day_folder
 CREATE INDEX IF NOT EXISTS entries_day ON entries(vault_root, day);
 ";
 
-/// v2 — i-WMS 업무량 자동입력(`src-tauri/src/iwms/marks.rs`).
-///
-/// `iwms_marks` 는 줄마다 고른 대가 구분이다(행이 없음 = 입력 안 함). `iwms_pushes` 는 i-WMS 에 실제로
-/// 넣은 행이고 되돌리기 · 학습의 근거라, 기록 줄을 지워도 남는다. 외래키를 켜지 않은 DB 라 두 표 모두
-/// 읽을 때 `entries` 와 JOIN 해 고아 행을 숨긴다(대가 선택) 또는 그대로 둔다(입력 이력).
+/// v2 — v2.7.2 까지 있던 i-WMS 자동 입력의 표. 기능은 없앴고 이제 **쓰지도 읽지도 않는다**(v5 가 한 번 옮겨
+/// 온다). 그때의 이력이라 지우지 않고 둔다. 새 DB 에도 만드는 것은 계단을 하나로 두려는 것뿐이다.
 const DDL_V2: &str = "
 CREATE TABLE IF NOT EXISTS iwms_marks (
   entry_id   INTEGER PRIMARY KEY,
@@ -90,7 +88,7 @@ CREATE INDEX IF NOT EXISTS iwms_pushes_commit ON iwms_pushes(commit_id);
 ///
 /// "DNS 서버에 {도메인} 을 {IP} 에 맵핑" 처럼 값만 바뀌는 짧은 일을 업무 · 문서 없이 한 줄로 기록하고 건수를
 /// 쌓는다. 템플릿은 Vault 별로(`vault_root`) 두고, **기록은 오늘의 한일 줄 그대로**다 — 자유 항목(`folder` 없음)에
-/// 템플릿 id 와 칸 값(`vals_json`)이 붙은 것. 그래서 도크 · 날짜 팝업 · i-WMS 표시 · 되돌리기를 그대로 탄다.
+/// 템플릿 id 와 칸 값(`vals_json`)이 붙은 것. 그래서 도크 · 날짜 팝업 · 되돌리기를 그대로 탄다.
 /// 칸(placeholder)은 패턴 문자열에서 프런트가 읽는다(`src/lib/inline.ts`) — DB 는 패턴을 그대로 들고만 있다.
 const DDL_V3: &str = "
 CREATE TABLE IF NOT EXISTS inline_templates (
@@ -125,6 +123,34 @@ CREATE UNIQUE INDEX IF NOT EXISTS entries_day_folder_sub
   ON entries(day, vault_root, folder, sub) WHERE folder IS NOT NULL;
 ";
 
+/// v5 — 줄마다 정한 업무량 카테고리 · 수행시간(`worklog.rs`). 행이 없으면 `미정` 이다.
+///
+/// `entries` 의 열이 아니라 따로 둔 표인 것은 업무를 다시 손대 줄이 접힐 때(`insert_line` 의 upsert) 정해 둔 값이
+/// 휩쓸리지 않게 하려는 것이다. 이름 · 대가 구분은 고를 때의 사본이라 카테고리를 지워도 기록에 남는다.
+///
+/// 되돌리지 않은 옛 i-WMS 입력 이력에서 카테고리(분이 가장 많은 것)와 분(합)을 한 번 옮겨 온다. 대가 구분만 골라
+/// 두었던 줄(`iwms_marks`)은 카테고리가 없으므로 `미정` 으로 남는다.
+const DDL_V5: &str = "
+CREATE TABLE IF NOT EXISTS day_work (
+  entry_id      INTEGER PRIMARY KEY,
+  category_id   TEXT,
+  category_name TEXT    NOT NULL DEFAULT '',
+  price         TEXT    CHECK (price IN ('O', 'N')),
+  minutes       INTEGER,
+  updated_at    TEXT    NOT NULL
+);
+INSERT OR IGNORE INTO day_work (entry_id, category_id, category_name, price, minutes, updated_at)
+SELECT entry_id, category, task, price, total, pushed_at FROM (
+  SELECT p.entry_id, p.ci_key || '|' || p.wbsid AS category, MAX(p.task) AS task, MAX(p.price) AS price,
+         MAX(p.pushed_at) AS pushed_at,
+         SUM(SUM(p.minutes)) OVER (PARTITION BY p.entry_id) AS total,
+         ROW_NUMBER() OVER (PARTITION BY p.entry_id ORDER BY SUM(p.minutes) DESC, MAX(p.id) DESC) AS rank
+  FROM iwms_pushes p JOIN entries e ON e.id = p.entry_id
+  WHERE p.undone_at IS NULL AND p.price IN ('O', 'N')
+  GROUP BY p.entry_id, p.ci_key, p.wbsid
+) WHERE rank = 1;
+";
+
 /// 기록 한 줄. `folder` 가 `None` 이면 업무와 연결되지 않은 자유 항목이라 눌러 갈 곳이 없다.
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -141,6 +167,8 @@ pub struct DayEntry {
     pub vals: Option<serde_json::Value>,
     /// 서브업무 줄이면 업무 폴더 안 경로(`folder` 는 부모 업무). 업무 줄 · 자유 항목은 `None`.
     pub sub: Option<String>,
+    /// 정해 둔 카테고리 · 수행시간. 아직이면 `None`.
+    pub work: Option<DayWork>,
 }
 
 /// 업무 · 서브업무마다 기준일 이전의 가장 최근 기록 날짜 — 업무 보드의 "지난 한일" 표시용.
@@ -162,11 +190,11 @@ pub struct InlineTemplate {
     pub name: String,
     /// `DNS 서버에 {도메인} 을 {IP:ip} 에 맵핑`.
     pub pattern: String,
-    /// ContextFlow 카테고리(`인프라/DNS`) — i-WMS 매핑 · 통계 묶음에 쓴다.
+    /// ContextFlow 카테고리(`인프라/DNS`) — 업무량 카테고리의 매핑 · 통계 묶음에 쓴다.
     pub category: Option<String>,
-    /// 고정할 i-WMS 카테고리(`ciKey|wbsid`). 없으면 카테고리 매핑을 따른다.
-    pub iwms_key: Option<String>,
-    /// 건당 기본 분 — i-WMS 로 묶어 보낼 때 건수를 곱한다.
+    /// 고정할 업무량 카테고리의 id. 없으면 카테고리 매핑을 따른다. DB 열 이름은 옛 `iwms_key` 그대로다.
+    pub work_category: Option<String>,
+    /// 건당 기본 수행시간(분). 0 이면 정하지 않는다.
     pub minutes: i64,
     pub archived: bool,
     pub sort: i64,
@@ -286,6 +314,9 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
     if version < 4 {
         conn.execute_batch(DDL_V4)?;
     }
+    if version < 5 {
+        conn.execute_batch(DDL_V5)?;
+    }
     // pragma 는 바인딩을 받지 않는다. 값이 코드 안의 상수라 문자열 조립이 안전하다.
     conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     Ok(())
@@ -295,7 +326,11 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
 // 쿼리
 // ---------------------------------------------------------------------------
 
-const SELECT_COLS: &str = "id, day, folder, title, body, at, tpl_id, vals_json, sub";
+/// 업무량은 다른 표에 있어 하위 질의로 붙인다 — `RETURNING` 에는 JOIN 을 쓸 수 없는데, 다시 접힌 줄 · 고친 줄도
+/// 정해 둔 값을 그대로 들고 돌아가야 한다.
+const SELECT_COLS: &str = "id, day, folder, title, body, at, tpl_id, vals_json, sub,
+  (SELECT json_object('categoryId', w.category_id, 'categoryName', w.category_name, 'price', w.price, 'minutes', w.minutes)
+     FROM day_work w WHERE w.entry_id = entries.id)";
 
 fn row_to_entry(row: &Row<'_>) -> rusqlite::Result<DayEntry> {
     let vals: Option<String> = row.get(7)?;
@@ -309,7 +344,21 @@ fn row_to_entry(row: &Row<'_>) -> rusqlite::Result<DayEntry> {
         tpl_id: row.get(6)?,
         vals: vals.and_then(|v| serde_json::from_str(&v).ok()),
         sub: row.get::<_, Option<String>>(8)?.filter(|s| !s.is_empty()),
+        work: row.get::<_, Option<String>>(9)?.and_then(|w| serde_json::from_str(&w).ok()),
     })
+}
+
+pub(crate) fn entry_by_id(conn: &Connection, id: i64) -> Result<DayEntry> {
+    conn.query_row(&format!("SELECT {SELECT_COLS} FROM entries WHERE id = ?1"), [id], row_to_entry)
+        .optional()?
+        .ok_or_else(|| AppError::new("not_found", "이미 지워진 기록입니다"))
+}
+
+/// 줄과 그 줄의 업무량을 함께 지운다.
+fn delete_entry(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute("DELETE FROM entries WHERE id = ?1", [id])?;
+    conn.execute("DELETE FROM day_work WHERE entry_id = ?1", [id])?;
+    Ok(())
 }
 
 /// 업무 한 줄을 그날의 기록에 올린다.
@@ -518,10 +567,7 @@ pub fn edit_day_entry(
 /// 것과 팝업과 도크에서 같은 줄을 지운 것이 모두 이 경우다.
 #[tauri::command]
 pub fn remove_day_entry(state: tauri::State<'_, DayLog>, id: i64) -> Result<()> {
-    state.with(|conn| {
-        conn.execute("DELETE FROM entries WHERE id = ?1", (id,))?;
-        Ok(())
-    })
+    state.with(|conn| delete_entry(conn, id))
 }
 
 /// 업무 폴더 경로가 바뀐 것을 기록에도 반영한다(업무명 변경 · Archive 로 이동).
@@ -631,7 +677,7 @@ fn row_to_template(row: &Row<'_>) -> rusqlite::Result<InlineTemplate> {
         name: row.get(1)?,
         pattern: row.get(2)?,
         category: row.get(3)?,
-        iwms_key: row.get(4)?,
+        work_category: row.get(4)?,
         minutes: row.get(5)?,
         archived: row.get::<_, i64>(6)? != 0,
         sort: row.get(7)?,
@@ -671,7 +717,7 @@ fn upsert_template(conn: &Connection, vault: &str, t: InlineTemplate) -> Result<
     let minutes = t.minutes.clamp(0, 1440);
     let sql = format!(
         "INSERT INTO inline_templates (id, vault_root, name, pattern, category, iwms_key, minutes, archived, sort, created_at, updated_at)
-         VALUES (:id, :vault, :name, :pattern, :category, :iwms, :minutes, :archived,
+         VALUES (:id, :vault, :name, :pattern, :category, :work, :minutes, :archived,
                  (SELECT IFNULL(MAX(sort), 0) + 1 FROM inline_templates WHERE vault_root = :vault), :now, :now)
          ON CONFLICT(id) DO UPDATE SET
            name = excluded.name, pattern = excluded.pattern, category = excluded.category,
@@ -687,7 +733,7 @@ fn upsert_template(conn: &Connection, vault: &str, t: InlineTemplate) -> Result<
             ":name": name,
             ":pattern": pattern,
             ":category": clean_opt(t.category),
-            ":iwms": clean_opt(t.iwms_key),
+            ":work": clean_opt(t.work_category),
             ":minutes": minutes,
             ":archived": t.archived as i64,
             ":now": now,
@@ -901,14 +947,19 @@ pub fn sync_inline_ledgers(state: tauri::State<'_, DayLog>, vault: String) -> Re
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// 테스트는 파일을 만들지 않는다 — 스키마와 쿼리가 검증 대상이고 둘 다 메모리에서 같다.
-    fn db() -> Connection {
+    pub(crate) fn db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         migrate(&conn).unwrap();
         conn
+    }
+
+    /// 자유 항목 한 줄의 id — `worklog.rs` 의 테스트가 쓴다.
+    pub(crate) fn line(conn: &Connection, title: &str) -> i64 {
+        note(conn, None, title, "09:00").id
     }
 
     const V: &str = "/vault";
@@ -977,7 +1028,7 @@ mod tests {
         assert_eq!(body, "본문");
     }
 
-    /// v1 시절의 DB 가 그대로 v2 로 올라간다 — 기록은 남고 i-WMS 표만 생긴다.
+    /// v1 시절의 DB 가 그대로 지금 것으로 올라간다 — 기록은 남고 표만 늘어난다.
     #[test]
     fn a_v1_log_is_upgraded_in_place() {
         let conn = Connection::open_in_memory().unwrap();
@@ -995,7 +1046,7 @@ mod tests {
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(titles(&conn, DAY), ["v1 시절의 기록"]);
-        for table in ["iwms_marks", "iwms_pushes"] {
+        for table in ["inline_templates", "day_work"] {
             let n: i64 = conn
                 .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1", [table], |r| r.get(0))
                 .unwrap();
@@ -1293,6 +1344,81 @@ mod tests {
         let sub = insert_line(&conn, V, DAY, "12:00", Some("/t/a"), Some("설계.md"), "a › 설계", None).unwrap();
         assert_eq!(sub.sub.as_deref(), Some("설계.md"));
         assert_eq!(titles(&conn, DAY), ["a › 설계", "a"]);
+    }
+
+    /// v4 시절의 DB 가 v5 로 올라간다 — 옛 i-WMS 입력 이력에서 카테고리 · 분을 옮겨 오고 이력은 그대로 둔다.
+    #[test]
+    fn a_v4_log_brings_its_pushed_minutes_along() {
+        let conn = Connection::open_in_memory().unwrap();
+        for ddl in [DDL_V1, DDL_V2, DDL_V3, DDL_V4] {
+            conn.execute_batch(ddl).unwrap();
+        }
+        conn.execute_batch("PRAGMA user_version = 4").unwrap();
+        for (id, title) in [(1, "두 카테고리"), (2, "되돌린 것만"), (3, "대가 구분만")] {
+            conn.execute(
+                "INSERT INTO entries (id, day, vault_root, folder, title, body, at, seq, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, NULL, ?4, '', '09:00', ?1, 'x', 'x')",
+                (id, DAY, V, title),
+            )
+            .unwrap();
+        }
+        conn.execute("INSERT INTO iwms_marks VALUES (3, 'O', 'x')", []).unwrap();
+        // (줄, wbsid, 대가, 분, 되돌린 시각) — 줄 99 는 이미 지워졌다.
+        let pushes: [(i64, &str, &str, i64, Option<&str>); 6] = [
+            (1, "w1", "O", 30, None),
+            (1, "w2", "N", 40, None),
+            (1, "w1", "O", 20, None),
+            (1, "w3", "O", 500, Some("x")),
+            (2, "w1", "O", 60, Some("x")),
+            (99, "w1", "O", 60, None),
+        ];
+        for (entry, wbs, price, minutes, undone) in pushes {
+            conn.execute(
+                "INSERT INTO iwms_pushes
+                   (commit_id, entry_id, day, title, ci_key, ci_name, wbsid, task, price, minutes, note, pushed_at, undone_at, before_json)
+                 VALUES ('c', ?1, ?2, 't', 'CI', '공통', ?3, '업무 ' || ?3, ?4, ?5, '', 'x', ?6, '[]')",
+                (entry, DAY, wbs, price, minutes, undone),
+            )
+            .unwrap();
+        }
+        migrate(&conn).unwrap();
+
+        let got = |id| entry_by_id(&conn, id).unwrap().work;
+        assert_eq!(
+            got(1),
+            Some(DayWork {
+                category_id: Some("CI|w1".into()),
+                category_name: "업무 w1".into(),
+                price: Some("O".into()),
+                minutes: Some(90),
+            })
+        );
+        assert_eq!(got(2), None);
+        assert_eq!(got(3), None);
+        let n = |t: &str| conn.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!((n("day_work"), n("iwms_pushes"), n("iwms_marks")), (1, 6, 1));
+        // 다시 불러도 그사이 고친 값을 되돌리지 않는다.
+        conn.execute("UPDATE day_work SET minutes = 10", []).unwrap();
+        conn.execute_batch("PRAGMA user_version = 4").unwrap();
+        migrate(&conn).unwrap();
+        assert_eq!(got(1).unwrap().minutes, Some(10));
+    }
+
+    #[test]
+    fn work_survives_touching_the_task_again_and_goes_with_the_line() {
+        let conn = db();
+        let row = note(&conn, Some("/t/a"), "a", "09:00");
+        let other = note(&conn, Some("/t/b"), "b", "09:00");
+        conn.execute("INSERT INTO day_work VALUES (?1, 'k', '분석', 'O', 60, 'x')", [row.id]).unwrap();
+        // 업무를 다시 손대 접혀도 정해 둔 값은 그대로 돌아온다.
+        let again = note(&conn, Some("/t/a"), "a", "11:00");
+        assert_eq!(again.id, row.id);
+        assert_eq!(again.work.unwrap().minutes, Some(60));
+        assert_eq!(entry_by_id(&conn, other.id).unwrap().work, None);
+
+        delete_entry(&conn, row.id).unwrap();
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM day_work", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(entry_by_id(&conn, row.id).unwrap_err().kind, "not_found");
     }
 
     #[test]

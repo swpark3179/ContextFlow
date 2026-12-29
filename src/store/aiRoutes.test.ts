@@ -51,10 +51,10 @@ describe("기능 → 모델", () => {
   });
 
   it("기능마다 다른 슬롯이나 특정 모델을 고를 수 있다", () => {
-    const s = state({ features: { "wiki.query": "complex", "iwms.refine": OTHER } });
+    const s = state({ features: { "wiki.query": "complex", "wiki.web": OTHER } });
     expect(featureChoice(s, "wiki.query")).toBe("complex");
     expect(routeRun(s, "wiki.query")).toEqual({ model: GLM });
-    expect(routeRun(s, "iwms.refine")).toEqual({ model: OTHER });
+    expect(routeRun(s, "wiki.web")).toEqual({ model: OTHER });
   });
 
   it("모델 id 가 아닌 값은 쓰지 않는다", () => {

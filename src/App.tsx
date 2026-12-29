@@ -18,7 +18,6 @@ import Board from "./screens/Board";
 import NewTaskModal from "./modals/NewTaskModal";
 import MergeModal from "./modals/MergeModal";
 import DayLogModal from "./modals/DayLogModal";
-import IwmsPushModal from "./modals/IwmsPushModal";
 import GuideModal from "./modals/GuideModal";
 import BriefModal from "./modals/BriefModal";
 import IssueModal from "./modals/IssueModal";
@@ -36,7 +35,7 @@ import { AiSignal, AiStep, Box, applyMotion, setAiSignalKind } from "./lib/ui";
 import { emptyNewTask, lastReloadAt, useStore, type Screen } from "./store/useStore";
 import { RELOAD_DELAY_MS, shouldReload } from "./lib/focus";
 import { useAi } from "./store/aiStore";
-import { useIwms } from "./store/iwmsStore";
+import { useWorklog } from "./store/worklogStore";
 import { useAssist } from "./store/assistStore";
 import { useWiki } from "./store/wikiStore";
 import { useLearn } from "./store/learnStore";
@@ -97,6 +96,8 @@ export default function App() {
         void useWiki.getState().refresh();
         void useInline.getState().load();
       });
+    // 업무량 카테고리는 Vault 와 상관없는 이 PC 의 설정이다.
+    void useWorklog.getState().load();
     // AI 연결 탐지는 Vault 부팅과 독립이다 — 캐시 우선이라 네트워크를 타지 않고,
     // 실패해도 앱은 로컬 유사도로 정상 동작한다.
     void useAi.getState().refreshAll();
@@ -255,9 +256,6 @@ export default function App() {
           if (st.catMgr.busy) return;
           if (st.catMgr.edit) st.setCatEdit(null);
           else st.set({ catMgr: null });
-        } else if (useIwms.getState().push) {
-          // 정제 · 저장이 도는 중에는 닫지 않는다 — 실패 사유를 적을 자리가 사라진다.
-          if (!useIwms.getState().pushBusy) useIwms.getState().closePush(false);
         } else if (st.dayLogOpen) st.set({ dayLogOpen: null });
         // 옮기기가 도는 중에는 닫지 않는다 — 대화상자를 치워도 이동은 멈추지 않고,
         // 실패 사유를 적을 자리만 사라진다.
@@ -442,7 +440,6 @@ export default function App() {
       <CategoryModal />
       <MergeModal />
       <DayLogModal />
-      <IwmsPushModal />
       <GuideModal />
       <BriefModal />
       <IssueModal />

@@ -3,7 +3,7 @@ import * as api from "../lib/api";
 import { applyBriefFile, briefFiles, mergeIntoIndex, planFiles, type BriefFile, type BriefPlan } from "../lib/assist/brief";
 import { ISSUE_INDEX_HEADING, insertEntry, issueFiles, pickIssueFiles, type IssueFile } from "../lib/assist/issue";
 import { joinPath } from "../lib/format";
-import { overviewOf } from "../lib/iwms/material";
+import { overviewOf } from "../lib/assist/overview";
 import { useStore } from "./useStore";
 
 /** 넣은 자리로 한 번 스크롤하라는 요청 — 편집기가 그 탭을 그릴 때 받아 쓰고 지운다. */
@@ -17,7 +17,7 @@ export interface Reveal {
 /**
  * 업무 AI 도우미(위키 가이드 · 간략 입력 정리 · 이슈 추가) 팝업의 열림 상태.
  *
- * 업무 상태(`useStore`)와 수명이 달라 스토어를 나눈다(`iwmsStore` 와 같은 까닭). 생성 중인 글 · 질문 · 답은
+ * 업무 상태(`useStore`)와 수명이 달라 스토어를 나눈다. 생성 중인 글 · 질문 · 답은
  * 팝업 컴포넌트의 상태다 — 닫으면 버린다(읽고 닫기가 곧 버리기다). 팝업은 연 업무의 폴더를 들고 있다가,
  * 쓰기 직전에 지금 열린 업무와 같은지 다시 본다(`applyToTaskFile`).
  */

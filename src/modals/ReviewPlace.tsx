@@ -25,7 +25,7 @@ import { label as catLabel } from "../lib/category";
 import { AI, DANGER, TEXT } from "../lib/design";
 import type { FlightKind } from "../lib/flight";
 import { joinPath, today } from "../lib/format";
-import { overviewOf } from "../lib/iwms/material";
+import { overviewOf } from "../lib/assist/overview";
 import { injectionFor } from "../lib/promptPacks";
 import { CANCELED } from "../lib/runOnce";
 import { Box, Input } from "../lib/ui";

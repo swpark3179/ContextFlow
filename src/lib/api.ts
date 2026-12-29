@@ -2,6 +2,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { DayEntry } from "./daylog";
 import type { InlineCount, InlineTemplate } from "./inline";
+import type { DayWork, WorkCategory } from "./worklog";
 import type { FileEntry } from "./tree";
 import type {
   AiSettings,
@@ -689,6 +690,18 @@ export const editDayEntry = (id: number, title: string, body: string) =>
 
 /** 기록 한 줄을 지운다. 이미 없는 줄이어도 오류가 아니다. */
 export const removeDayEntry = (id: number) => invoke<void>("remove_day_entry", { id });
+
+/** 한 줄의 카테고리 · 수행시간. `null` = 미정으로 되돌린다. 고친 줄을 돌려준다. */
+export const setDayWork = (entryId: number, work: DayWork | null) =>
+  invoke<DayEntry>("set_day_work", { entryId, work });
+
+/** 업무량 카테고리(`~/.contextflow/iwms.json`, `src-tauri/src/worklog.rs`). */
+export interface WorkSettings {
+  categories: WorkCategory[];
+}
+export const getWorkSettings = () => invoke<WorkSettings>("get_work_settings");
+/** 통째로 바꿔 쓴다. 이름이 빈 카테고리가 있으면 거절한다. 정리된 값을 돌려준다. */
+export const saveWorkSettings = (settings: WorkSettings) => invoke<WorkSettings>("save_work_settings", { settings });
 
 /** 업무 폴더 경로가 바뀐 것을 **과거 날짜의 줄까지** 반영한다. */
 export const relocateDayEntries = (vault: string, from: string, to: string, title: string) =>

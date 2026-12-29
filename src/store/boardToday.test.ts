@@ -53,7 +53,7 @@ const TPL = {
   name: "DNS 매핑",
   pattern: "DNS 서버에 {도메인} 을 {IP:ip} 에 맵핑",
   category: null,
-  iwmsKey: null,
+  workCategory: null,
   minutes: 10,
   archived: false,
   sort: 0,

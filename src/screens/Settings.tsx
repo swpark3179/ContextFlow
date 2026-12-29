@@ -3,21 +3,22 @@ import { AiSignal, AiStep, Box, EASE_OUT, Input, Spinner } from "../lib/ui";
 import { AI, AI_SIGNAL_KINDS, TEXT, VIOLET } from "../lib/design";
 import { OptionCard } from "../modals/Modal";
 import { useStore, type Settings as S } from "../store/useStore";
+import { useWorklog } from "../store/worklogStore";
 import * as api from "../lib/api";
 import FabrixConnectionCard from "./settings/FabrixConnectionCard";
 import AiModelsCard from "./settings/AiModelsCard";
-import IwmsTab from "./settings/IwmsTab";
+import WorkCategoriesCard from "./settings/WorkCategoriesCard";
 import PromptPacksCard from "./settings/PromptPacksCard";
 import WebSearchCard from "./settings/WebSearchCard";
 import WikiCard from "./settings/WikiCard";
 import BackupCard from "./settings/BackupCard";
 import { Chip, Toggle, cardStyle, headStyle, inputFocus, inputMono, rowStyle } from "./settings/shared";
 
-type Tab = "general" | "iwms";
+type Tab = "general" | "work";
 
 const TABS: [Tab, string][] = [
   ["general", "일반"],
-  ["iwms", "i-WMS"],
+  ["work", "업무량 카테고리"],
 ];
 
 const TOGGLES: [keyof S, string, string][] = [
@@ -123,7 +124,14 @@ export default function Settings() {
   const [thrDraft, setThrDraft] = useState<number | null>(null);
   const threshold = thrDraft ?? settings.threshold;
   /** 탭. 숨긴 탭도 마운트를 유지해 고치던 초안이 탭을 오가도 남는다. */
-  const [tab, setTab] = useState<Tab>("general");
+  const [tab, setTab] = useState<Tab>(() => (useWorklog.getState().wantSettings ? "work" : "general"));
+  // 등록 팝업의 "설정에서 만들기" 로 왔다 — 이 화면이 이미 떠 있어도 그 탭으로 옮긴다.
+  const want = useWorklog((x) => x.wantSettings);
+  useEffect(() => {
+    if (!want) return;
+    setTab("work");
+    useWorklog.setState({ wantSettings: false });
+  }, [want]);
   /** 탭 밑줄 하나가 고른 탭으로 미끄러진다. 글꼴이 늦게 들어와 폭이 바뀌어도 따라간다. */
   const tabEls = useRef<Partial<Record<Tab, HTMLDivElement | null>>>({});
   const [bar, setBar] = useState<{ x: number; w: number } | null>(null);
@@ -138,7 +146,7 @@ export default function Settings() {
     return () => ro.disconnect();
   }, [tab]);
   /**
-   * 탭마다 스크롤 상자가 따로다 — 하나를 같이 쓰면 i-WMS 를 보고 돌아올 때 일반 탭이 엉뚱한 자리에
+   * 탭마다 스크롤 상자가 따로다 — 하나를 같이 쓰면 다른 탭을 보고 돌아올 때 일반 탭이 엉뚱한 자리에
    * 있었다. 숨긴 탭은 `visibility` 로 숨겨 스크롤 자리가 그대로 남는다.
    */
   const pane = (k: Tab): React.CSSProperties => ({
@@ -212,9 +220,9 @@ export default function Settings() {
         </div>
       </div>
       <div style={{ position: "relative", flex: 1, minHeight: 0 }}>
-      <div style={pane("iwms")} aria-hidden={tab !== "iwms"}>
+      <div style={pane("work")} aria-hidden={tab !== "work"}>
         <div style={{ maxWidth: 680 }}>
-          <IwmsTab hidden={false} />
+          <WorkCategoriesCard />
         </div>
       </div>
       <div style={pane("general")} aria-hidden={tab !== "general"}>

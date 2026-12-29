@@ -153,7 +153,7 @@ export default function BackupCard() {
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: 12.5, fontWeight: 500 }}>백업 파일 만들기</div>
           <div style={{ ...hintStyle, marginTop: 2 }}>
-            Vault 전체 · 오늘의 한일 · 인라인 템플릿 · AI · i-WMS 설정 · 프롬프트 팩 · 앱 설정을 .zip 한 파일로 저장합니다.
+            Vault 전체 · 오늘의 한일 · 인라인 템플릿 · AI 설정 · 업무량 카테고리 · 프롬프트 팩 · 앱 설정을 .zip 한 파일로 저장합니다.
           </div>
         </div>
         <Btn label="백업 파일 만들기…" onClick={() => void backup()} disabled={off} busy={busy?.kind === "backup"} busyLabel="묶는 중" />
@@ -237,7 +237,7 @@ export default function BackupCard() {
           </div>
           <ul style={{ ...hintStyle, margin: "8px 0 0", paddingLeft: 18 }}>
             <li>업무가 이미 있는 폴더에는 되살리지 않습니다 — 새 PC 의 첫 실행이 만든 견본 업무만 있으면 비켜 두고 되살립니다.</li>
-            <li>앱의 Vault 경로가 이 폴더로 바뀌고, 오늘의 한일 · 인라인 템플릿 · AI · i-WMS 설정 · 앱 설정이 백업의 것으로 바뀝니다.</li>
+            <li>앱의 Vault 경로가 이 폴더로 바뀌고, 오늘의 한일 · 인라인 템플릿 · AI 설정 · 업무량 카테고리 · 앱 설정이 백업의 것으로 바뀝니다.</li>
             <li>
               이 PC 의 지금 파일은 지우지 않고{" "}
               <span style={{ fontFamily: "'Roboto Mono',monospace", fontSize: 11 }}>~/.contextflow/restore-backup-…</span> 에 옮겨

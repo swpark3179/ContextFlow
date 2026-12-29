@@ -12,6 +12,7 @@
  * 항목의 기본키는 `id` 다. 예전에는 업무 폴더 경로였는데, 이제 업무와 연결되지 않은 자유
  * 항목(`folder === null`)이 한 날짜에 여러 개 있을 수 있어 경로로는 줄을 가릴 수 없다.
  */
+import type { DayWork } from "./worklog";
 
 export interface DayEntry {
   /** DB rowid. 자유 항목은 경로가 없으므로 이것만이 줄을 가리킬 수 있다. */
@@ -37,6 +38,8 @@ export interface DayEntry {
    * 자유 항목은 없다. 같은 날 같은 업무라도 서브업무마다 따로 한 줄이다(DB v4).
    */
   sub?: string | null;
+  /** 카테고리 · 수행시간(`lib/worklog.ts`). 정하지 않았으면(미정) `null`. */
+  work?: DayWork | null;
 }
 
 /** 같은 업무 · 같은 서브업무의 줄인가 — DB 가 한 줄로 접는 키 `(folder, sub)`. 자유 항목은 언제나 다르다. */

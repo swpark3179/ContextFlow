@@ -779,8 +779,7 @@ export function useTween(value: number, ms = 400): number {
  * 위치도 옮겨 실어 닫히는 동안 내용이 튀지 않는다.
  *
  * 붙이는 것은 커밋이 끝난 뒤(마이크로태스크)이고, 그때도 원본이 문서에 붙어 있으면 실제로 사라진 것이
- * 아니므로(StrictMode 의 두 번 도는 effect) 버린다. `enabled` 가 거짓이면 잔상을 남기지 않는다 —
- * 다른 대화상자로 이어지는 닫힘(오늘의 한일 → i-WMS)이 그렇다.
+ * 아니므로(StrictMode 의 두 번 도는 effect) 버린다. `enabled` 가 거짓이면 잔상을 남기지 않는다.
  */
 export function useExitSnapshot(
   ref: RefObject<HTMLElement | null>,
@@ -928,7 +927,7 @@ export function Popover({
 }
 
 /**
- * 알림 띠 — 오류 · 경고 · 안내를 한 모양으로. 예전에는 대화상자마다 따로 그렸다(`IwmsPushModal` · `DayLogModal` …).
+ * 알림 띠 — 오류 · 경고 · 안내를 한 모양으로. 예전에는 대화상자마다 따로 그렸다.
  * 오류는 `role="alert"` 로 화면 읽기 프로그램이 바로 읽는다. 글자색만으로는 묻히므로 옅은 바탕 · 테두리를 함께 쓴다.
  */
 export function Notice({

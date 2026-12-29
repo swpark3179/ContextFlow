@@ -8,8 +8,8 @@
 //! | zip 안 | 원래 자리 | 내용 |
 //! | --- | --- | --- |
 //! | `vault/**` | 설정의 Vault | 업무 · 보관함 · 템플릿 · 위키 · `.obsidian/` — 점 파일까지 그대로 |
-//! | `home/today.db` | `~/.contextflow/` | 오늘의 한일 · 인라인 템플릿 · i-WMS 입력 이력 |
-//! | `home/ai.json` · `home/iwms.json` · `home/prompts/**` | `~/.contextflow/` | AI 연결 · i-WMS 설정 · 프롬프트 팩 |
+//! | `home/today.db` | `~/.contextflow/` | 오늘의 한일(업무량 포함) · 인라인 템플릿 |
+//! | `home/ai.json` · `home/iwms.json` · `home/prompts/**` | `~/.contextflow/` | AI 연결 · 업무량 카테고리(`worklog.rs`) · 프롬프트 팩 |
 //! | `config/settings.json` | 앱 설정 폴더 | 프런트 설정 |
 //!
 //! 넣지 않는 것: 웹 검색 브라우저 프로필(`browser/` — 쿠키 · 로그인), 실행 로그(`runs/`), 쓰기 도중의 임시
@@ -688,7 +688,7 @@ pub fn restore(o: &RestoreOptions, progress: &mut dyn FnMut(Progress)) -> Result
         fs::create_dir_all(&target)?;
         fs::create_dir_all(o.home)?;
 
-        // 1) 이 PC 의 지금 것을 옮겨 둔다 — 백업에 든 것만. 없는 것(예: i-WMS 를 안 쓰던 백업)은 이 PC 것을 남긴다.
+        // 1) 이 PC 의 지금 것을 옮겨 둔다 — 백업에 든 것만. 없는 것(예: 업무량 카테고리를 안 쓰던 백업)은 이 PC 것을 남긴다.
         let mut old_ai: Option<Value> = None;
         let mut old_settings: Option<Value> = None;
         let aside = |orig: PathBuf, journal: &mut Journal| -> Result<()> {
