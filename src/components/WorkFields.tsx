@@ -9,7 +9,7 @@ import {
   type DayWork,
   type WorkDraft,
 } from "../lib/worklog";
-import { inputFocus, pressKeys } from "../modals/Modal";
+import { pressKeys } from "../modals/Modal";
 import { useWorklog } from "../store/worklogStore";
 
 /** 자주 쓰는 수행시간(분). */
@@ -26,6 +26,9 @@ const box: CSSProperties = {
   color: TEXT.ink,
   boxSizing: "border-box",
 };
+
+// 테두리는 줄여 쓰기(`border`) 하나로만 — `borderColor` 와 섞으면 초점이 떠날 때 테두리 색이 풀린다.
+const focus: CSSProperties = { border: "1px solid #3a6fd8", boxShadow: "0 0 0 2px #e6eefc" };
 
 const name: CSSProperties = { fontSize: 12, color: TEXT.body, whiteSpace: "nowrap" };
 
@@ -64,6 +67,7 @@ export default function WorkFields({
   }, []);
   const groups = useMemo(() => categoryGroups(categories), [categories]);
   const picked = categories.find((c) => c.id === value.categoryId);
+  const none = loaded && !categories.length;
   const lost = value.categoryId && !picked && prev?.categoryId === value.categoryId ? prev : null;
 
   /** 분 칸에 친 글자. 값이 밖에서 바뀌면(시간 단추 · 되돌림) 따라간다. */
@@ -94,7 +98,7 @@ export default function WorkFields({
     <div style={{ display: "grid", gridTemplateColumns: "auto minmax(0, 1fr)", alignItems: "center", gap: "8px 10px" }}>
       <span style={name}>카테고리</span>
       <div style={{ minWidth: 0 }}>
-        {loaded && !categories.length && !lost ? (
+        {none && !lost ? (
           <div style={{ fontSize: 12, color: TEXT.sub, lineHeight: 1.6 }}>
             아직 만든 카테고리가 없습니다.{" "}
             <Box
@@ -156,6 +160,7 @@ export default function WorkFields({
       <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
         <Input
           aria-label="수행시간(분)"
+          autoFocus={autoFocus && none && !lost}
           inputMode="numeric"
           value={text}
           placeholder="미정"
@@ -163,7 +168,7 @@ export default function WorkFields({
           onBlur={() => onCommit?.(value)}
           onKeyDown={onKey}
           style={{ ...box, width: 62, textAlign: "right", fontFamily: "'Roboto Mono',monospace", fontSize: 12 }}
-          focusStyle={inputFocus}
+          focusStyle={focus}
         />
         <span style={{ fontSize: 12, color: TEXT.sub }}>분</span>
         {QUICK.map((n) => {

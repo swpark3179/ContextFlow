@@ -3,7 +3,7 @@
  *
  * 카드는 칸이 빈 채로 놓인다. [상세 입력] 의 [저장] 은 카드에만 적는다 — 미래의 할 일로 예정해 두는 카드라 칸이
  * 비어 있어도 된다. 오늘의 한일에는 [저장 · 오늘의 한일로 등록](칸이 다 차야 한다)이나 우클릭 → [오늘의 한일로 등록]
- * 으로만 남는다(그 줄 id 를 카드가 든다). 오늘 등록한 카드를 다시 열면 [고치기] — 오늘의 같은 줄도 고친다. 지난 날의
+ * 으로만 남는다(그 줄 id 를 카드가 든다). 등록하는 줄의 카테고리 · 수행시간도 여기서 정한다(미뤄도 된다). 오늘 등록한 카드를 다시 열면 [고치기] — 오늘의 같은 줄도 고친다. 지난 날의
  * 줄은 건드리지 않는다. 저장은 `Board` 가 맡는다(`onSave`).
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as RKE } from "react";
@@ -12,9 +12,12 @@ import type { InlineData } from "../lib/board";
 import { TEXT } from "../lib/design";
 import { checkValue, missingFields, parsePattern, recentValues, render, type InlineTemplate } from "../lib/inline";
 import { Box, Input, TextArea } from "../lib/ui";
+import { draftOf, templateDraft, type WorkDraft } from "../lib/worklog";
 import { Modal } from "../modals/Modal";
 import { useStore } from "../store/useStore";
+import { useWorklog } from "../store/worklogStore";
 import { shortDay, type RegState } from "./BoardCards";
+import WorkFields from "./WorkFields";
 
 const BLUE = "#2f5cbb";
 // 테두리는 줄여 쓰기(`border`) 하나로만 — 겉 스타일과 섞어 쓰면 React 가 다시 그릴 때 어긋난다.
@@ -50,8 +53,8 @@ export function InlineDetailModal({
   reg: RegState;
   /** 등록하려고 열었다 — 굵은 단추가 [저장 · 오늘의 한일로 등록]. */
   register?: boolean;
-  /** 저장 — `log` 면 오늘의 한일에도 남긴다. 성공하면 `true`(대화상자를 닫는다). */
-  onSave: (vals: Record<string, string>, note: string, log: boolean) => Promise<boolean>;
+  /** 저장 — `log` 면 오늘의 한일에도 남긴다. `work` 는 그 줄의 카테고리 · 수행시간. 성공하면 `true`(대화상자를 닫는다). */
+  onSave: (vals: Record<string, string>, note: string, log: boolean, work: WorkDraft) => Promise<boolean>;
   onClose: () => void;
 }) {
   const vault = useStore((s) => s.settings.vault);
@@ -80,7 +83,13 @@ export function InlineDetailModal({
   /** 오늘 등록한 카드 — 저장이 오늘의 같은 줄도 고친다. */
   const today = reg.kind === "today";
   const past = reg.kind === "past" ? reg.day : reg.kind === "today" ? reg.past : null;
-  const dirty = note !== data.note || fields.some((f) => (vals[f.name] ?? "") !== (data.vals[f.name] ?? ""));
+  /** 카테고리 · 수행시간 — 오늘 등록한 카드면 적어 둔 값, 아니면 템플릿의 기본값에서 시작한다. */
+  const categories = useWorklog((s) => s.categories);
+  const saved = reg.kind === "today" ? draftOf(reg.work) : templateDraft(tpl, categories);
+  const [picked, setPicked] = useState<WorkDraft | null>(null);
+  const work = picked ?? saved;
+  const workDirty = today && (work.categoryId !== saved.categoryId || work.minutes !== saved.minutes);
+  const dirty = workDirty || note !== data.note || fields.some((f) => (vals[f.name] ?? "") !== (data.vals[f.name] ?? ""));
   /** Enter · Ctrl+Enter 가 누르는 단추 — 등록하려고 열었으면 등록. */
   const primaryLog = register && !today;
 
@@ -100,6 +109,7 @@ export function InlineDetailModal({
       Object.fromEntries(fields.map((f) => [f.name, (vals[f.name] ?? "").trim()])),
       note.trim(),
       log,
+      work,
     );
     setBusy(false);
     if (ok) onClose();
@@ -136,7 +146,7 @@ export function InlineDetailModal({
             <div style={{ fontSize: 11.5, color: TEXT.hint, marginTop: 2 }}>
               {today
                 ? "저장하면 오늘의 한일의 같은 기록도 고칩니다(시각 · 순서는 그대로)"
-                : "[저장] 은 카드에만 — 예정해 둔 일이면 칸을 비워 둬도 됩니다. 등록하면 오늘의 한일에 한 줄로 남습니다(i-WMS 입력 대상)"}
+                : "[저장] 은 카드에만 — 예정해 둔 일이면 칸을 비워 둬도 됩니다. 등록하면 오늘의 한일에 한 줄로 남습니다"}
               {past && ` · 지난 ${shortDay(past)} 기록은 그대로 둡니다`}
             </div>
           </div>
@@ -253,6 +263,13 @@ export function InlineDetailModal({
             focusStyle={focusStyle}
           />
         </label>
+
+        <div style={{ borderTop: "1px solid #f0ede7", paddingTop: 11, display: "flex", flexDirection: "column", gap: 8 }}>
+          <WorkFields value={work} prev={reg.kind === "today" ? reg.work : null} onChange={setPicked} onEnter={() => void submit(primaryLog)} onLeave={onClose} />
+          <span style={{ fontSize: 11, color: TEXT.hint }}>
+            {today ? "비우면 미정으로 남습니다" : "등록할 때 함께 적습니다. 비워 두면 미정으로 남고, 나중에 오늘의 한일에서 정합니다"}
+          </span>
+        </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <span style={{ fontSize: 11, color: missing.length && shake ? TEXT.warn : TEXT.hint }}>

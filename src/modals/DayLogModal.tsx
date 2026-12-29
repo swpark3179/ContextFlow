@@ -781,6 +781,7 @@ function WorkChip({ entry, on, onClick }: { entry: DayEntry; on: boolean; onClic
         minWidth: 44,
         maxWidth: 230,
         overflow: "hidden",
+        scrollbarGutter: "auto",
         textOverflow: "ellipsis",
         whiteSpace: "nowrap",
         textAlign: "center",
@@ -793,7 +794,7 @@ function WorkChip({ entry, on, onClick }: { entry: DayEntry; on: boolean; onClic
         background: done ? "#eef3fd" : "#fff",
         border: `1px ${done || on ? "solid" : "dashed"} ${on ? "#3a6fd8" : done ? "#d9e4fa" : "#cfcabf"}`,
       }}
-      hover={{ borderColor: "#3a6fd8" }}
+      hover={{ border: `1px ${done || on ? "solid" : "dashed"} #3a6fd8` }}
     >
       {workLabel(entry.work, categories)}
     </Box>

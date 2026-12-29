@@ -14,9 +14,10 @@ import {
 import { pressKeys } from "../../modals/Modal";
 import { useStore } from "../../store/useStore";
 import { useWorklog } from "../../store/worklogStore";
-import { Btn, Chip, Field, cardStyle, headStyle, hintStyle, inputFocus, inputMono } from "./shared";
+import { Btn, Chip, Field, cardStyle, headStyle, hintStyle, inputMono } from "./shared";
 
 const text = { ...inputMono, fontFamily: "inherit", fontSize: 12.5, width: "100%", boxSizing: "border-box" } as const;
+const focus = { border: "1px solid #3a6fd8", boxShadow: "0 0 0 2px #e6eefc" } as const;
 
 /**
  * 업무량 카테고리 — 오늘의 한일 줄에 고르는 목록을 손으로 관리한다(추가 · 고치기 · 지우기 · 순서).
@@ -83,7 +84,7 @@ export default function WorkCategoriesCard() {
           {groups.map((g) => (
             <div key={g.label}>
               <div style={{ fontSize: 11.5, fontWeight: 600, color: TEXT.body, padding: "2px 0 4px" }}>{g.label}</div>
-              <div style={{ border: "1px solid #eae6de", borderRadius: 6, overflow: "hidden" }}>
+              <div style={{ border: "1px solid #eae6de", borderRadius: 6, overflow: "hidden", scrollbarGutter: "auto" }}>
                 {g.items.map((c, i) => (
                   <div key={c.id} style={{ borderTop: i ? "1px solid #f4f1ec" : "none" }}>
                     <Row
@@ -110,7 +111,7 @@ export default function WorkCategoriesCard() {
           )}
 
           {editing === "" && draft ? (
-            <div className="cf-enter" style={{ border: "1px solid #cddcf8", borderRadius: 6, overflow: "hidden" }}>
+            <div className="cf-enter" style={{ border: "1px solid #cddcf8", borderRadius: 6, overflow: "hidden", scrollbarGutter: "auto" }}>
               <Editor key={draft.id} initial={draft} isNew onSave={save} onCancel={close} />
             </div>
           ) : (
@@ -249,7 +250,7 @@ function Editor({
     <div style={{ padding: 12, background: "#f7f5f1", display: "flex", flexDirection: "column", gap: 11 }}>
       <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.2fr) minmax(0, 1fr)", gap: 12 }}>
         <Field label="이름">
-          <Input autoFocus={isNew} value={d.name} onChange={(e) => set({ name: e.target.value })} onKeyDown={enter} placeholder="데이터 추출 요청" style={text} focusStyle={inputFocus} />
+          <Input autoFocus={isNew} value={d.name} onChange={(e) => set({ name: e.target.value })} onKeyDown={enter} placeholder="데이터 추출 요청" style={text} focusStyle={focus} />
         </Field>
         <Field label="묶음 (선택)">
           <Input
@@ -259,7 +260,7 @@ function Editor({
             onKeyDown={enter}
             placeholder="운영업무"
             style={text}
-            focusStyle={inputFocus}
+            focusStyle={focus}
           />
           <datalist id="work-cat-groups">
             {groups.map((g) => (
@@ -276,7 +277,7 @@ function Editor({
         </div>
       </Field>
       <Field label="설명 (선택)">
-        <Input value={d.hint} onChange={(e) => set({ hint: e.target.value })} onKeyDown={enter} placeholder="예: 사내 시스템 배포 · 서버 기동 · 장애 조치" style={text} focusStyle={inputFocus} />
+        <Input value={d.hint} onChange={(e) => set({ hint: e.target.value })} onKeyDown={enter} placeholder="예: 사내 시스템 배포 · 서버 기동 · 장애 조치" style={text} focusStyle={focus} />
       </Field>
       <Field label="기본으로 고를 업무 (선택)" note="여기 적은 업무 카테고리(하위 포함)의 업무를 등록하면 이 카테고리를 먼저 골라 둡니다.">
         <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>

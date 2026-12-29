@@ -66,9 +66,11 @@ import { label as catLabel } from "../lib/category";
 import { MARK, NOW, normalizeStatus, statusOf, TEXT } from "../lib/design";
 import { render, type InlineTemplate } from "../lib/inline";
 import type { FileEntry } from "../lib/tree";
+import { workLabel, type WorkCategory } from "../lib/worklog";
 import { Box, useExitSnapshot } from "../lib/ui";
 import type { MenuTarget } from "./BoardCanvas";
 import { CHECK_NAME, shortDay, type RegState } from "./BoardCards";
+import { useWorklog } from "../store/worklogStore";
 import { highlightAction } from "./TaskMenu";
 
 type Pt = { x: number; y: number };
@@ -115,10 +117,12 @@ export interface BoardMenuActions {
   openInlineTemplates: () => void;
   /** 인라인 카드의 상세 입력 · 수정 대화상자. */
   inlineDetail: (nodeId: string) => void;
-  /** 오늘의 한일로 등록 — 업무 · 서브업무 · 메모 · 체크리스트 · 인라인 카드. */
+  /** 오늘의 한일로 등록 — 업무 · 서브업무 · 메모 · 체크리스트 · 인라인 카드. 카테고리 · 수행시간을 묻는 팝업을 연다. */
   regToday: (nodeId: string) => void;
   /** 오늘의 한일에서 제거 — 오늘 줄만(지난 날의 줄은 그대로). */
   unregToday: (nodeId: string) => void;
+  /** 오늘 등록한 줄의 카테고리 · 수행시간을 고친다. */
+  workToday: (nodeId: string) => void;
   /** 예정일 — `null` 이면 뗀다. */
   setDue: (nodeId: string, due: string | null) => void;
   /** '지금 하는 업무'(보드 왼쪽 패널 · 도는 고리)에 넣거나 뺀다 — 업무 · 서브업무 카드만, 최대 `NOW_MAX` 개. */
@@ -957,7 +961,7 @@ function DoneItem({
 
 /**
  * [오늘의 한일로 등록] 또는 [오늘의 한일에서 제거] — 오늘 줄이 있는가로 정한다. 지난 날의 줄은 지우지 않는다(힌트로만
- * 알린다). 등록은 보드 파일이 깨져도 업무 · 서브업무는 된다(문서를 바꾸지 않는다) — 메모 등은 `off` 로 끈다.
+ * 알린다). 오늘 줄에는 [카테고리 · 수행시간…] 이 함께 붙는다 — 등록할 때 미룬 것을 여기서 정한다. 등록은 보드 파일이 깨져도 업무 · 서브업무는 된다(문서를 바꾸지 않는다) — 메모 등은 `off` 로 끈다.
  */
 function RegItems({
   id,
@@ -976,10 +980,19 @@ function RegItems({
   act: BoardMenuActions;
   run: (f: () => void) => () => void;
 }) {
+  const categories: WorkCategory[] = useWorklog((s) => s.categories);
   const r = reg.get(id) ?? { kind: "loading" as const };
   if (r.kind === "today")
     return (
       <>
+        <Item
+          badge="◔"
+          tone="blue"
+          label="카테고리 · 수행시간…"
+          hint={workLabel(r.work, categories)}
+          title="오늘의 한일에 적을 카테고리와 수행시간을 정합니다"
+          onClick={run(() => act.workToday(id))}
+        />
         <Item
           badge="✓"
           tone="green"
@@ -996,8 +1009,8 @@ function RegItems({
     <Item
       badge="✓"
       tone="blue"
-      label="오늘의 한일로 등록"
-      hint={past ? `지난 ${shortDay(past)} 기록은 그대로` : "i-WMS 입력 대상"}
+      label="오늘의 한일로 등록…"
+      hint={past ? `지난 ${shortDay(past)} 기록은 그대로` : "카테고리 · 수행시간"}
       title={title}
       off={off}
       why={why}
