@@ -273,6 +273,8 @@ export type RunEvent =
    * "짧게 줄여서 다시" 라고 물을 수 있다.
    */
   | { type: "truncated" }
+  /** 답이 한 글자도 없이 끝났다 — 무엇이 왔는지(종료 사유 · 추론 글자 수 · 쓰지 않은 이벤트). 까닭을 보이는 데만 쓴다. */
+  | { type: "trace"; note: string }
   /**
    * 실패. `permanent` 면 다시 보내도 같다(설정 · 인증 · 모델 · 콘텐츠 필터) — `runWithRetry` 가 재시도하지
    * 않는다. `retryAfterMs` 는 429 의 `Retry-After`.

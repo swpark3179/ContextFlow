@@ -202,6 +202,9 @@ pub fn stream_run(
             on_event(error_event(&e));
             return Ok("failed".to_string());
         }
+        if let Some(note) = conv.blank_note() {
+            on_event(RunEvent::Trace { note });
+        }
     }
     Ok(status)
 }

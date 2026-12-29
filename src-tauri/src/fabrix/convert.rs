@@ -11,6 +11,8 @@
 //!   `[DONE]` 없이 끝나고 마지막 이벤트에 `finish_reason` 또는 `response_code: "R20000"` 이 온다.
 //! * **오류가 HTTP 200 으로도 온다** — 본문 `null`, `status: "ERROR"`, `status: "FILTER_INVALID"`(콘텐츠 필터).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
@@ -331,9 +333,18 @@ pub enum Delta {
 ///   뒤 오류를 냈고, 받은 글이 비지 않아 호출부가 그것을 답으로 해석하려 했다.
 /// * `status: "FILTER_INVALID"` → 영구 실패(`content_filter`). 재시도해도 같다.
 /// * 완료 이벤트 없이 끝나면 `close()` 가 `incomplete_stream` 오류 — 끊긴 스트림을 성공으로 보지 않는다.
+/// * 답(`CHUNK`)이 한 글자도 없이 끝나면 `blank_note()` 가 무엇이 왔는지 알려 준다. 추론만 하고 끝난 것인지, 답이 앱이
+///   모르는 이벤트에 실려 온 것인지는 화면에 보이는 "빈 답" 만으로 가릴 수 없다.
 #[derive(Debug, Default)]
 pub struct StreamConverter {
     pub finished: bool,
+    /// 완료 이벤트의 `finish_reason`(없으면 `response_code` 로 끝났다).
+    finish_reason: Option<String>,
+    /// 답 · 추론 글자 수.
+    text_chars: usize,
+    think_chars: usize,
+    /// 글이 실려 왔지만 답도 추론도 아니어서 쓰지 않은 이벤트 → 글자 수. 완료 뒤에 온 것은 `이름(완료 뒤)`.
+    unused: BTreeMap<String, usize>,
 }
 
 impl StreamConverter {
@@ -343,6 +354,11 @@ impl StreamConverter {
 
     pub fn feed(&mut self, raw: &Value) -> Result<Vec<Delta>, FabrixError> {
         if self.finished {
+            let late = get_str(raw, "content").map(|t| t.chars().count()).unwrap_or(0);
+            if late > 0 {
+                let event = get_str(raw, "event_status").unwrap_or("?");
+                *self.unused.entry(format!("{event}(완료 뒤)")).or_default() += late;
+            }
             return Ok(Vec::new());
         }
         check_status(raw)?;
@@ -354,12 +370,27 @@ impl StreamConverter {
         let text = get_str(raw, "content").unwrap_or("");
         let event = get_str(raw, "event_status").unwrap_or("");
         match event {
-            "THINK" if !text.is_empty() => out.push(Delta::Thinking(text.to_string())),
-            "CHUNK" if !text.is_empty() => out.push(Delta::Text(text.to_string())),
-            "THINK" | "CHUNK" | "" => {}
-            other => out.push(Delta::Status(other.to_string())),
+            "THINK" if !text.is_empty() => {
+                self.think_chars += text.chars().count();
+                out.push(Delta::Thinking(text.to_string()));
+            }
+            "CHUNK" if !text.is_empty() => {
+                self.text_chars += text.chars().count();
+                out.push(Delta::Text(text.to_string()));
+            }
+            "THINK" | "CHUNK" => {}
+            other => {
+                if !text.is_empty() {
+                    let name = if other.is_empty() { "?" } else { other };
+                    *self.unused.entry(name.to_string()).or_default() += text.chars().count();
+                }
+                if !other.is_empty() {
+                    out.push(Delta::Status(other.to_string()));
+                }
+            }
         }
         if let Some(r) = get_str(raw, "reasoning_content").filter(|r| !r.is_empty()) {
+            self.think_chars += r.chars().count();
             out.push(Delta::Thinking(r.to_string()));
         }
         let finish = get_str(raw, "finish_reason");
@@ -368,9 +399,27 @@ impl StreamConverter {
         }
         if finish.is_some() || get_str(raw, "response_code") == Some(RESPONSE_CODE_OK) {
             self.finished = true;
+            self.finish_reason = finish.map(str::to_string);
             out.push(Delta::Finished);
         }
         Ok(out)
+    }
+
+    /// 답이 한 글자도 없이 끝났을 때 무엇이 왔는지 — `종료 stop · 추론 8,123자 · 쓰지 않은 이벤트 ANSWER 240자`. 답이 있거나
+    /// 끝나지 않았으면 `None`. 글의 내용은 싣지 않는다(글자 수만).
+    pub fn blank_note(&self) -> Option<String> {
+        if !self.finished || self.text_chars > 0 {
+            return None;
+        }
+        let mut parts = vec![
+            format!("종료 {}", self.finish_reason.as_deref().unwrap_or(RESPONSE_CODE_OK)),
+            format!("추론 {}자", self.think_chars),
+        ];
+        if !self.unused.is_empty() {
+            let list: Vec<String> = self.unused.iter().map(|(k, n)| format!("{k} {n}자")).collect();
+            parts.push(format!("쓰지 않은 이벤트 {}", list.join(", ")));
+        }
+        Some(parts.join(" · "))
     }
 
     /// 스트림이 끝났을 때. 완료 이벤트가 없었으면 오류(재시도할 만하다).
@@ -742,6 +791,30 @@ mod tests {
         let last = json!({"event_status":"CHUNK","content":"","finish_reason":"length","response_code":"R20000"});
         assert_eq!(conv.feed(&last).unwrap(), vec![Delta::Truncated, Delta::Finished]);
         assert!(conv.close().is_ok());
+    }
+
+    /// 추론만 하고 끝난 스트림 — 오류가 아니지만 무엇이 왔는지 남긴다. 답이 있으면 남기지 않는다.
+    #[test]
+    fn a_blank_answer_leaves_a_note_of_what_came() {
+        let ev = |event: &str, content: &str| json!({"event_status": event, "content": content, "status": "SUCCESS"});
+        let done = json!({"event_status":"CHUNK","content":"","finish_reason":"stop","response_code":"R20000"});
+
+        let mut conv = StreamConverter::new();
+        conv.feed(&ev("THINK", "요청을 읽자")).unwrap();
+        assert_eq!(conv.blank_note(), None, "끝나기 전에는 없다");
+        assert_eq!(conv.feed(&ev("ANSWER", "답입니다")).unwrap(), vec![Delta::Status("ANSWER".into())]);
+        conv.feed(&done).unwrap();
+        assert!(conv.feed(&ev("CHUNK", "늦은 답")).unwrap().is_empty());
+        assert_eq!(
+            conv.blank_note().as_deref(),
+            Some("종료 stop · 추론 6자 · 쓰지 않은 이벤트 ANSWER 4자, CHUNK(완료 뒤) 4자")
+        );
+
+        let mut conv = StreamConverter::new();
+        conv.feed(&ev("THINK", "생각")).unwrap();
+        conv.feed(&ev("CHUNK", "답")).unwrap();
+        conv.feed(&done).unwrap();
+        assert_eq!(conv.blank_note(), None);
     }
 
     #[test]

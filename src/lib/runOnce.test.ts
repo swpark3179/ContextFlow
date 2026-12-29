@@ -53,6 +53,15 @@ describe("runOnce", () => {
     expect(r.usage).toEqual({ inputTokens: 10, outputTokens: 3 });
   });
 
+  it("keeps the backend's note when it ends without an answer", async () => {
+    const p = runOnce(ARGS);
+    await tick();
+    channel!.onmessage!({ type: "thinkingDelta", delta: "흠" });
+    channel!.onmessage!({ type: "trace", note: "종료 stop · 추론 1자" });
+    channel!.onmessage!({ type: "end", code: null, status: "succeeded" });
+    expect(await p).toMatchObject({ ok: true, text: "", trace: "종료 stop · 추론 1자" });
+  });
+
   /** 생각 토큰은 쌓아 두기만 하면 화면이 멈춘 것처럼 보인다 — 자랄 때마다 길이와 끝줄을 알린다. */
   it("reports thinking length and its last line as it grows", async () => {
     const seen: [number, string][] = [];
