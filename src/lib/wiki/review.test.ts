@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { RunEvent } from "../ai";
+import type { AiSettings, RunEvent } from "../ai";
 import type { WikiPageMeta } from "../api";
 import type { ReviewOutcome } from "./review";
 
@@ -8,8 +8,8 @@ interface Call {
   args: Record<string, unknown>;
 }
 const calls: Call[] = [];
-/** run_agent 가 차례로 돌려줄 응답 — 글이면 성공, 객체면 그 오류로 실패한다. */
-type Reply = string | { error: string; code?: string; permanent?: boolean };
+/** run_agent 가 차례로 돌려줄 응답 — 글이면 성공, `error` 면 그 오류로 실패, `think` 면 생각만 하고 답 없이 끝난다. */
+type Reply = string | { error: string; code?: string; permanent?: boolean } | { think: string; trace?: string };
 let replies: Reply[] = [];
 /** review_analyze_image 가 경로마다 낼 결과 — 문자열이면 오류 kind. */
 let analyze: Record<string, { text: string } | string> = {};
@@ -41,6 +41,10 @@ vi.mock("@tauri-apps/api/core", () => ({
         void Promise.resolve().then(() => {
           if (typeof reply === "string") {
             ch.onmessage({ type: "textDelta", delta: reply });
+            ch.onmessage({ type: "end", code: null, status: "succeeded" });
+          } else if ("think" in reply) {
+            ch.onmessage({ type: "thinkingDelta", delta: reply.think });
+            if (reply.trace) ch.onmessage({ type: "trace", note: reply.trace });
             ch.onmessage({ type: "end", code: null, status: "succeeded" });
           } else {
             ch.onmessage({ type: "error", message: reply.error, code: reply.code ?? null, permanent: reply.permanent ?? true });
@@ -147,6 +151,19 @@ const DETAIL = [
   "```",
 ].join("\n");
 
+/** 시킨 섹션을 모두 갖춘 1차 응답. */
+const FULL = [
+  "## 개요",
+  "- 금요일 v2 운영 배포를 요청한 메일",
+  "## 요청 사항",
+  "- 홍길동 → 금요일까지 v2 배포",
+  "## 자료 상세",
+  "- 배포 부탁",
+  "## 확인이 필요한 점",
+  "- 없음",
+  DETAIL.slice(DETAIL.indexOf("```reviewdetail")),
+].join("\n");
+
 const FILE_M = {
   id: "m3",
   kind: "file" as const,
@@ -161,7 +178,8 @@ const FILE_M = {
 const REPORT = { body: "## 개요\n- 절차 리포트 본문\n### 1장\n- 빌드", summary: "절차 핵심", parts: 1 };
 
 /** run_agent 로 보낸 프롬프트들(차례대로). */
-const prompts = () => calls.filter((c) => c.cmd === "run_agent").map((c) => (c.args.args as { prompt: string }).prompt);
+const prompts = () => runs().map((a) => a.prompt);
+const runs = () => calls.filter((c) => c.cmd === "run_agent").map((c) => c.args.args as { prompt: string; model: string; maxTokens: number });
 
 beforeEach(() => {
   calls.length = 0;
@@ -351,8 +369,8 @@ describe("검토", () => {
     expect(first).toContain("## 읽지 못한 자료");
   });
 
-  it("1차가 비면 한 번 더 묻고, 그래도 비면 멈추지 않고 원본 자료로 2차를 쓴다", async () => {
-    replies = ["", "", REVIEW];
+  it("1차가 비면 다르게 다시 묻고 기본 모델에도 묻고, 그래도 비면 멈추지 않고 원본 자료로 2차를 쓴다", async () => {
+    replies = ["", "", "", REVIEW];
     const notes: string[] = [];
     let early: string | undefined;
     const out = await r.reviewRequest({
@@ -365,20 +383,24 @@ describe("검토", () => {
       onDetail: (d) => (early = d.error),
     });
     const runs = prompts();
-    expect(runs).toHaveLength(3);
-    expect(runs[1]).toBe(runs[0]);
-    expect(notes).toEqual([r.RETRY_NOTE.detail]);
+    expect(runs).toHaveLength(4);
+    // 같은 프롬프트를 같은 모델에 다시 보내지 않는다.
+    expect(runs[1]).not.toBe(runs[0]);
+    expect(runs[1]).toContain("더 생각하지 말고 곧바로 답을 씁니다");
+    expect(runs[1]).not.toContain("<thought>");
+    expect(notes).toEqual([r.retryNote("detail"), r.retryNote("detail", "gpt-oss-120b(Mid)")]);
     expect(early).toContain("빈 응답");
-    expect(out.detail.error).toContain("한 번 더 물어도 같았습니다");
+    expect(out.detail.error).toContain("답만 쓰라고 다시 물어도 같았습니다");
+    expect(out.detail.error).toContain("기본 모델 gpt-oss-120b(Mid) 도 답이 없습니다");
     expect(out.detail.body).toContain("1차 상세 분석의 응답이 비어 있습니다");
     expect(out.detail.questions).toEqual([]);
     // 2차는 1차 대신 원본 자료(입력한 글 · 메일 · 읽지 못한 자료)를 싣는다 — 입력한 글을 따로 두 번 싣지 않는다.
-    expect(runs[2]).toContain("1차 상세 분석의 응답이 비어 원본 자료를 대신 싣습니다");
-    expect(runs[2]).toContain('<material id="m2" kind="메일" name="요청.eml">');
-    expect(runs[2]).toContain("## 읽지 못한 자료");
-    expect(runs[2]).not.toContain("<detail>");
-    expect(runs[2]).not.toContain("<request>");
-    expect(runs[2]).toContain("자료의 요청 사항마다");
+    expect(runs[3]).toContain("1차 상세 분석의 응답이 비어 원본 자료를 대신 싣습니다");
+    expect(runs[3]).toContain('<material id="m2" kind="메일" name="요청.eml">');
+    expect(runs[3]).toContain("## 읽지 못한 자료");
+    expect(runs[3]).not.toContain("<detail>");
+    expect(runs[3]).not.toContain("<request>");
+    expect(runs[3]).toContain("자료의 요청 사항마다");
     expect(out.answer).toContain("- 승인 후 배포한다 [[배포 절차]]");
     expect(out.error).toBeUndefined();
     expect(out.suggestion?.title).toBe("v2 운영 배포");
@@ -386,14 +408,14 @@ describe("검토", () => {
 
   it("1차가 비어 위키가 있으면 R1 이 원본 자료로 검색어 · 페이지를 고른다", async () => {
     pages = [PAGE];
-    replies = ["", "", '```reviewfind\n{"summary":"금요일 배포","keywords":["배포"],"pages":["배포 절차"]}\n```', REVIEW];
+    replies = ["", "", "", '```reviewfind\n{"summary":"금요일 배포","keywords":["배포"],"pages":["배포 절차"]}\n```', REVIEW];
     const stages: string[] = [];
     const out = await r.reviewRequest({ root: "/v", input: MAIL, route, ai, categories: [], onStage: (st) => stages.push(st) });
     expect(stages).toEqual(["detail", "find", "search", "write"]);
     const runs = prompts();
-    expect(runs).toHaveLength(4);
-    expect(runs[2]).toContain("# 받은 요청 · 자료 (1차 상세 분석의 응답이 비어 원본 자료를 싣습니다)");
-    expect(runs[2]).toContain("금요일에 v2 배포 부탁드립니다");
+    expect(runs).toHaveLength(5);
+    expect(runs[3]).toContain("# 받은 요청 · 자료 (1차 상세 분석의 응답이 비어 원본 자료를 싣습니다)");
+    expect(runs[3]).toContain("금요일에 v2 배포 부탁드립니다");
     expect(out.summary).toBe("금요일 배포");
     expect(out.used.map((p) => p.stem)).toEqual(["배포 절차"]);
   });
@@ -407,25 +429,26 @@ describe("검토", () => {
     expect(prompts()[2]).toContain("<detail>\n## 개요");
   });
 
-  it("2차가 비면 한 번 더 묻고, 그래도 비면 1차와 찾은 위키 페이지로 결과를 낸다", async () => {
+  it("2차가 끝내 비면 1차와 찾은 위키 페이지로 결과를 낸다 — 앱이 적은 목록은 인용이 아니다", async () => {
     pages = [PAGE];
-    replies = [DETAIL, "", ""];
+    replies = [DETAIL, "", "", ""];
     const notes: string[] = [];
     const out = await r.reviewRequest({ root: "/v", input: MAIL, route, ai, categories: [], onNote: (n) => notes.push(n) });
-    expect(prompts()).toHaveLength(3);
-    expect(notes).toEqual([r.RETRY_NOTE.write]);
+    expect(prompts()).toHaveLength(4);
+    expect(notes).toEqual([r.retryNote("write"), r.retryNote("write", "gpt-oss-120b(Mid)")]);
     expect(out.error).toContain("빈 응답");
     expect(out.detail.summary).toBe("금요일 배포 요청");
     expect(out.answer).toContain("2차 위키 검토의 응답이 비어 있습니다");
     expect(out.answer).toContain("- [[배포 절차|배포 절차]] — 운영 배포 순서");
     expect(out.answer).toContain("- Q1. 운영 배포 승인 절차는?");
-    expect(out.cited.map((p) => p.stem)).toEqual(["배포 절차"]);
+    expect(out.cited).toEqual([]);
+    expect(out.candidates.map((p) => p.stem)).toEqual(["배포 절차"]);
     expect(out.suggestion).toBeNull();
   });
 
   it("2차가 펜스만 주면 본문은 앱이 적고 업무 제안은 살린다", async () => {
     const fence = REVIEW.slice(REVIEW.indexOf("```reviewtask"));
-    replies = [DETAIL, fence, fence];
+    replies = [DETAIL, fence, fence, fence];
     const out = await r.reviewRequest({ root: "/v", input: MAIL, route, ai, categories: ["인프라"] });
     expect(out.error).toBeTruthy();
     expect(out.answer).toContain("- 위키가 비어 있습니다");
@@ -450,6 +473,187 @@ describe("검토", () => {
     replies = [DETAIL, { error: "FabriX 연결 정보가 없습니다 — 설정 → AI 에서 저장하세요." }];
     await expect(r.reviewRequest({ root: "/v", input: MAIL, route, ai, categories: [] })).rejects.toThrow("연결 정보가 없습니다");
     expect(prompts()).toHaveLength(2);
+  });
+
+  describe("생각만 하고 답을 쓰지 않을 때", () => {
+    const settings = { slots: { simple: "basic-id", complex: "m", writing: "w" }, fabrix: { models: [{ id: "basic-id", label: "기본이" }] } } as unknown as AiSettings;
+    const slotted = { packs: [], settings };
+    const TRACE = "종료 stop · 추론 5120자";
+
+    it(".eml 만 첨부한 분석 — 앞선 생각을 넘겨주며 답만 쓰라고, 출력 상한을 두 배로 다시 묻는다", async () => {
+      replies = [{ think: "메일을 읽자. 결론은 금요일 배포." }, DETAIL, { think: "위키는 승인을 말한다." }, REVIEW];
+      const out = await r.reviewRequest({ root: "/v", input: MAIL, route, ai: slotted, categories: [] });
+      expect(out.detail.error).toBeUndefined();
+      expect(out.error).toBeUndefined();
+      expect(out.detail.summary).toBe("금요일 배포 요청");
+      expect(out.answer).toContain("## 처리 제안");
+      expect(out.detail.by).toBeUndefined();
+      const sent = runs();
+      expect(sent.map((x) => x.model)).toEqual(["m", "m", "m", "m"]);
+      expect(sent.map((x) => x.maxTokens)).toEqual([r.DETAIL_MAX_TOKENS, r.DETAIL_MAX_TOKENS * 2, r.REVIEW_MAX_TOKENS, r.REVIEW_MAX_TOKENS * 2]);
+      expect(sent[1]!.prompt.startsWith(sent[0]!.prompt)).toBe(true);
+      expect(sent[1]!.prompt).toContain("<thought>\n메일을 읽자. 결론은 금요일 배포.\n</thought>");
+      expect(sent[1]!.prompt).toContain("첫 줄은 `## 개요`");
+      expect(sent[3]!.prompt).toContain("첫 줄은 `## 요약`");
+    });
+
+    it("그래도 비면 그 단계만 기본 슬롯 모델이 쓰고, 누가 왜 썼는지 남긴다", async () => {
+      replies = [{ think: "음", trace: TRACE }, { think: "음" }, DETAIL, REVIEW];
+      const notes: string[] = [];
+      const out = await r.reviewRequest({ root: "/v", input: MAIL, route, ai: slotted, categories: [], onNote: (n) => notes.push(n) });
+      const sent = runs();
+      // 1차만 대신 쓰고 2차는 다시 정한 모델부터.
+      expect(sent.map((x) => x.model)).toEqual(["m", "m", "basic-id", "m"]);
+      expect(sent[2]!.prompt).toBe(sent[0]!.prompt);
+      expect(notes).toEqual([r.retryNote("detail"), r.retryNote("detail", "기본이")]);
+      expect(out.detail.error).toBeUndefined();
+      expect(out.detail.by?.model).toBe("기본이");
+      expect(out.detail.by?.why).toContain(`생각만 하고 답을 쓰지 않았습니다(${TRACE} · 출력 상한 12,288토큰)`);
+      expect(out.by).toBeUndefined();
+      const md = r.detailNote({ title: "x", input: MAIL, detail: out.detail, links: r.analysisLinks("d", MAIL.materials), at: "" });
+      expect(md).toContain("기본 모델 기본이 이 대신 씀");
+    });
+
+    it("기본 슬롯이 같은 모델이면 다시 보내지 않고, 대신 쓸 모델이 막혀 있어도 멈추지 않는다", async () => {
+      replies = [{ think: "음" }, { think: "음" }, REVIEW];
+      const same = { packs: [], settings: { ...settings, slots: { simple: "m", complex: "m", writing: "w" } } as AiSettings };
+      const out = await r.reviewRequest({ root: "/v", input: MAIL, route, ai: same, categories: [] });
+      expect(runs()).toHaveLength(3);
+      expect(out.detail.error).toContain("다시 물어도 같았습니다");
+
+      calls.length = 0;
+      replies = [{ think: "음" }, { think: "음" }, { error: "FabriX HTTP 404 — model not found", code: "model_not_found" }, REVIEW];
+      const blocked = await r.reviewRequest({ root: "/v", input: MAIL, route, ai: slotted, categories: [] });
+      expect(blocked.detail.error).toContain("HTTP 404");
+      expect(blocked.answer).toContain("## 처리 제안");
+    });
+
+    it("설정의 출력 토큰 상한이 걸려 있으면 사유에 적는다", async () => {
+      replies = [{ think: "음" }, { think: "음" }, { think: "음" }, REVIEW];
+      const capped = { packs: [], settings: { ...settings, fabrix: { ...settings.fabrix, maxOutputTokens: 4096 } } as AiSettings };
+      const out = await r.reviewRequest({ root: "/v", input: MAIL, route, ai: capped, categories: [] });
+      expect(out.detail.error).toContain("출력 상한 4,096토큰");
+      expect(out.detail.error).toContain("비우거나 늘려 보세요");
+    });
+
+    it("답까지 생각으로 오면 건져 쓴다 — 다시 묻지 않는다", async () => {
+      replies = [{ think: `형식은 ## 개요 부터.\n\n${FULL}\n\n이제 이대로 쓰면 된다.` }, REVIEW];
+      const out = await r.reviewRequest({ root: "/v", input: MAIL, route, ai: slotted, categories: [] });
+      expect(runs()).toHaveLength(2);
+      expect(out.detail).toMatchObject({ summary: "금요일 배포 요청", questions: ["운영 배포 승인 절차는?"] });
+      expect(out.detail.body.startsWith("## 개요\n- 금요일 v2")).toBe(true);
+      expect(out.detail.body).not.toContain("이대로 쓰면");
+    });
+
+    it("생각에서 건지는 것은 완성된 답뿐 — 초안 · 되뇐 형식은 버린다", () => {
+      const o = { label: r.DETAIL_LABEL, sections: ["개요", "요청 사항", "자료", "핵심 사실", "쟁점", "확인이 필요한 점"], filled: (t: string) => !!r.parseDetail(t).body };
+      expect(r.salvageAnswer(FULL, o)).toBe(FULL);
+      // 펜스가 없는 초안, 섹션이 모자란 것, 잘린 펜스, 프롬프트의 예시를 되뇐 것.
+      expect(r.salvageAnswer(FULL.slice(0, FULL.indexOf("```")), o)).toBeNull();
+      expect(r.salvageAnswer(DETAIL, o)).toBeNull();
+      expect(r.salvageAnswer(FULL.slice(0, FULL.indexOf('"keywords"')), o)).toBeNull();
+      expect(r.salvageAnswer(r.buildDetailPrompt({ request: "", multi: false, reports: false, inject: "" }), o)).toBeNull();
+      expect(r.salvageAnswer("그냥 생각", o)).toBeNull();
+      // 여러 번 썼으면 마지막 것, 닫는 표식이 있으면 그 뒤.
+      const second = FULL.replace("금요일 배포 요청", "고친 요약");
+      expect(r.salvageAnswer(`${FULL}\n다시 쓰자\n${second}`, o)).toBe(second);
+      expect(r.salvageAnswer("생각…</think>\n## 개요\n- 짧은 답", o)).toBe("## 개요\n- 짧은 답");
+    });
+
+    it("2차 · 파일별 리포트의 예시도 답으로 건지지 않는다", () => {
+      const detail = r.parseDetail(DETAIL);
+      const review = r.buildReviewPrompt({ detail, request: "", summary: "", pages: [], catalog: [], categories: [], inject: "" });
+      expect(r.salvageAnswer(review, { label: r.TASK_LABEL, sections: ["요약", "질의별 답", "검토 의견", "처리 제안"], filled: () => true })).toBeNull();
+      const file = r.buildFileReportPrompt({ subject: "x", material: FILE_M });
+      expect(r.salvageAnswer(file, { label: r.REPORT_LABEL, sections: ["개요", "주요 내용"], filled: () => true })).toBeNull();
+    });
+
+    it("파일별 리포트도 같은 길로 다시 묻는다", async () => {
+      replies = [{ think: "음" }, { think: "음" }, '## 개요\n- 대신\n```filereport\n{"summary":"대신 쓴 요약"}\n```'];
+      const rep = await r.fileReport({ material: FILE_M, subject: "배포", route, settings });
+      expect(runs().map((x) => x.model)).toEqual(["m", "m", "basic-id"]);
+      expect(rep).toMatchObject({ summary: "대신 쓴 요약", by: { model: "기본이" } });
+      expect(r.fileReportNote({ title: "x", material: { ...FILE_M, report: rep }, at: "" })).toContain("기본 모델 기본이 이 대신 씀");
+    });
+  });
+
+  describe("관련 페이지 — 체크한 것만 근거로", () => {
+    const OTHER = { ...PAGE, path: "topics/휴가 규정.md", stem: "휴가 규정", kind: "topic", title: "휴가 규정", summary: "연차 쓰는 법" } as WikiPageMeta;
+    const page = PAGE as WikiPageMeta;
+    const outcome: ReviewOutcome = {
+      detail: r.parseDetail(DETAIL),
+      answer: "## 요약\n- 승인 후 배포 [[배포 절차]]\n- 휴가자 확인 [[휴가 규정|휴가]] [[없는 페이지]]",
+      suggestion: r.parseReviewTask(REVIEW, ["인프라"]),
+      candidates: [page, OTHER],
+      cited: [page, OTHER],
+      used: [page, OTHER],
+      empty: false,
+      summary: "금요일 배포 요청",
+    };
+    const links = r.analysisLinks("d", MAIL.materials);
+    const only = new Set([page.path]);
+
+    it("체크하지 않은 페이지는 근거 · 링크에서 빠지고, 인용한 자리에 관련 없음으로 남는다", () => {
+      const out = r.applyRelevance(outcome, only);
+      expect(out.cited).toEqual([page]);
+      expect(out.used).toEqual([page]);
+      expect(out.candidates).toEqual([page, OTHER]);
+      expect(out.answer).toBe("## 요약\n- 승인 후 배포 [[배포 절차]]\n- 휴가자 확인 휴가 규정(관련 없음) [[없는 페이지]]");
+      const wiki = r.wikiNote({ title: "x", outcome: out, links, at: "" });
+      expect(wiki).toContain("근거 페이지 1장");
+      expect(wiki).toContain("## 근거 페이지\n\n- [[배포 절차|배포 절차]]\n");
+      const hub = r.hubNote({ title: "x", input: MAIL, outcome: out, links, dir: "d", at: "" });
+      expect(hub).toContain("### 근거 페이지\n\n- [[배포 절차|배포 절차]]\n");
+      for (const t of [wiki, hub, r.outcomeText(out)]) expect(t).not.toContain("[[휴가 규정");
+      // 모두 체크하면 그대로.
+      expect(r.applyRelevance(outcome, new Set([page.path, OTHER.path])).answer).toBe(outcome.answer);
+    });
+
+    it("하나도 체크하지 않으면 근거 없음", () => {
+      const wiki = r.wikiNote({ title: "x", outcome: r.applyRelevance(outcome, new Set()), links, at: "" });
+      expect(wiki).toContain("위키 근거 없음");
+      expect(wiki).not.toContain("## 근거 페이지");
+    });
+
+    it("2차가 비었으면 앱이 적은 목록을 체크한 것만으로 다시 적는다", () => {
+      const blank = { ...outcome, answer: "", cited: [], error: "빈 응답" };
+      expect(r.citedPaths(blank).size).toBe(0);
+      const one = r.applyRelevance(blank, only);
+      expect(one.answer).toContain("- [[배포 절차|배포 절차]] — 운영 배포 순서");
+      expect(one.answer).not.toContain("휴가 규정");
+      // 목록은 본문에 이미 있다 — 근거 페이지 섹션을 또 만들지 않는다.
+      expect(r.wikiNote({ title: "x", outcome: one, links, at: "" })).not.toContain("## 근거 페이지");
+      expect(r.applyRelevance(blank, new Set()).answer).toContain("- 관련 있다고 확인한 페이지가 없습니다");
+      expect(r.blankReviewAnswer({ reason: "x", pages: null, questions: [], empty: false })).not.toContain("## 관련 위키 페이지");
+    });
+
+    it("체크한 페이지만 싣고 2차만 다시 쓴다", async () => {
+      replies = [REVIEW];
+      const out = await r.rewriteReview({ root: "/v", input: MAIL, outcome, checked: only, route, ai, categories: ["인프라"] });
+      const [prompt] = prompts() as [string];
+      expect(prompts()).toHaveLength(1);
+      expect(prompt).toContain("사용자가 관련 있다고 확인한 것");
+      expect(prompt).toContain('<page name="배포 절차"');
+      expect(prompt).not.toContain("휴가 규정");
+      expect(prompt).toContain("Q1. 운영 배포 승인 절차는?");
+      expect(calls.find((c) => c.cmd === "wiki_read_pages")!.args.paths).toEqual([page.path]);
+      expect(calls.some((c) => c.cmd === "wiki_search")).toBe(false);
+      expect(out.used).toEqual([page]);
+      expect(out.candidates).toEqual([page, OTHER]);
+      expect(out.cited).toEqual([page]);
+      expect(out.detail).toBe(outcome.detail);
+      expect(out.answer).toContain("## 처리 제안");
+    });
+
+    it("체크가 없으면 위키 근거 없이 다시 쓰고, 업무 제안이 없으면 지난 것을 남긴다", async () => {
+      replies = ["## 요약\n- 근거 없음"];
+      const out = await r.rewriteReview({ root: "/v", input: MAIL, outcome, checked: new Set(), route, ai, categories: [] });
+      expect(prompts()[0]).toContain("(사용자가 관련 있다고 확인한 페이지가 없습니다)");
+      expect(calls.some((c) => c.cmd === "wiki_read_pages")).toBe(false);
+      expect(out.used).toEqual([]);
+      expect(out.suggestion).toBe(outcome.suggestion);
+      expect(out.error).toBeUndefined();
+    });
   });
 
   it("1차 응답 — 펜스를 떼고 질문 · 검색어를 다듬는다, 펜스가 없으면 개요가 요약", () => {
@@ -521,7 +725,7 @@ describe("파일별 상세 리포트", () => {
 
     calls.length = 0;
     const long = { ...FILE_M, text: ["가".repeat(r.REPORT_PART_CHARS - 10), "나".repeat(500)].join("\n\n") };
-    replies = ['## 개요\n- 부분 1\n```filereport\n{"summary":"하나"}\n```', "", '## 개요\n- 전체\n```filereport\n{"summary":"전체 요약"}\n```'];
+    replies = ['## 개요\n- 부분 1\n```filereport\n{"summary":"하나"}\n```', "", "", "", '## 개요\n- 전체\n```filereport\n{"summary":"전체 요약"}\n```'];
     const steps: string[] = [];
     const two = await r.fileReport({ material: long, subject: "배포", route, onPart: (n, t) => steps.push(`${n}/${t}`) });
     expect(steps).toEqual(["1/2", "2/2", "3/2"]);
@@ -560,6 +764,7 @@ describe("분석 폴더 · 링크", () => {
     detail: r.parseDetail(DETAIL),
     answer: "## 요약\n- 승인 후 배포 [[배포 절차]]\n## 질의별 답\n### Q1. 운영 배포 승인 절차는?\n- 팀장 승인",
     suggestion: r.parseReviewTask(REVIEW, ["인프라"]),
+    candidates: [page],
     cited: [page],
     used: [page],
     empty: false,

@@ -9,12 +9,15 @@
  * 2. 분석 — 글 → 첨부 순서대로 읽는다(`collectMaterials`): 메일은 머리 줄 · 본문 · 체크한 그림, 폴더는 하위 파일 전부를 이름순으로,
  *    파일은 내용(텍스트 · Office · 그림). DRM 으로 보이는 파일 · 읽지 못하는 형식 · 실패는 사유를 붙여 건너뛰고 다음으로 간다.
  *    이어 파일별 리포트 → **① 1차 상세 분석**(자료만으로 무슨 내용인지) → 위키 질의 준비 → 근거 찾기 → **② 2차 위키 검토**(1차
- *    리포트로 위키에 다시 물은 결과). 쓰는 글은 단계 머리와 함께 흘러나온다(`FlowAnim` analyze). 1차 · 2차의 응답이 비면 한 번 더
- *    묻고, 그래도 비면 멈추지 않고 대체 내용으로 이어 가 결과에 경고를 띄운다(설정 오류 · [멈추기] 만 멈춘다).
+ *    리포트로 위키에 다시 물은 결과). 쓰는 글은 단계 머리와 함께 흘러나온다(`FlowAnim` analyze). 1차 · 2차의 응답이 비면 답만 쓰라고
+ *    다시 묻고, 또 비면 기본 슬롯 모델이 대신 쓰고, 그래도 비면 멈추지 않고 대체 내용으로 이어 가 결과에 경고를 띄운다(설정 오류 ·
+ *    [멈추기] 만 멈춘다).
  *    **바깥을 누르거나 Esc 를 눌러도 멈추지 않는다** — 창이 화면 아래 진행 알약으로 접히고 분석은 뒤에서 이어진다. 멈추는 것은
  *    [멈추기] 뿐이다. 접힌 채 끝나면 알약과 토스트가 알린다.
  * 3. 결과 — 자료 띠(읽음 · 건너뜀 · 실패와 사유) · 탭 **[① 상세 분석] [② 위키 검토] [파일별 리포트 N]**(기본 ②, 인용 페이지는 창 안에서
- *    미리 본다), 그리고 옮길 곳. 어디로 옮기든 **원본 리포트는 파일로** 남기고(`요청 분석/<날짜 제목>/` — 1차 · 2차 · 파일별 ·
+ *    미리 본다), 그리고 옮길 곳. ② 위의 **관련 위키 페이지** 목록에서 사용자가 관련된 것만 체크한다(처음에는 2차가 인용한 것) — 체크하지
+ *    않은 것은 관련 없는 것이라 저장 · 등록 · 메모의 근거에서 빠지고(`applyRelevance`), [체크한 페이지로 ② 다시 쓰기] 로 2차만 다시
+ *    쓴다(`rewriteReview`). 어디로 옮기든 **원본 리포트는 파일로** 남기고(`요청 분석/<날짜 제목>/` — 1차 · 2차 · 파일별 ·
  *    원본 메일 · 그림) 알맞은 자리에서 링크한다.
  *    * [신규 업무로 등록] 창 안에서 제목 · 요약 · 태그 · 카테고리 · 템플릿을 고쳐 곧바로 만든다. index.md 에 요청 분석(링크) ·
  *      할 일 · 확인 필요 · 진행 기록을 앱이 덧붙인다.
@@ -48,6 +51,9 @@ import {
   analysisIndexPlan,
   analysisLinks,
   analyzeImages,
+  applyRelevance,
+  blankReviewAnswer,
+  citedPaths,
   condenseForMemo,
   digestMaterial,
   fileReport,
@@ -55,12 +61,14 @@ import {
   noteName,
   outcomeText,
   reviewRequest,
+  rewriteReview,
   withReport,
   type Material,
   type ReviewDetail,
   type ReviewOutcome,
   type ReviewStage,
 } from "../lib/wiki/review";
+import { KIND_LABEL } from "../lib/wiki/prompts";
 import FlowAnim, { atLeast, type AnalyzeStage } from "../components/FlowAnim";
 import CategoryPicker from "../components/CategoryPicker";
 import MarkdownView, { WikiLinkContext } from "../components/MarkdownView";
@@ -70,7 +78,7 @@ import { boardBridge, reviewBoard, useReview } from "../store/reviewStore";
 import { emptyNewTask, isArchived, useStore, type NewTaskAttach } from "../store/useStore";
 import { useWiki } from "../store/wikiStore";
 import { Notice, RouteLabel, chipStyle } from "./AssistParts";
-import { GhostButton, Modal, ModalFooter, PrimaryButton, inputFocus, inputStyle, labelStyle } from "./Modal";
+import { GhostButton, Modal, ModalFooter, PrimaryButton, inputFocus, inputStyle, labelStyle, pressKeys } from "./Modal";
 import ReviewCompose, { KindIcon, useAttachments } from "./ReviewCompose";
 import ReviewPlace from "./ReviewPlace";
 
@@ -157,7 +165,11 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
   const [detail, setDetail] = useState<ReviewDetail | null>(null);
   const ctrl = useRef<AbortController | null>(null);
 
-  const [outcome, setOutcome] = useState<ReviewOutcome | null>(null);
+  /** 분석이 낸 그대로. 옮길 때 쓰는 것은 `outcome`(체크한 페이지만 근거로 남긴 것)이다. */
+  const [raw, setRaw] = useState<ReviewOutcome | null>(null);
+  /** 사용자가 관련 있다고 체크한 위키 페이지(경로). */
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const outcome = useMemo(() => (raw ? applyRelevance(raw, checked) : null), [raw, checked]);
   const [used, setUsed] = useState<{ collected: Collected; direct: string[] } | null>(null);
   const [action, setAction] = useState<Action>(null);
   const [tab, setTab] = useState<Tab>("wiki");
@@ -166,6 +178,20 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
   const [flying, setFlying] = useState(false);
 
   const [form, setForm] = useState<TaskForm>({ title: "", summary: "", tags: "", category: "", template: "(없음)" });
+  /** 앱이 채운 등록 칸 — 이것과 같으면 손대지 않은 것이라 다시 쓴 2차의 제안으로 바꿔도 된다. */
+  const autoForm = useRef("");
+  const fillForm = (out: ReviewOutcome, subject: string) => {
+    const sg = out.suggestion;
+    const next: TaskForm = {
+      title: sg?.title || subject || "",
+      summary: sg?.summary || out.summary,
+      tags: (sg?.tags ?? []).join(", "),
+      category: sg?.category ?? "",
+      template: "(없음)",
+    };
+    autoForm.current = JSON.stringify(next);
+    setForm(next);
+  };
 
   const [limit, setLimit] = useState<number>(300);
   const [memo, setMemo] = useState("");
@@ -319,7 +345,8 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
         parseEml: api.reviewParseEml,
         analyze: (o) => analyzeImages({ ...o, src: imageSrc, onStep: (st) => setNow(st) }),
         digest: (m, subject, signal) => digestMaterial({ subject, material: m, route, signal }),
-        report: (m, o) => fileReport({ material: m, subject: o.subject, request: o.request, route, signal: o.signal, onPart: o.onPart }),
+        report: (m, o) =>
+          fileReport({ material: m, subject: o.subject, request: o.request, route, settings: useAi.getState().settings, signal: o.signal, onPart: o.onPart }),
       };
       const got = await collectMaterials({
         text,
@@ -361,22 +388,16 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
         onDetail: setDetail,
         onNote: setNow,
       });
-      setOutcome(out);
+      setRaw(out);
+      setChecked(citedPaths(out));
       setUsed({ collected: got, direct: attachments.filter((x) => x.kind === "eml" && !x.error).map((x) => x.path) });
-      const sg = out.suggestion;
-      setForm({
-        title: sg?.title || got.input.subject || "",
-        summary: sg?.summary || out.summary,
-        tags: (sg?.tags ?? []).join(", "),
-        category: sg?.category ?? "",
-        template: "(없음)",
-      });
+      fillForm(out, got.input.subject);
       // 2차만 비었으면 1차부터 보인다.
       if (out.error && !out.detail.error) setTab("detail");
       setPhase("result");
       if (useReview.getState().minimized) {
         const blank = out.error || out.detail.error ? " (일부 단계의 응답이 비어 있음)" : "";
-        useStore.getState().toast("요청 분석이 끝났습니다", `${sg?.title || got.input.subject}${blank}`, TOAST.violet, {
+        useStore.getState().toast("요청 분석이 끝났습니다", `${out.suggestion?.title || got.input.subject}${blank}`, TOAST.violet, {
           action: { label: "결과 보기", run: () => useReview.getState().expand() },
         });
       }
@@ -389,6 +410,55 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
       setPhase("input");
     } finally {
       ctrl.current = null;
+    }
+  };
+
+  /**
+   * 체크한 페이지만 근거로 ② 를 다시 쓴다 — 분석 중 화면의 마지막 단계만 다시 돈다(접기 · 멈추기 그대로). 멈추거나 실패하거나 또
+   * 비면 지난 ② 를 그대로 둔다. 체크는 바꾸지 않는다.
+   */
+  const rewrite = async () => {
+    const route = routeRun(useAi.getState(), "board.review");
+    if (!raw || !used || !route || flying) return;
+    const c = new AbortController();
+    ctrl.current = c;
+    setAction(null);
+    setError(null);
+    setPartial("");
+    setPartialOf("write");
+    setNow(checked.size ? `② 2차 위키 검토 — 체크한 페이지 ${checked.size}장으로 다시 쓰는 중` : "② 2차 위키 검토 — 위키 근거 없이 다시 쓰는 중");
+    enter("write");
+    setPhase("running");
+    const away = () => useReview.getState().minimized;
+    const see = { label: "결과 보기", run: () => useReview.getState().expand() };
+    try {
+      const a = useAi.getState();
+      const out = await rewriteReview({
+        root: vault,
+        input: used.collected.input,
+        outcome: raw,
+        checked,
+        route,
+        ai: { packs: a.packs, settings: a.settings },
+        categories,
+        signal: c.signal,
+        onPartial: (_, t) => setPartial(t),
+        onNote: setNow,
+      });
+      if (out.error && !raw.error) throw new Error(`응답이 비어 지난 결과를 그대로 둡니다 — ${out.error}`);
+      setRaw(out);
+      if (JSON.stringify(form) === autoForm.current) fillForm(out, used.collected.input.subject);
+      if (away()) useStore.getState().toast("② 위키 검토를 다시 썼습니다", title, TOAST.violet, { action: see });
+    } catch (e) {
+      const msg = api.errMessage(e);
+      if (msg !== CANCELED && !c.signal.aborted) {
+        setError(`② 를 다시 쓰지 못했습니다 — ${msg}`);
+        if (away()) useStore.getState().toast("② 를 다시 쓰지 못했습니다", msg, TOAST.warn, { action: see });
+      }
+    } finally {
+      ctrl.current = null;
+      setTab("wiki");
+      setPhase("result");
     }
   };
 
@@ -676,7 +746,11 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
     [pages, vault],
   );
 
-  const shownText = phase === "result" ? ((tab === "detail" ? outcome?.detail.body : outcome?.answer) ?? "") : partial;
+  // 2차가 비었으면 본문의 페이지 목록은 뺀다 — 바로 위의 체크 목록이 그것이다(저장하는 글에는 있다).
+  const answerText = outcome?.error
+    ? blankReviewAnswer({ reason: outcome.error, pages: null, questions: outcome.detail.questions, empty: outcome.empty })
+    : (outcome?.answer ?? "");
+  const shownText = phase === "result" ? (tab === "detail" ? (outcome?.detail.body ?? "") : answerText) : partial;
   const blocks = useMemo(() => mdParse(shownText), [shownText]);
   const peekBlocks = useMemo(() => mdParse(peek?.content ?? ""), [peek?.content]);
   const memoLen = [...memo].length;
@@ -916,13 +990,20 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
                     {outcome.empty && (
                       <Notice tone="warn">위키가 비어 있어 근거 없이 분석했습니다 — 위키 → [파일 학습] 으로 관련 문서를 학습시키면 근거가 붙습니다.</Notice>
                     )}
+                    {(outcome.detail.by || outcome.by) && (
+                      <Notice tone="muted">
+                        기본 모델 {(outcome.detail.by ?? outcome.by)!.model} 이{" "}
+                        {[outcome.detail.by && "① 1차 상세 분석", outcome.by && "② 2차 위키 검토"].filter(Boolean).join(" · ")}
+                        {outcome.by ? "를" : "을"} 대신 썼습니다 — {info.modelLabel ?? "정한 모델"}: {(outcome.detail.by ?? outcome.by)!.why}
+                      </Notice>
+                    )}
                     {outcome.detail.error && (
                       <Notice tone="warn">
-                        ① 1차 상세 분석의 응답이 비어 있어 원본 자료(파일별 리포트)로 ② 를 썼습니다 — {outcome.detail.error}
+                        ① 1차 상세 분석의 응답이 비어 있{outcome.error ? "습니다" : "어 원본 자료(파일별 리포트)로 ② 를 썼습니다"} — {outcome.detail.error}
                       </Notice>
                     )}
                     {outcome.error && (
-                      <Notice tone="warn">② 2차 위키 검토의 응답이 비어 있어 ① 과 찾은 위키 페이지만 보입니다 — {outcome.error} · [다시 분석] 으로 다시 물을 수 있습니다</Notice>
+                      <Notice tone="warn">② 2차 위키 검토의 응답이 비어 있어 {outcome.detail.error ? "" : "① 과 "}찾은 위키 페이지만 보입니다 — {outcome.error} · ② 탭에서 관련 페이지를 체크하고 다시 쓸 수 있습니다</Notice>
                     )}
                     {outcome.suggestion && (
                       <div style={{ border: `1px solid ${AI.softBd}`, background: AI.soft, borderRadius: 7, padding: "9px 12px", display: "flex", flexDirection: "column", gap: 4 }}>
@@ -983,21 +1064,23 @@ export default function ReviewModal({ onClose }: { onClose: () => void }) {
                               {outcome.detail.questions.length ? ` · 위키에 물은 것 ${outcome.detail.questions.length}가지` : ""}
                             </div>
                           )}
+                          {tab === "wiki" && raw && raw.candidates.length > 0 && (
+                            <RelatedPages
+                              list={raw.candidates}
+                              cited={citedPaths(raw)}
+                              checked={checked}
+                              peek={peek?.path ?? null}
+                              onChange={setChecked}
+                              onPeek={(p) => links.open(p.path)}
+                              onRewrite={() => void rewrite()}
+                              canRewrite={!!info.run && !flying && (!!raw.error || !samePaths(checked, raw.used))}
+                            />
+                          )}
                           <WikiLinkContext.Provider value={links}>
                             <div style={{ fontSize: 13, lineHeight: 1.7, color: TEXT.ink, minHeight: 80 }}>
                               <MarkdownView blocks={blocks} inline />
                             </div>
                           </WikiLinkContext.Provider>
-                          {tab === "wiki" && outcome.cited.length > 0 && (
-                            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
-                              <span style={{ fontSize: 11, color: TEXT.sub }}>근거 페이지</span>
-                              {outcome.cited.map((p) => (
-                                <Box key={p.path} role="button" onClick={() => links.open(p.stem)} style={chipStyle(peek?.path === p.path)} title="창 안에서 미리 보기">
-                                  {p.title}
-                                </Box>
-                              ))}
-                            </div>
-                          )}
                           {notes.length > 0 && (
                             <details>
                               <summary style={{ fontSize: 11.5, color: TEXT.sub, cursor: "pointer" }}>
@@ -1364,7 +1447,7 @@ function FileReports({ list, open, toggle }: { list: Material[]; open: Set<strin
       {list.map((m) => {
         const r = m.report!;
         const on = open.has(m.id);
-        const meta = [m.type, m.chars ? `원본 ${m.chars.toLocaleString()}자` : "", r.parts > 1 ? `${r.parts}부분으로 나눠 읽음` : "", m.truncated || r.cut ? "앞부분만 읽음" : ""].filter(Boolean);
+        const meta = [m.type, m.chars ? `원본 ${m.chars.toLocaleString()}자` : "", r.parts > 1 ? `${r.parts}부분으로 나눠 읽음` : "", m.truncated || r.cut ? "앞부분만 읽음" : "", r.by ? `기본 모델 ${r.by.model} 이 씀` : ""].filter(Boolean);
         return (
           <div key={m.id} id={`cf-rep-${m.id}`} style={{ border: `1px solid ${on ? AI.softBd : "#ece8e0"}`, borderRadius: 7, overflow: "hidden" }}>
             <Box
@@ -1410,6 +1493,107 @@ function FileReports({ list, open, toggle }: { list: Material[]; open: Set<strin
           </div>
         );
       })}
+    </div>
+  );
+}
+
+// ── 관련 위키 페이지 ────────────────────────────────────────────────────────
+
+const samePaths = (a: ReadonlySet<string>, list: api.WikiPageMeta[]) => a.size === list.length && list.every((p) => a.has(p.path));
+
+/** 찾은 위키 페이지 — 사용자가 관련된 것만 체크한다. 체크하지 않은 것은 관련 없는 것이라 근거에서 빠진다. */
+function RelatedPages(p: {
+  list: api.WikiPageMeta[];
+  /** 지금 2차가 인용한 페이지(경로). */
+  cited: Set<string>;
+  checked: Set<string>;
+  /** 미리 보는 페이지(경로). */
+  peek: string | null;
+  onChange: (next: Set<string>) => void;
+  onPeek: (page: api.WikiPageMeta) => void;
+  onRewrite: () => void;
+  canRewrite: boolean;
+}) {
+  const n = p.list.filter((x) => p.checked.has(x.path)).length;
+  const toggle = (path: string) => {
+    const next = new Set(p.checked);
+    if (next.has(path)) next.delete(path);
+    else next.add(path);
+    p.onChange(next);
+  };
+  const all = n === p.list.length;
+  return (
+    <div role="group" aria-label="관련 위키 페이지" style={{ border: "1px solid #ece8e0", borderRadius: 7, overflow: "hidden", scrollbarGutter: "auto" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", padding: "7px 10px", background: "#faf9f6", borderBottom: "1px solid #f0ede7" }}>
+        <span style={{ fontSize: 12.5, fontWeight: 600, color: TEXT.ink }}>
+          관련 위키 페이지 {n}/{p.list.length}
+        </span>
+        <span style={{ flex: 1, minWidth: 160, fontSize: 11.5, color: TEXT.sub }}>관련된 것만 체크하세요 — 체크하지 않은 것은 근거에서 빠집니다</span>
+        <Box
+          role="button"
+          tabIndex={0}
+          className="cf-focus"
+          onClick={() => p.onChange(all ? new Set() : new Set(p.list.map((x) => x.path)))}
+          onKeyDown={pressKeys(() => p.onChange(all ? new Set() : new Set(p.list.map((x) => x.path))))}
+          style={{ fontSize: 11.5, color: "#2f5cbb", cursor: "pointer", whiteSpace: "nowrap" }}
+        >
+          {all ? "모두 해제" : "모두 체크"}
+        </Box>
+      </div>
+      {p.list.map((x) => {
+        const on = p.checked.has(x.path);
+        return (
+          <div key={x.path} style={{ display: "flex", alignItems: "flex-start", gap: 9, padding: "6px 10px", borderBottom: "1px solid #f5f2ec", background: on ? AI.soft : "#fff" }}>
+            <Box
+              role="checkbox"
+              aria-checked={on}
+              aria-label={`${x.title} — 관련 있음`}
+              tabIndex={0}
+              className="cf-focus"
+              onClick={() => toggle(x.path)}
+              onKeyDown={pressKeys(() => toggle(x.path))}
+              style={{ cursor: "pointer", padding: "2px 2px 2px 0", display: "flex" }}
+            >
+              <Check on={on} />
+            </Box>
+            <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 1 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+                <Box
+                  role="button"
+                  tabIndex={0}
+                  className="cf-focus"
+                  title="창 안에서 미리 보기"
+                  onClick={() => p.onPeek(x)}
+                  onKeyDown={pressKeys(() => p.onPeek(x))}
+                  style={{ fontSize: 12.5, fontWeight: 600, color: p.peek === x.path ? AI.fg : "#2f5cbb", cursor: "pointer", minWidth: 0, overflow: "hidden", scrollbarGutter: "auto", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                  hover={{ textDecoration: "underline" }}
+                >
+                  {x.title}
+                </Box>
+                <span style={{ fontSize: 11, color: TEXT.hint, whiteSpace: "nowrap" }}>{KIND_LABEL[x.kind] ?? x.kind}</span>
+                {p.cited.has(x.path) && (
+                  <span title="지금 ② 본문이 근거로 인용한 페이지" style={{ fontSize: 10.5, color: AI.fg, background: AI.bg, border: `1px solid ${AI.bd}`, borderRadius: 8, padding: "0 6px", whiteSpace: "nowrap" }}>
+                    ② 가 인용
+                  </span>
+                )}
+              </div>
+              {x.summary?.trim() && (
+                <div onClick={() => toggle(x.path)} style={{ fontSize: 11.5, lineHeight: 1.5, color: TEXT.body, cursor: "pointer" }}>
+                  {x.summary}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })}
+      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 10px" }}>
+        <span style={{ flex: 1, minWidth: 0, fontSize: 11.5, color: TEXT.hint, lineHeight: 1.5 }}>
+          체크는 저장 · 등록 · 메모에 바로 반영됩니다. ② 본문까지 바꾸려면 다시 쓰세요
+        </span>
+        <GhostButton onClick={p.onRewrite} disabled={!p.canRewrite} title="체크한 페이지만 근거로 2차 위키 검토를 다시 쓴다 — 1차와 자료는 그대로">
+          {n ? "체크한 페이지로 ② 다시 쓰기" : "위키 근거 없이 ② 다시 쓰기"}
+        </GhostButton>
+      </div>
     </div>
   );
 }
