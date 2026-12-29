@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Box, useExitSnapshot } from "../lib/ui";
 import { basename } from "../lib/format";
-import { extStyle } from "../lib/design";
+import { extOf, extStyle } from "../lib/design";
 import { BSTORM_EXT } from "../lib/bstorm";
 import { useStore } from "../store/useStore";
 import { tabKey } from "../lib/tabs";
@@ -60,7 +60,7 @@ function TabMenuPanel() {
   const others = total - 1;
   const es = tab.path.toLowerCase().endsWith(BSTORM_EXT)
     ? { fg: "#256b47", bg: "#e9f4ee" }
-    : extStyle(tab.path.includes(".") ? (tab.path.split(".").pop() as string).toLowerCase() : "");
+    : extStyle(extOf(tab.path));
 
   const items: {
     key: string;

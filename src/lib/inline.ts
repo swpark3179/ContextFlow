@@ -3,7 +3,7 @@
  *
  * "DNS 서버에 {도메인} 을 {IP:ip} 에 맵핑" 같은 **문장 패턴**을 정해 두고, 칸만 채워 남긴다. 기록은 오늘의 한일
  * 줄 그대로다(`daylog.rs` v3 — 자유 항목에 템플릿 id 와 칸 값이 붙는다). 그래서 도크 · 날짜 팝업 · 되돌리기 ·
- * i-WMS 표시를 그대로 타고, 위키에는 템플릿마다 기록 대장 페이지가 생긴다(`sync_inline_ledgers`).
+ * 카테고리와 수행시간을 그대로 타고, 위키에는 템플릿마다 기록 대장 페이지가 생긴다(`sync_inline_ledgers`).
  *
  * 패턴 문법
  * * `{이름}` — 글 칸
@@ -17,11 +17,11 @@ export interface InlineTemplate {
   id: string;
   name: string;
   pattern: string;
-  /** ContextFlow 카테고리 — i-WMS 매핑 · 통계 묶음. */
+  /** ContextFlow 카테고리 — 업무량 카테고리의 기본값 · 통계 묶음. */
   category: string | null;
-  /** 고정할 i-WMS 카테고리(`ciKey|wbsid`). */
-  iwmsKey: string | null;
-  /** 건당 기본 분. */
+  /** 고정할 업무량 카테고리 id(`lib/worklog.ts`). */
+  workCategory: string | null;
+  /** 건당 기본 분 — 기록할 때 수행시간으로 적힌다. 0 이면 적지 않는다. */
   minutes: number;
   archived: boolean;
   sort: number;
@@ -159,61 +159,7 @@ export function statsOf(counts: InlineCount[], tplId: string, today: string): In
   return s;
 }
 
-/* ── 묶기(i-WMS) ──────────────────────────────────── */
-
-/** 같은 날 · 같은 템플릿을 한 줄로 접은 것. `members` 는 접힌 줄 id(대표 줄 포함). */
-export interface GroupedEntry extends DayEntry {
-  members?: number[];
-}
-
-/**
- * 하루의 기록을 i-WMS 행 단위로 — 같은 템플릿의 기록은 한 줄로 접는다(사용자 결정: 템플릿 · 날짜별 1행).
- *
- * 대표 줄은 **가장 먼저 남긴 줄**(id 가 가장 작다) — 대가 구분 · 입력 이력이 이 id 에 붙으므로, 그날 기록이
- * 늘어도 대표가 바뀌지 않는다. 제목은 `DNS 매핑 3건`, 내용은 남긴 문장 목록이다. 한 건이면 접지 않는다.
- * 템플릿이 사라진 기록은 보통 줄로 둔다. 순서는 원래 목록에서 대표 줄의 자리다.
- *
- * `split` 에 든 템플릿은 묶지 않는다 — i-WMS 검토 화면에서 그 유형을 [나누기] 로 바꿔 둔 것(`IwmsSettings.splitTemplates`).
- */
-export function groupInline(entries: DayEntry[], templates: InlineTemplate[], split?: ReadonlySet<string>): GroupedEntry[] {
-  const byTpl = new Map<string, DayEntry[]>();
-  for (const e of entries) {
-    if (!e.tplId || split?.has(e.tplId) || !templates.some((t) => t.id === e.tplId)) continue;
-    byTpl.set(e.tplId, [...(byTpl.get(e.tplId) ?? []), e]);
-  }
-  const out: GroupedEntry[] = [];
-  const done = new Set<string>();
-  for (const e of entries) {
-    const group = e.tplId ? byTpl.get(e.tplId) : undefined;
-    if (!group || group.length < 2) {
-      out.push(e);
-      continue;
-    }
-    if (done.has(e.tplId!)) continue;
-    done.add(e.tplId!);
-    const tpl = templates.find((t) => t.id === e.tplId)!;
-    const sorted = [...group].sort((a, b) => a.id - b.id);
-    const lead = sorted[0]!;
-    out.push({
-      ...lead,
-      title: `${tpl.name} ${group.length}건`,
-      body: sorted.map((x) => `- ${x.title}`).join("\n"),
-      members: sorted.map((x) => x.id),
-    });
-  }
-  return out;
-}
-
-/** 줄 id → 묶음의 대표 id(묶이지 않은 줄은 자기 자신). 날짜 팝업의 대가 구분 표시가 쓴다. */
-export function leadMap(entries: DayEntry[], templates: InlineTemplate[], split?: ReadonlySet<string>): Map<number, number> {
-  const map = new Map<number, number>();
-  for (const g of groupInline(entries, templates, split)) {
-    for (const id of g.members ?? [g.id]) map.set(id, g.id);
-  }
-  return map;
-}
-
 /** 새 템플릿의 빈 값. */
 export function blankTemplate(): InlineTemplate {
-  return { id: "", name: "", pattern: "", category: null, iwmsKey: null, minutes: 10, archived: false, sort: 0 };
+  return { id: "", name: "", pattern: "", category: null, workCategory: null, minutes: 10, archived: false, sort: 0 };
 }

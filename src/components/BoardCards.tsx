@@ -10,6 +10,7 @@ import { label as catLabel } from "../lib/category";
 import { NOW, normalizeStatus, statusOf } from "../lib/design";
 import { parsePattern } from "../lib/inline";
 import { applyEdit, boldSegments, toggleBold } from "../lib/memoText";
+import type { DayWork } from "../lib/worklog";
 
 type Pt = { x: number; y: number };
 
@@ -373,7 +374,7 @@ export const shortDay = (day: string | null) => (day ? day.slice(5).replace("-",
  * 없다 · 아직 확인 중. 보드는 저절로 기록하지 않는다 — 등록 · 제거는 우클릭으로.
  */
 export type RegState =
-  | { kind: "today"; entry: number; at: string; past: string | null }
+  | { kind: "today"; entry: number; at: string; past: string | null; work: DayWork | null }
   | { kind: "past"; day: string }
   | { kind: "none" }
   | { kind: "loading" };

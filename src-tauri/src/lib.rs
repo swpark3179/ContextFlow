@@ -11,7 +11,6 @@ mod fabrix;
 mod frontmatter;
 mod fsops;
 mod hub;
-mod iwms;
 mod prompts;
 mod recommend;
 mod review;
@@ -24,6 +23,7 @@ mod wiki;
 mod wiki_search;
 mod wiki_edit;
 mod wiki_files;
+mod worklog;
 
 use ai_settings::{AiSettings, FabrixConfig, ModelSlots};
 use error::{AppError, Result};
@@ -791,7 +791,6 @@ pub fn run() {
         .manage(run::RunRegistry::default())
         .manage(browser::BrowserState::default())
         .manage(daylog::DayLog::default())
-        .manage(iwms::IwmsState::default())
         .invoke_handler(tauri::generate_handler![
             load_settings,
             save_settings,
@@ -907,19 +906,9 @@ pub fn run() {
             wiki_edit::wiki_restore,
             wiki_edit::wiki_delete,
             wiki_edit::wiki_rename,
-            iwms::iwms_connect,
-            iwms::iwms_status,
-            iwms::iwms_disconnect,
-            iwms::iwms_day,
-            iwms::iwms_marks,
-            iwms::set_iwms_mark,
-            iwms::iwms_pushes,
-            iwms::iwms_recent_pushes,
-            iwms::iwms_preview,
-            iwms::iwms_commit,
-            iwms::iwms_undo,
-            iwms::get_iwms_settings,
-            iwms::save_iwms_settings,
+            worklog::get_work_settings,
+            worklog::save_work_settings,
+            worklog::set_day_work,
         ])
         .build(tauri::generate_context!())
         .expect("error while running ContextFlow")

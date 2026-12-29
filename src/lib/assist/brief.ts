@@ -43,7 +43,7 @@ export { RUN_LOG_HEADING, splitHead };
 export const BRIEF_FENCE = "brief";
 /** 보완 바퀴 상한(최초 정리 포함). 마지막 바퀴는 질문하지 않는다. */
 export const BRIEF_ROUNDS = 3;
-/** 보이는 출력은 짧지만 추론 모델은 생각 토큰도 상한에 센다(`iwms/prompts.ts`). */
+/** 보이는 출력은 짧지만 추론 모델은 생각 토큰도 상한에 센다. */
 export const BRIEF_MAX_TOKENS = 8_192;
 export const BRIEF_TEMPERATURE = 0.2;
 
@@ -996,7 +996,7 @@ export interface BriefRoundResult {
 
 /**
  * 한 바퀴. 던지지 않는다 — 실패는 `error` 로 온다(취소는 `CANCELED`). 펜스를 못 읽으면 한 번만 고쳐 묻고,
- * 그래도 못 읽으면 잘림과 형식 위반을 구별해 알린다(`iwms/refine.ts` 와 같다).
+ * 그래도 못 읽으면 잘림과 형식 위반을 구별해 알린다.
  */
 export async function briefRound(i: BriefRoundInput, opts: RunOnceOptions = {}): Promise<BriefRoundResult> {
   const fail = (error: string): BriefRoundResult => ({

@@ -4,8 +4,10 @@ import { TOAST } from "../lib/design";
 import { replaceEntry, upsertEntry, type DayEntry } from "../lib/daylog";
 import { hhmm, today } from "../lib/format";
 import { render, statsOf, type InlineCount, type InlineTemplate } from "../lib/inline";
+import { templateDraft, workOf, type WorkDraft } from "../lib/worklog";
 import { useStore } from "./useStore";
 import { useWiki } from "./wikiStore";
+import { useWorklog } from "./worklogStore";
 
 /**
  * 인라인 템플릿 — 정의와 건수. 기록 자체는 오늘의 한일 줄이라 `useStore.dayLog` 가 들고 있다.
@@ -33,8 +35,11 @@ interface InlineState {
   save: (t: InlineTemplate) => Promise<InlineTemplate | null>;
   archive: (id: string, archived: boolean) => Promise<void>;
   remove: (id: string) => Promise<boolean>;
-  /** 칸을 채워 한 줄 남긴다(`body` = 상세 내용, 업무 보드의 인라인 카드). 성공하면 그 줄. */
-  record: (tplId: string, vals: Record<string, string>, opts?: { body?: string }) => Promise<DayEntry | null>;
+  /**
+   * 칸을 채워 한 줄 남긴다(`body` = 상세 내용, 업무 보드의 인라인 카드). 카테고리 · 수행시간은 `work` 로 고른 값이고,
+   * 주지 않으면 템플릿의 기본값(고정한 카테고리 · 건당 분)이다. 성공하면 그 줄.
+   */
+  record: (tplId: string, vals: Record<string, string>, opts?: { body?: string; work?: WorkDraft }) => Promise<DayEntry | null>;
   /**
    * 남긴 줄의 칸 값 · 상세 내용을 고친다(날짜 · 순서는 그대로) — 업무 보드의 인라인 카드 [상세 수정]. 줄이 지워져
    * 있으면 `"gone"`(부르는 쪽이 새로 남긴다), 그 밖의 실패는 알리고 `null`.
@@ -144,17 +149,23 @@ export const useInline = create<InlineState>((set, get) => ({
     const title = render(tpl.pattern, vals);
     const day = today();
     try {
-      const row = await api.recordInline(st.settings.vault, day, hhmm(), tplId, title, vals, opts?.body);
+      let row = await api.recordInline(st.settings.vault, day, hhmm(), tplId, title, vals, opts?.body);
       useStore.setState({ dayLog: upsertEntry(useStore.getState().dayLog, day, row) });
+      await useWorklog.getState().load();
+      const cats = useWorklog.getState().categories;
+      const work = workOf(opts?.work ?? templateDraft(tpl, cats), cats);
+      // 카테고리를 못 적어도 기록은 남았다 — `setWork` 가 알리고, 오늘의 한일에서 다시 정한다.
+      if (work) row = (await useWorklog.getState().setWork(row.id, work)) ?? row;
       await get().refreshCounts();
       const n = statsOf(get().counts, tplId, day).today;
+      const id = row.id;
       set({ pulse: { id: tplId, n: (get().pulse?.n ?? 0) + 1 } });
       scheduleLedgers();
       st.toast(`${tpl.name} · 오늘 ${n}건째`, title, TOAST.info, {
         action: {
           label: "되돌리기",
           run: () => {
-            useStore.getState().dropEntry(row.id);
+            useStore.getState().dropEntry(id);
             void get().refreshCounts().then(scheduleLedgers);
           },
         },

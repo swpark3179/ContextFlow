@@ -26,7 +26,6 @@ export type PromptHook =
   | "wiki.lint"
   | "wiki.web"
   | "wiki.correct"
-  | "iwms.refine"
   | "task.guide"
   | "task.brief"
   | "task.issue"
@@ -51,11 +50,6 @@ export const PROMPT_HOOKS: { id: PromptHook; label: string; note: string }[] = [
     id: "wiki.correct",
     label: "위키 정정",
     note: "잘못 저장된 내용을 바로잡는 요청의 출력 형식 앞 (예: 정정할 때 남길 근거 · 표기 규칙)",
-  },
-  {
-    id: "iwms.refine",
-    label: "i-WMS 정제",
-    note: "오늘의 한일을 i-WMS 업무량으로 정제하는 요청의 출력 형식 앞 (예: 팀의 상세내용 작성 관례)",
   },
   {
     id: "task.guide",

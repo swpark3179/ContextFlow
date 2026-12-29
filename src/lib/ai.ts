@@ -55,7 +55,6 @@ export type AiFeature =
   | "wiki.lint"
   | "wiki.web"
   | "wiki.correct"
-  | "iwms.refine"
   | "task.guide"
   | "task.brief"
   | "task.issue"
@@ -89,12 +88,6 @@ export const AI_FEATURES: { id: AiFeature; label: string; note: string; slot: Sl
     id: "wiki.web",
     label: "웹 검색 정리",
     note: "위키 질의 중 브라우저로 가져온 웹 페이지에서 필요한 사실만 추리는 일 — 입력이 길고 잡음이 많다",
-    slot: "simple",
-  },
-  {
-    id: "iwms.refine",
-    label: "i-WMS 정제",
-    note: "오늘의 한일을 i-WMS 업무량(카테고리 · 분 · 상세내용)으로 정제하는 일",
     slot: "simple",
   },
   {

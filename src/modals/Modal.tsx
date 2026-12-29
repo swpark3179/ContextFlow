@@ -1,23 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-import { Box, EASE_OUT, reducedMotion, useExitSnapshot } from "../lib/ui";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { Box, useExitSnapshot } from "../lib/ui";
 import { TEXT } from "../lib/design";
-
-/** 앞 대화상자의 판 크기 — 이어 받는 대화상자가 그 크기에서 자기 크기로 자란다. */
-export interface ModalHandoff {
-  width: number;
-  height: number;
-}
 
 /**
  * Shared overlay + panel chrome for every dialog in the design.
  *
  * 열릴 때는 바탕이 먼저 어두워지고 판이 아래에서 올라온다(`cfPanelIn`, `--m-base`). 닫힐 때는 그 반대를
  * 짧게 돈다(`useExitSnapshot`) — 대화상자는 스토어 값이 비는 순간 사라지므로 잔상이 대신 나간다.
- * 다른 대화상자로 이어지는 닫힘이면 `exit={false}` 로 잔상을 남기지 않는다.
- *
- * `handoff` 는 그 이어 받는 쪽이다(오늘의 한일 ↔ i-WMS). 바탕은 이미 어두우니 다시 흐려지지 않고, 판은
- * 올라오지 않고 앞 판의 크기에서 제 크기로 280ms 에 걸쳐 자란다 — 한 대화상자가 넓어지는 것처럼 보인다.
- * 열릴 때의 값만 본다.
  */
 export function Modal({
   width,
@@ -25,8 +14,6 @@ export function Modal({
   onClose,
   children,
   panelStyle,
-  exit = true,
-  handoff = null,
   panelRef,
   label,
 }: {
@@ -35,8 +22,6 @@ export function Modal({
   onClose: () => void;
   children: ReactNode;
   panelStyle?: CSSProperties;
-  exit?: boolean;
-  handoff?: ModalHandoff | null;
   /** 판 요소 — 대화상자 안에서 난 키인지 가려야 하는 쪽(`useEscGuard`)이 받는다. */
   panelRef?: RefObject<HTMLDivElement | null>;
   /** 화면 읽기 프로그램이 읽을 대화상자 이름. */
@@ -45,21 +30,7 @@ export function Modal({
   const ref = useRef<HTMLDivElement | null>(null);
   const own = useRef<HTMLDivElement | null>(null);
   const panel = panelRef ?? own;
-  useExitSnapshot(ref, "modal", exit);
-  const [from] = useState(handoff);
-  const [grown, setGrown] = useState(!from);
-  useLayoutEffect(() => {
-    if (!from) return;
-    if (reducedMotion()) {
-      setGrown(true);
-      return;
-    }
-    // 앞 판의 크기로 한 번 잰 뒤에 바꾼다 — 그래야 전환이 그 크기에서 시작한다.
-    void panel.current?.offsetWidth;
-    const raf = requestAnimationFrame(() => setGrown(true));
-    return () => cancelAnimationFrame(raf);
-  }, [from]);
-  const size: CSSProperties = from && !grown ? { width: from.width, height: from.height } : {};
+  useExitSnapshot(ref, "modal");
   // 열릴 때 판 안으로 초점을 옮기고(이미 안에 있으면 그대로), 닫히면 연 자리로 돌려준다.
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
@@ -106,7 +77,7 @@ export function Modal({
         alignItems: "center",
         justifyContent: "center",
         zIndex,
-        animation: from ? "none" : "cfFadeIn 140ms linear",
+        animation: "cfFadeIn 140ms linear",
       }}
     >
       <div
@@ -116,7 +87,6 @@ export function Modal({
         aria-label={label}
         tabIndex={-1}
         onKeyDown={trap}
-        className={from ? "cf-mv" : undefined}
         style={{
           outline: "none",
           width,
@@ -128,10 +98,8 @@ export function Modal({
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
-          animation: from ? "none" : "cfPanelIn var(--m-base) cubic-bezier(.2,.8,.2,1)",
+          animation: "cfPanelIn var(--m-base) cubic-bezier(.2,.8,.2,1)",
           ...panelStyle,
-          ...(from && { transition: `width 280ms ${EASE_OUT}, height 280ms ${EASE_OUT}` }),
-          ...size,
         }}
       >
         {children}

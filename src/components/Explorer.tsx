@@ -19,6 +19,7 @@ import { BSTORM_EXT } from "../lib/bstorm";
 import { tabFor, tabKey } from "../lib/tabs";
 import {
   ancestorsOf,
+  createProblem,
   dirPaths,
   dropMode,
   freshEntry,
@@ -149,11 +150,17 @@ const cancelBtn: CSSProperties = {
 /**
  * 새 파일 · 폴더 · 브레인스토밍을 만드는 행. 트리 맨 위가 아니라 **만들어질 폴더 안**의 맨 앞에
  * 선다 — 어디에 생기는지가 자리로 드러난다(이름 바꾸기와 같은 이유).
+ *
+ * 받을 수 없는 이름은 `RenameRow` 처럼 그 자리에서 돌려보낸다. Windows 는 `:` 가 든 이름을 오류 없이 다른
+ * 이름의 빈 파일로 만들어 버리므로, 사유를 보여 주지 않으면 "만들었는데 없다" 로 보인다.
  */
-function MkRow({ pad, onCommit }: { pad: number; onCommit: () => void }) {
+function MkRow({ pad, onCommit }: { pad: number; onCommit: () => Promise<void> }) {
   const s = useStore();
   const mk = s.mk;
   const input = useRef<HTMLInputElement | null>(null);
+  const box = useRef<HTMLDivElement | null>(null);
+  const busy = useRef(false);
+  const [err, setErr] = useState("");
 
   useEffect(() => {
     const el = input.current;
@@ -167,27 +174,76 @@ function MkRow({ pad, onCommit }: { pad: number; onCommit: () => void }) {
 
   if (!mk) return null;
   const chip = MK_CHIP[mk.kind];
+
+  const commit = async () => {
+    // Enter 를 잇달아 치면 둘째 요청이 "이미 있는 이름" 으로 돌아온다 — 끝날 때까지 한 번만 보낸다.
+    if (busy.current) return;
+    const problem = createProblem(mk.name, mk.parent, mk.kind, s.files);
+    if (problem) {
+      setErr(problem);
+      shake(box.current);
+      input.current?.focus();
+      return;
+    }
+    busy.current = true;
+    try {
+      await onCommit();
+    } finally {
+      busy.current = false;
+    }
+  };
+
   return (
-    <div className="cf-enter" style={editBox(pad, false)}>
-      <span style={chipStyle(chip.fg, chip.bg)}>{chip.label}</span>
-      <input
-        ref={input}
-        aria-label={chip.placeholder}
-        value={mk.name}
-        onChange={(e) => s.set({ mk: { ...mk, name: e.target.value } })}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.nativeEvent.isComposing) onCommit();
-          else if (e.key === "Escape") s.set({ mk: null });
-        }}
-        placeholder={chip.placeholder}
-        style={inputStyle}
-      />
-      <Box onClick={onCommit} style={okBtn} hover={{ background: "#e2ebfb" }}>
-        만들기
-      </Box>
-      <div onClick={() => s.set({ mk: null })} style={cancelBtn}>
-        취소
+    <>
+      <div ref={box} className="cf-enter" style={editBox(pad, !!err)}>
+        <span style={chipStyle(chip.fg, chip.bg)}>{chip.label}</span>
+        <input
+          ref={input}
+          aria-label={chip.placeholder}
+          aria-invalid={err ? true : undefined}
+          value={mk.name}
+          onChange={(e) => {
+            if (err) setErr("");
+            s.set({ mk: { ...mk, name: e.target.value } });
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) void commit();
+            else if (e.key === "Escape") s.set({ mk: null });
+          }}
+          placeholder={chip.placeholder}
+          style={inputStyle}
+        />
+        <Box onClick={() => void commit()} style={okBtn} hover={{ background: "#e2ebfb" }}>
+          만들기
+        </Box>
+        <div onClick={() => s.set({ mk: null })} style={cancelBtn}>
+          취소
+        </div>
       </div>
+      {err && <NameError pad={pad} text={err} />}
+    </>
+  );
+}
+
+/** 이름을 받지 않은 까닭 — 고치던 행 바로 아래에 남는다. */
+function NameError({ pad, text }: { pad: number; text: string }) {
+  return (
+    <div
+      role="alert"
+      className="cf-enter-down"
+      style={{
+        margin: "1px 0 4px",
+        marginLeft: pad + 14,
+        fontSize: 11,
+        lineHeight: 1.5,
+        color: "#9b4b42",
+        background: "#fdf3f2",
+        border: "1px solid #f2d6d2",
+        borderRadius: 4,
+        padding: "3px 7px",
+      }}
+    >
+      {text}
     </div>
   );
 }
@@ -261,25 +317,7 @@ function RenameRow({ pad, onCommit }: { pad: number; onCommit: (path: string, is
           취소
         </div>
       </div>
-      {err && (
-        <div
-          role="alert"
-          className="cf-enter-down"
-          style={{
-            margin: "1px 0 4px",
-            marginLeft: pad + 14,
-            fontSize: 11,
-            lineHeight: 1.5,
-            color: "#9b4b42",
-            background: "#fdf3f2",
-            border: "1px solid #f2d6d2",
-            borderRadius: 4,
-            padding: "3px 7px",
-          }}
-        >
-          {err}
-        </div>
-      )}
+      {err && <NameError pad={pad} text={err} />}
     </>
   );
 }
@@ -682,10 +720,10 @@ export default function Explorer() {
     s.set({ explorerMin: false, fileRen: null });
   };
 
-  const commitMk = () => {
+  const commitMk = async () => {
     const mk = useStore.getState().mk;
     if (!mk) return;
-    void landed(() => useStore.getState().commitMk(), mk.parent, mk.kind === "folder");
+    await landed(() => useStore.getState().commitMk(), mk.parent, mk.kind === "folder");
   };
 
   const commitRename = (path: string, isDir: boolean) => {

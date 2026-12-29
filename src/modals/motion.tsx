@@ -11,22 +11,22 @@ import { EASE_IN, EASE_OUT, reducedMotion } from "../lib/ui";
 import { withLeaving, type Kept } from "../lib/leaving";
 
 /**
- * 대화상자들이 함께 쓰는 움직임 조각 — 단계 넘기기 · 다시 재생 · Esc 지키기 · 나가는 줄.
+ * 대화상자들이 함께 쓰는 움직임 조각 — 단계 넘기기 · Esc 지키기 · 나가는 줄.
  *
  * 시간과 곡선은 모션 시스템(`global.css` 의 `--m-*` · `--e-*`) 그대로다. JS 로 돌리는 것은 동작 줄이기
  * (`reducedMotion`)를 보고 건너뛴다.
  */
 
-/** 단계 넘기기의 거리(디자인 Iwms 보드). */
+/** 단계 넘기기의 거리. */
 const SHIFT = 32;
 
 /**
  * 단계가 앞으로 갔는지(+1) 뒤로 갔는지(-1) — 렌더 중에 셈해 두고, 나가는 칸이 사라지는 순간(정리 함수)에
- * 읽는다. `initial` 은 처음 그릴 때의 방향이다(다른 대화상자에서 넘어온 경우).
+ * 읽는다. 처음 그릴 때는 0 이다(움직이지 않는다).
  */
-export function useStepDir(step: number, initial = 0): { current: number } {
+export function useStepDir(step: number): { current: number } {
   const last = useRef(step);
-  const dir = useRef(initial);
+  const dir = useRef(0);
   if (last.current !== step) {
     dir.current = Math.sign(step - last.current);
     last.current = step;
@@ -118,20 +118,6 @@ export function SlidePane({
       {children}
     </div>
   );
-}
-
-/**
- * `seq` 가 바뀔 때마다 그 클래스의 애니메이션을 처음부터 다시 돌린다 — 요소를 다시 만들지 않으므로 값 ·
- * 포커스가 그대로다. 그 요소에는 React 의 `className` 을 주지 않는다(덮어쓰인다).
- */
-export function useReplay(ref: RefObject<HTMLElement | null>, seq: number, cls: string): void {
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el || !seq) return;
-    el.classList.remove(cls);
-    void el.offsetWidth;
-    el.classList.add(cls);
-  }, [ref, seq, cls]);
 }
 
 /** 첫 Esc 가 경고로 남아 있는 시간 — 이 안에 한 번 더 누르면 닫힌다. */

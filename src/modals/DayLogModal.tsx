@@ -1,25 +1,29 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { flushSync } from "react-dom";
 import { Box, CheckMark, Collapse, Input, Notice, TextArea, reducedMotion } from "../lib/ui";
 import { TOAST } from "../lib/design";
 import * as api from "../lib/api";
 import { replaceEntry, upsertEntry, type DayEntry } from "../lib/daylog";
 import { shortStamp, today } from "../lib/format";
-import * as iwmsApi from "../lib/iwms/api";
-import { markMap, pushesByEntry, withMark } from "../lib/iwms/marks";
-import type { IwmsMark, IwmsPush, Price } from "../lib/iwms/types";
-import IwmsPriceSwitch from "../components/IwmsPriceSwitch";
-import { liveHandoff, useIwms } from "../store/iwmsStore";
+import {
+  PRICES,
+  PRICE_LABEL,
+  categoryView,
+  draftOf,
+  fmtMinutes,
+  isDecided,
+  totalsOf,
+  workLabel,
+  workOf,
+  type WorkDraft,
+  type WorkTotals,
+} from "../lib/worklog";
+import WorkFields from "../components/WorkFields";
 import { useStore } from "../store/useStore";
 import { useInline } from "../store/inlineStore";
-import { leadMap } from "../lib/inline";
-import { GhostButton, Modal, ModalFooter, PrimaryButton, inputFocus, inputStyle } from "./Modal";
-import { SlidePane } from "./motion";
+import { useWorklog } from "../store/worklogStore";
+import { GhostButton, Modal, ModalFooter, PrimaryButton, inputFocus, inputStyle, pressKeys } from "./Modal";
 
 const WEEKDAY = ["일", "월", "화", "수", "목", "금", "토"];
-
-/** 이 판의 크기 — i-WMS 로 넘어가면 그쪽 판이 이 크기에서 자란다(`ModalHandoff`). */
-const SIZE = { width: 820, height: 540 };
 
 /** `2026-09-11` → `09-11 (목)`. 연도는 왼쪽 목록이 이미 최신순이라 줄마다 되풀이하지 않는다. */
 function dayLabel(day: string): string {
@@ -72,6 +76,9 @@ let onRemoved: ((id: number, done: () => void) => Promise<void>) | null = null;
  *
  * **과거도 제한 없이 고친다.** 빠뜨린 일을 나중에 적어 넣는 것이 이 기록의 주된 쓸 일이라,
  * 오늘만 쓸 수 있게 하면 도크와 다를 바가 없어진다.
+ *
+ * 줄마다 **카테고리 · 수행시간**을 칩으로 보이고, 눌러서 그 자리에서 정한다(`WorkFields`). 등록할 때 미룬 줄은
+ * `미정` 으로 남고 아래 합계가 몇 건 남았는지 센다.
  */
 export default function DayLogModal() {
   const day = useStore((s) => s.dayLogOpen);
@@ -84,18 +91,10 @@ function DayLogView({ day }: { day: string }) {
   useGone();
   const vault = s.settings.vault;
 
-  /** i-WMS 에서 돌아왔다 — 바탕을 다시 흐리지 않고 그 판의 크기에서 줄어들며, 본문은 왼쪽에서 들어온다. */
-  const [handoff] = useState(() => liveHandoff(useIwms.getState().handoff));
+  const categories = useWorklog((x) => x.categories);
   useEffect(() => {
-    if (useIwms.getState().handoff) useIwms.setState({ handoff: null });
-    // 묶기 설정(`splitTemplates`)을 알아야 줄마다의 대가 구분을 바르게 보인다.
-    if (!useIwms.getState().settings) void useIwms.getState().load();
+    void useWorklog.getState().load();
   }, []);
-  const dir = useRef(handoff ? -1 : 0);
-  /** 방금 i-WMS 에 넣은 줄 — 그 줄의 `i-WMS ✓` 칩이 튄다. */
-  const [popped] = useState(() => new Set(handoff?.pushed ?? []));
-  /** i-WMS 로 넘기는 중 — 이 판은 잔상 없이 사라지고 저쪽이 이어 받는다. */
-  const [passing, setPassing] = useState(false);
 
   const [days, setDays] = useState<api.DaySummary[]>([]);
   const [entries, setEntries] = useState<DayEntry[]>([]);
@@ -105,12 +104,11 @@ function DayLogView({ day }: { day: string }) {
   const [err, setErr] = useState("");
   /** 펼쳐서 내용을 보고 있는 줄. 한 번에 하나다. */
   const [open, setOpen] = useState<number | null>(null);
+  /** 카테고리 · 수행시간을 고치고 있는 줄. 한 번에 하나다. */
+  const [working, setWorking] = useState<number | null>(null);
   const [adding, setAdding] = useState<{ title: string; body: string } | null>(null);
   /** 방금 적어 넣은 줄 — 한 번 빛난다. */
   const [fresh, setFresh] = useState<number | null>(null);
-  /** i-WMS 업무량 입력 — 줄마다 고른 대가 구분과 이미 넣은 행(`docs/IWMS-ROADMAP.md`). */
-  const [marks, setMarks] = useState<IwmsMark[]>([]);
-  const [pushes, setPushes] = useState<IwmsPush[]>([]);
   const loadSeq = useRef(0);
   const addRef = useRef<HTMLDivElement | null>(null);
 
@@ -128,23 +126,15 @@ function DayLogView({ day }: { day: string }) {
     }
   }, [readDays]);
 
-  /**
-   * 그 날짜의 기록과 i-WMS 표시를 함께 읽어 **함께** 바꾼다 — 따로 바꾸면 대가 구분이 잠깐 "–" 로 돌아갔다가
-   * 다시 켜진다. 날짜를 빠르게 옮겨 다니면 늦게 온 옛 날짜의 답은 버린다.
-   * i-WMS 표시는 곁가지다 — 못 읽어도 기록 화면은 그대로 쓸 수 있어야 하므로 실패는 빈 목록으로 접는다.
-   */
+  /** 그 날짜의 기록을 읽는다. 날짜를 빠르게 옮겨 다니면 늦게 온 옛 날짜의 답은 버린다. */
   const load = useCallback(
     async (target: string) => {
       const my = ++loadSeq.current;
       setLoading(true);
-      const [rows, m, p] = await Promise.all([
-        api.dayEntries(vault, target).then(
-          (r) => ({ r }),
-          (e: unknown) => ({ e }),
-        ),
-        iwmsApi.iwmsMarks(vault, target).catch(() => [] as IwmsMark[]),
-        iwmsApi.iwmsPushes(target).catch(() => [] as IwmsPush[]),
-      ]);
+      const rows = await api.dayEntries(vault, target).then(
+        (r) => ({ r }),
+        (e: unknown) => ({ e }),
+      );
       if (my !== loadSeq.current) return;
       if ("r" in rows) {
         setEntries(rows.r);
@@ -153,8 +143,6 @@ function DayLogView({ day }: { day: string }) {
         setEntries([]);
         setErr(api.errMessage(rows.e));
       }
-      setMarks(m);
-      setPushes(p);
       setShownDay(target);
       setLoading(false);
     },
@@ -164,6 +152,7 @@ function DayLogView({ day }: { day: string }) {
   // 열릴 때와 날짜를 바꿀 때 읽는다. 옛 목록은 새 목록이 올 때까지 흐리게 남긴다.
   useEffect(() => {
     setOpen(null);
+    setWorking(null);
     setAdding(null);
     void reloadDays();
     void load(day);
@@ -195,31 +184,8 @@ function DayLogView({ day }: { day: string }) {
   const hidden = (id: number) => gone.has(id) && !inDock(id);
   const visible = entries.filter((e) => !hidden(e.id));
   const goneOn = (d: string) => [...gone].filter(([id, g]) => g === d && !inDock(id)).length;
-  const priceOf = markMap(marks);
-  const pushedOf = pushesByEntry(pushes);
-  /**
-   * 같은 날 같은 인라인 템플릿의 기록은 i-WMS 에 한 행으로 간다 — 대가 구분 · 입력 이력은 대표 줄(가장 먼저
-   * 남긴 줄)에 붙고, 묶인 줄은 모두 그 값을 보인다. 어느 줄에서 골라도 대표 줄에 적힌다.
-   */
-  const splitIds = useIwms((x) => x.settings?.splitTemplates);
-  const split = new Set(splitIds ?? []);
-  const lead = leadMap(visible, inlineTemplates, split);
-  const leadOf = (id: number) => lead.get(id) ?? id;
-  /**
-   * i-WMS 검토에서 [나누기] 로 바꾼 템플릿의 줄은 줄마다 i-WMS 행이다 — 자기 대가 구분이 없으면 묶었을 때의 대표 줄 것을
-   * 물려받고, 자기 입력 이력이 없으면 묶음으로 넣은 이력을 보인다(`targetsFor` 와 같은 규칙).
-   */
-  const joined = leadMap(visible, inlineTemplates);
-  const priceFor = (id: number) => priceOf.get(leadOf(id)) ?? priceOf.get(joined.get(id) ?? id) ?? null;
-  const pushedFor = (id: number) => {
-    const own = pushedOf.get(leadOf(id)) ?? [];
-    return own.length ? own : (pushedOf.get(joined.get(id) ?? id) ?? []);
-  };
-  const groupSize = new Map<number, number>();
-  for (const id of lead.values()) groupSize.set(id, (groupSize.get(id) ?? 0) + 1);
   const tplName = (id: string | null | undefined) => (id ? inlineTemplates.find((t) => t.id === id)?.name : undefined);
-  /** 대가 구분을 고른 i-WMS 행 — 지금 보이는 줄만 센다(지운 줄의 선택은 이미 빠져 있다). */
-  const marked = new Set(visible.filter((e) => priceFor(e.id)).map((e) => leadOf(e.id))).size;
+  const totals = totalsOf(visible, categories);
   /** 다른 날짜를 읽는 중 — 옛 목록을 흐리게 두고 누르지 못하게 한다. */
   const stale = loading && shownDay !== day;
   // 오늘 수는 도크가 원본이다 — 되돌리기를 기다리는 줄은 이미 빠져 있다.
@@ -237,15 +203,14 @@ function DayLogView({ day }: { day: string }) {
     else st.set({ dayLog: replaceEntry(st.dayLog, row) });
   };
 
-  /** 실패는 다시 던진다 — 스위치가 원래 칸으로 돌아가며 흔들린다. */
-  const setPrice = async (id: number, price: Price | null) => {
-    try {
-      await iwmsApi.setIwmsMark(id, price);
-      setMarks((prev) => withMark(prev, id, price));
-    } catch (e) {
-      setErr(api.errMessage(e));
-      throw e;
-    }
+  /** 줄의 카테고리 · 수행시간을 적는다. 바뀐 것이 없으면 아무것도 쓰지 않는다(분 칸을 그냥 지나간 경우). */
+  const setWork = async (e: DayEntry, draft: WorkDraft): Promise<boolean> => {
+    const next = workOf(draft, categories, e.work);
+    if ((next?.categoryId ?? null) === (e.work?.categoryId ?? null) && (next?.minutes ?? null) === (e.work?.minutes ?? null)) return true;
+    const row = await useWorklog.getState().setWork(e.id, next);
+    if (!row) return false;
+    setEntries((prev) => prev.map((x) => (x.id === row.id ? row : x)));
+    return true;
   };
 
   /**
@@ -255,6 +220,7 @@ function DayLogView({ day }: { day: string }) {
    */
   const remove = (e: DayEntry) => {
     if (open === e.id) setOpen(null);
+    if (working === e.id) setWorking(null);
     markGone(e.id, e.day);
     if (inDock(e.id)) {
       s.dropEntry(e.id, { undo: true });
@@ -297,21 +263,8 @@ function DayLogView({ day }: { day: string }) {
     }
   };
 
-  /** i-WMS 로 — 이 판은 잔상 없이 사라지고(`exit={false}`) 저쪽 판이 이 크기에서 자란다. */
-  const toPush = () => {
-    flushSync(() => setPassing(true));
-    useIwms.getState().openPush(day, SIZE);
-  };
-
   return (
-    <Modal
-      width={SIZE.width}
-      zIndex={72}
-      onClose={close}
-      panelStyle={{ height: SIZE.height }}
-      exit={!passing}
-      handoff={handoff}
-    >
+    <Modal width={820} zIndex={72} onClose={close} panelStyle={{ height: 540 }}>
       <div
         style={{
           flex: "0 0 40px",
@@ -336,7 +289,7 @@ function DayLogView({ day }: { day: string }) {
       </div>
 
       <div style={{ flex: "1 1 auto", minHeight: 0, position: "relative", overflow: "hidden", display: "flex" }}>
-        <SlidePane dir={dir} style={{ flex: "1 1 auto", minWidth: 0, minHeight: 0, display: "flex" }}>
+        <div style={{ flex: "1 1 auto", minWidth: 0, minHeight: 0, display: "flex" }}>
           {/* -- 왼쪽: 날짜 목록 ------------------------------------------------ */}
           <div
             style={{
@@ -410,16 +363,12 @@ function DayLogView({ day }: { day: string }) {
                 <EntryRow
                   key={e.id}
                   entry={e}
-                  price={priceFor(e.id)}
-                  pushed={pushedFor(e.id)}
-                  inlineLabel={
-                    tplName(e.tplId)
-                      ? `${tplName(e.tplId)}${(groupSize.get(leadOf(e.id)) ?? 1) > 1 ? ` · ${groupSize.get(leadOf(e.id))}건 묶음` : ""}`
-                      : undefined
-                  }
-                  pop={popped.has(e.id)}
+                  inlineLabel={tplName(e.tplId)}
                   fresh={fresh === e.id}
-                  onPrice={(p) => setPrice(leadOf(e.id), p)}
+                  working={working === e.id}
+                  onWorkToggle={() => setWorking(working === e.id ? null : e.id)}
+                  onWork={(d) => setWork(e, d)}
+                  onLeave={close}
                   open={open === e.id}
                   onToggle={() => setOpen(open === e.id ? null : e.id)}
                   onRemove={() => remove(e)}
@@ -480,15 +429,15 @@ function DayLogView({ day }: { day: string }) {
                 </div>
               )}
             </div>
+            {visible.length > 0 && <Totals t={totals} />}
           </div>
-        </SlidePane>
+        </div>
       </div>
 
       <ModalFooter>
         <GhostButton onClick={() => setAdding({ title: "", body: "" })}>＋ 항목 추가</GhostButton>
         <span style={{ fontSize: 11, color: "#6a665e" }}>{visible.length}건 · 제목을 누르면 내용이 열립니다</span>
         <div style={{ flex: 1 }} />
-        {marked > 0 && <GhostButton onClick={toPush}>i-WMS 업무량 입력… ({marked})</GhostButton>}
         <PrimaryButton onClick={close}>닫기</PrimaryButton>
       </ModalFooter>
     </Modal>
@@ -586,11 +535,11 @@ function DayRow({
  */
 function EntryRow({
   entry,
-  price,
-  pushed,
-  pop,
   fresh,
-  onPrice,
+  working,
+  onWorkToggle,
+  onWork,
+  onLeave,
   open,
   onToggle,
   onRemove,
@@ -599,17 +548,17 @@ function EntryRow({
   inlineLabel,
 }: {
   entry: DayEntry;
-  /** 인라인 템플릿으로 남긴 줄의 표시(템플릿 이름 · 묶음 건수). */
+  /** 인라인 템플릿으로 남긴 줄의 표시(템플릿 이름). */
   inlineLabel?: string;
-  /** i-WMS 대가 구분. `null` = 입력 안 함. */
-  price: Price | null;
-  /** 이 줄로 i-WMS 에 넣은 행(되돌리지 않은 것). */
-  pushed: IwmsPush[];
-  /** 방금 i-WMS 에 넣은 줄 — 칩이 튀며 나타난다. */
-  pop: boolean;
   /** 방금 적어 넣은 줄 — 한 번 빛난다. */
   fresh: boolean;
-  onPrice: (next: Price | null) => Promise<void>;
+  /** 카테고리 · 수행시간 칸이 열려 있다. */
+  working: boolean;
+  onWorkToggle: () => void;
+  /** 적었으면 `true`. */
+  onWork: (draft: WorkDraft) => Promise<boolean>;
+  /** 카테고리를 만들러 설정으로 간다 — 이 팝업을 닫는다. */
+  onLeave: () => void;
   open: boolean;
   onToggle: () => void;
   onRemove: () => void;
@@ -720,7 +669,7 @@ function EntryRow({
               lineHeight: "15px",
               flex: "0 0 auto",
             }}
-            title={inlineLabel ? "인라인 템플릿 기록 — i-WMS 에는 같은 템플릿끼리 한 행으로 갑니다" : "업무와 연결되지 않은 기록입니다"}
+            title={inlineLabel ? "인라인 템플릿으로 남긴 기록입니다" : "업무와 연결되지 않은 기록입니다"}
           >
             {inlineLabel ?? "메모"}
           </span>
@@ -730,27 +679,7 @@ function EntryRow({
             ●
           </span>
         )}
-        {pushed.length > 0 && (
-          <span
-            className={pop ? "cf-pop" : undefined}
-            style={{
-              display: "inline-block",
-              fontSize: 11,
-              fontWeight: pop ? 600 : 400,
-              color: "#2f7f57",
-              background: "#e9f5ee",
-              borderRadius: 3,
-              padding: "0 4px",
-              lineHeight: "15px",
-              flex: "0 0 auto",
-              whiteSpace: "nowrap",
-            }}
-            title={pushed.map((p) => `${p.ciName} › ${p.task} · ${p.minutes}분\n${p.note}`).join("\n\n")}
-          >
-            i-WMS ✓ {pushed.reduce((n, p) => n + p.minutes, 0)}분
-          </span>
-        )}
-        <IwmsPriceSwitch value={price} onChange={onPrice} label={`${entry.title} 대가 구분`} />
+        <WorkChip entry={entry} on={working} onClick={onWorkToggle} />
         <span style={{ fontSize: 9, color: "#6a665e", flex: "0 0 auto" }}>{open ? "▲" : "▼"}</span>
         <Box
           onClick={(ev) => {
@@ -775,6 +704,10 @@ function EntryRow({
           ✕
         </Box>
       </Box>
+
+      <Collapse open={working}>
+        <WorkEditor key={entry.id} entry={entry} onWork={onWork} onLeave={onLeave} />
+      </Collapse>
 
       <Collapse open={open}>
         <div
@@ -817,6 +750,107 @@ function EntryRow({
           )}
         </div>
       </Collapse>
+    </div>
+  );
+}
+
+/** 줄 끝의 `카테고리 · 시간` 칩 — 눌러서 고친다. 하나라도 정하지 않았으면 점선이다. */
+function WorkChip({ entry, on, onClick }: { entry: DayEntry; on: boolean; onClick: () => void }) {
+  const categories = useWorklog((s) => s.categories);
+  const done = isDecided(entry.work);
+  const c = categoryView(entry.work, categories);
+  const press = (ev: { stopPropagation: () => void }) => {
+    ev.stopPropagation();
+    onClick();
+  };
+  return (
+    <Box
+      role="button"
+      tabIndex={0}
+      aria-expanded={on}
+      aria-label={`${entry.title} — 카테고리 · 수행시간: ${workLabel(entry.work, categories)}`}
+      title={c?.price ? `${PRICE_LABEL[c.price]}${c.group ? ` · ${c.group}` : ""}${c.gone ? " · 지워진 카테고리" : ""}` : "카테고리와 수행시간을 정합니다"}
+      className="cf-focus"
+      onClick={press}
+      onKeyDown={(ev) => {
+        ev.stopPropagation();
+        pressKeys(onClick)(ev);
+      }}
+      style={{
+        flex: "0 1 auto",
+        minWidth: 44,
+        maxWidth: 230,
+        overflow: "hidden",
+        scrollbarGutter: "auto",
+        textOverflow: "ellipsis",
+        whiteSpace: "nowrap",
+        textAlign: "center",
+        fontSize: 11,
+        lineHeight: "17px",
+        padding: "0 7px",
+        borderRadius: 4,
+        cursor: "pointer",
+        color: done ? "#2f5cbb" : "#6a665e",
+        background: done ? "#eef3fd" : "#fff",
+        border: `1px ${done || on ? "solid" : "dashed"} ${on ? "#3a6fd8" : done ? "#d9e4fa" : "#cfcabf"}`,
+      }}
+      hover={{ border: `1px ${done || on ? "solid" : "dashed"} #3a6fd8` }}
+    >
+      {workLabel(entry.work, categories)}
+    </Box>
+  );
+}
+
+/** 칩을 누르면 줄 아래에 열리는 칸 — 고르는 즉시 저장한다. */
+function WorkEditor({ entry, onWork, onLeave }: { entry: DayEntry; onWork: (draft: WorkDraft) => Promise<boolean>; onLeave: () => void }) {
+  const [draft, setDraft] = useState<WorkDraft>(() => draftOf(entry.work));
+  // 다른 자리에서 고친 값도 따라간다.
+  useEffect(() => setDraft(draftOf(entry.work)), [entry.work]);
+  const commit = async (next: WorkDraft) => {
+    if (!(await onWork(next))) setDraft(draftOf(entry.work));
+  };
+  return (
+    <div style={{ padding: "9px 12px 11px 52px", background: "#f7f5f1" }}>
+      <WorkFields value={draft} prev={entry.work} onChange={setDraft} onCommit={(d) => void commit(d)} onLeave={onLeave} autoFocus />
+    </div>
+  );
+}
+
+/** 하루의 합계 — 시간, 대가 구분별, 카테고리별, 아직 정하지 않은 건수. */
+function Totals({ t }: { t: WorkTotals }) {
+  const dot = <span style={{ color: "#d5d0c6" }}>·</span>;
+  return (
+    <div
+      style={{
+        flex: "0 0 auto",
+        borderTop: "1px solid #e6e2da",
+        background: "#fdfcfa",
+        padding: "7px 12px",
+        fontSize: 11.5,
+        lineHeight: 1.7,
+        color: "#6a665e",
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "baseline", gap: 7, flexWrap: "wrap" }}>
+        <span style={{ fontWeight: 600, color: "#23211e" }}>합계 {t.minutes ? fmtMinutes(t.minutes) : "—"}</span>
+        {PRICES.filter((p) => t.byPrice[p] > 0).map((p) => (
+          <span key={p} style={{ display: "inline-flex", gap: 7 }}>
+            {dot}
+            {PRICE_LABEL[p]} {fmtMinutes(t.byPrice[p])}
+          </span>
+        ))}
+        <span style={{ flex: 1 }} />
+        {t.pending > 0 && <span style={{ color: "#8f5d17" }}>미정 {t.pending}건</span>}
+      </div>
+      {t.byCategory.length > 0 && (
+        <div style={{ display: "flex", gap: "0 12px", flexWrap: "wrap", maxHeight: 40, overflowY: "auto" }}>
+          {t.byCategory.map((c) => (
+            <span key={c.id || "none"} style={{ whiteSpace: "nowrap" }}>
+              {c.name} <span style={{ color: "#3a3630" }}>{c.minutes ? fmtMinutes(c.minutes) : "시간 미정"}</span>
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

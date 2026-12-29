@@ -12,10 +12,10 @@ import {
   type InlineStats,
   type InlineTemplate,
 } from "../lib/inline";
-import { PRICE_LABEL, categoryKey } from "../lib/iwms/types";
+import { PRICE_LABEL, categoryGroups, mappedCategory } from "../lib/worklog";
 import { scheduleLedgers, useInline } from "../store/inlineStore";
-import { useIwms } from "../store/iwmsStore";
 import { useStore } from "../store/useStore";
+import { useWorklog } from "../store/worklogStore";
 
 const card = { border: "1px solid #e6e2da", borderRadius: 7, background: "#fff" } as const;
 const field = {
@@ -92,7 +92,7 @@ function Weeks({ weeks }: { weeks: number[] }) {
  * 인라인 템플릿 — 값만 바뀌는 짧은 일을 업무 · 문서 없이 한 줄로 기록하고 건수를 쌓는다.
  *
  * 여기서 문장 패턴을 만들고 고친다. 기록은 사이드바 "오늘의 한일" 의 ＋(또는 `/`)에서 칸만 채워 남긴다.
- * 남긴 기록은 오늘의 한일 줄이 되고(i-WMS 에는 템플릿 · 날짜별 한 행으로 묶여 간다), 위키에는 템플릿마다
+ * 남긴 기록은 오늘의 한일 줄이 되고(카테고리 · 건당 분이 함께 적힌다), 위키에는 템플릿마다
  * 기록 대장 페이지가 생겨 위키 검색으로 값("test1.com")을 찾을 수 있다.
  */
 export default function InlineTemplates() {
@@ -106,8 +106,7 @@ export default function InlineTemplates() {
   useEffect(() => {
     void inl.load();
     void inl.refreshCounts();
-    // 카드의 "i-WMS 카테고리 고정" 표시용 — 아직 읽지 않았으면 읽는다.
-    if (!useIwms.getState().settings) void useIwms.getState().load();
+    void useWorklog.getState().load();
     // 처음 열 때 한 번 — 다른 날 팝업에서 지운 기록까지 건수에 맞춘다.
   }, []);
 
@@ -286,10 +285,8 @@ function TemplateCard({
   onEdit: () => void;
 }) {
   const inl = useInline();
-  // `?? []` 는 셀렉터 밖에서 — 셀렉터가 부를 때마다 새 배열을 돌려주면 zustand 5(useSyncExternalStore)가
-  // 값이 바뀐 줄 알고 끝없이 다시 그려 화면이 하얗게 멈춘다(i-WMS 설정을 아직 읽지 않았을 때).
-  const designated = useIwms((s) => s.settings?.categories) ?? [];
-  const iwms = t.iwmsKey ? designated.find((d) => categoryKey(d) === t.iwmsKey) : undefined;
+  const categories = useWorklog((s) => s.categories);
+  const work = (t.workCategory && categories.find((c) => c.id === t.workCategory)) || mappedCategory(t.category, categories);
   return (
     <div className="cf-enter" style={{ ...card, animationDelay: `${Math.min(index, 8) * 35}ms` }}>
       <div style={{ display: "flex", alignItems: "center", gap: 14, padding: "11px 14px" }}>
@@ -298,7 +295,7 @@ function TemplateCard({
             <span style={{ fontSize: 13.5, fontWeight: 600 }}>{t.name}</span>
             {t.category && <span style={{ fontSize: 11, color: TEXT.sub }}>{t.category}</span>}
             <span style={{ fontSize: 11, color: TEXT.hint }}>
-              건당 {t.minutes}분{iwms ? ` · i-WMS ${iwms.task}(${PRICE_LABEL[iwms.priceType as "O" | "N"] ?? iwms.priceType})` : ""}
+              건당 {t.minutes}분{work ? ` · ${work.name}(${PRICE_LABEL[work.price]})` : ""}
             </span>
           </div>
           <div style={{ fontSize: 12, color: TEXT.body, marginTop: 3 }}>
@@ -426,10 +423,7 @@ function Editor({
   const [t, setT] = useState<InlineTemplate>(initial);
   const [busy, setBusy] = useState(false);
   const tasks = useStore((s) => s.tasks);
-  const iw = useIwms();
-  useEffect(() => {
-    if (!iw.settings) void iw.load().catch(() => {});
-  }, []);
+  const works = useWorklog((s) => s.categories);
   const categories = useMemo(
     () => [...new Set(tasks.map((x) => x.category).filter((c): c is string => !!c))].sort(),
     [tasks],
@@ -439,7 +433,7 @@ function Editor({
     fields.map((f) => [f.name, f.type === "choice" ? (f.options[0] ?? "") : f.type === "ip" ? "1.2.3.4" : f.type === "url" ? "test1.com" : f.type === "number" ? "3" : f.name]),
   );
   const ok = t.name.trim() && t.pattern.trim();
-  const designated = iw.settings?.categories ?? [];
+  const mapped = mappedCategory(t.category, works);
   const set = (patch: Partial<InlineTemplate>) => setT((cur) => ({ ...cur, ...patch }));
 
   return (
@@ -503,17 +497,21 @@ function Editor({
           </datalist>
         </div>
         <div>
-          <div style={label}>i-WMS 카테고리 고정 (선택)</div>
+          <div style={label}>업무량 카테고리 (선택)</div>
           <select
-            value={t.iwmsKey ?? ""}
-            onChange={(e) => set({ iwmsKey: e.target.value || null })}
+            value={works.some((c) => c.id === t.workCategory) ? t.workCategory! : ""}
+            onChange={(e) => set({ workCategory: e.target.value || null })}
             style={{ ...field, padding: "0 6px", cursor: "pointer" }}
           >
-            <option value="">고정하지 않음 — 카테고리 매핑 · AI 가 고름</option>
-            {designated.map((d) => (
-              <option key={categoryKey(d)} value={categoryKey(d)}>
-                [{PRICE_LABEL[d.priceType as "O" | "N"] ?? d.priceType}] {d.ciName} · {d.task}
-              </option>
+            <option value="">{mapped ? `고정하지 않음 — 왼쪽 카테고리에 따라 ${mapped.name}` : "고정하지 않음 — 미정으로 기록"}</option>
+            {categoryGroups(works).map((g) => (
+              <optgroup key={g.label} label={g.label}>
+                {g.items.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
         </div>
@@ -532,7 +530,7 @@ function Editor({
         </div>
       </div>
       <div style={{ ...hint, marginTop: 6 }}>
-        i-WMS 업무량 입력에서는 같은 날 같은 템플릿의 기록을 한 행으로 묶고, 분은 건당 분 × 건수를 기준으로 잡습니다.
+        기록할 때마다 이 업무량 카테고리와 건당 분이 오늘의 한일에 함께 적힙니다. 한 건씩 달라지면 오늘의 한일에서 고칩니다.
       </div>
       <div style={{ display: "flex", gap: 6, marginTop: 12, justifyContent: "flex-end" }}>
         <ActionLink text="취소" onClick={onClose} />

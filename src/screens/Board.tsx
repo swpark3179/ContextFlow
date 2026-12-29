@@ -125,7 +125,7 @@ import { subLineTitle, type DayEntry } from "../lib/daylog";
 import { AI, TEXT, normalizeStatus, statusOf, TOAST } from "../lib/design";
 import { joinPath, nowStamp, today } from "../lib/format";
 import type { ClipImage } from "../lib/images";
-import { parsePattern } from "../lib/inline";
+import { parsePattern, render } from "../lib/inline";
 import { AiSignal, Box, Input, Popover, reducedMotion } from "../lib/ui";
 import { applyPlan, arrangeInput, arrangeRound, arrangeSummary, fixPlan, unitTargets } from "../lib/boardLayout";
 import { ARRANGE_SPAN, GLOW_MS, frameAt, fxAt, motionPlan, type ArrangeFx, type Ghost, type MotionOptions } from "../lib/boardMotion";
@@ -137,9 +137,12 @@ import { reviewBoard, useReview, type ReviewBoardBridge } from "../store/reviewS
 import { openLearn, useLearn } from "../store/learnStore";
 import { InlineCard, activeMemoEditor, boldInTextarea, type RegState } from "../components/BoardCards";
 import { InlineDetailModal, InlineTip } from "../components/BoardInline";
+import { NO_WORK, draftOf, mappedCategory, templateDraft, workLabel, workOf, type DayWork, type WorkDraft } from "../lib/worklog";
+import RegisterTodayModal from "../modals/RegisterTodayModal";
 import BoardMenu, { type BoardMenuActions, type BoardMenuAt } from "../components/BoardMenu";
 import CategoryPicker from "../components/CategoryPicker";
 import { useInline } from "../store/inlineStore";
+import { useWorklog } from "../store/worklogStore";
 import {
   emptyNewTask,
   isArchived,
@@ -244,6 +247,15 @@ export default function Board() {
   const [infoTick, setInfoTick] = useState(0);
   /** 상세 입력 대화상자를 연 인라인 카드 — 등록하려고 열었으면 `register`. */
   const [detail, setDetail] = useState<{ id: string; register: boolean } | null>(null);
+  /** 오늘의 한일 등록 팝업 — `save` 가 정한 값으로 실제 등록(또는 고치기)을 한다. */
+  const [regAsk, setRegAsk] = useState<{
+    title: string;
+    body?: string;
+    initial: WorkDraft;
+    prev?: DayWork | null;
+    edit?: boolean;
+    save: (work: WorkDraft) => Promise<boolean>;
+  } | null>(null);
   /** 숨긴 목록 패널. */
   const [hiddenOpen, setHiddenOpen] = useState(false);
   /** 보드에 없는 카테고리 패널 — 숨긴 목록과 같은 자리라 하나만 연다. */
@@ -513,7 +525,7 @@ export default function Board() {
     const m = new Map<string, RegState>();
     const mk = (row: DayEntry | undefined, past: string | null | undefined): RegState => {
       if (!s.ready) return { kind: "loading" };
-      if (row) return { kind: "today", entry: row.id, at: row.at, past: past ?? null };
+      if (row) return { kind: "today", entry: row.id, at: row.at, past: past ?? null, work: row.work ?? null };
       if (past === undefined) return { kind: "loading" };
       return past ? { kind: "past", day: past } : { kind: "none" };
     };
@@ -1127,7 +1139,7 @@ export default function Board() {
    * 상세 입력 저장 — 카드에 적는다. 오늘 등록한 카드면 오늘의 같은 줄도 고치고, `log` 면(그리고 오늘 줄이 없으면) 오늘
    * 날짜로 새로 남긴다. 지난 날의 줄은 건드리지 않는다.
    */
-  const saveInline = async (id: string, vals: Record<string, string>, note: string, log: boolean): Promise<boolean> => {
+  const saveInline = async (id: string, vals: Record<string, string>, note: string, log: boolean, work: WorkDraft): Promise<boolean> => {
     const node = docRef.current?.nodes.find((n) => n.id === id);
     const data = node && inlineOf(node);
     const tpl = data && useInline.getState().templates.find((t) => t.id === data.tpl);
@@ -1138,11 +1150,11 @@ export default function Board() {
     if (r?.kind === "today") {
       const res = await inl.edit(r.entry, tpl.id, vals, note);
       if (res === null) return false;
-      if (res !== "gone") row = res;
+      if (res !== "gone") row = await applyWork(res, work);
       else if (!log) s.toast("오늘의 기록이 지워져 있었습니다", "카드에만 적었습니다 — 우클릭으로 다시 등록합니다", TOAST.warn);
     }
     if (!row && log) {
-      row = await inl.record(tpl.id, vals, { body: note });
+      row = await inl.record(tpl.id, vals, { body: note, work });
       if (!row) return false;
     }
     const done = row;
@@ -1156,8 +1168,16 @@ export default function Board() {
   /** 카드에 오늘의 한일 링크를 단다 — 되돌리기 판 전체에(되돌리기가 링크를 끊으면 다시 등록이 두 줄이 된다). */
   const linkLog = (id: string, row: DayEntry) => patchEverywhere(id, (n) => withLog(n, { day: row.day, entry: row.id }));
 
-  const registered = (title: string, row: DayEntry, body?: string) =>
-    s.toast("오늘의 한일에 등록했습니다", body ? `${title} — 나머지는 내용으로` : title, TOAST.ok, {
+  /** 줄에 카테고리 · 수행시간을 적는다. 못 적어도 등록은 그대로다 — `setWork` 가 알리고, 나중에 다시 정한다. */
+  const applyWork = async (row: DayEntry, draft: WorkDraft): Promise<DayEntry> => {
+    const w = useWorklog.getState();
+    const next = workOf(draft, w.categories, row.work);
+    const same = (next?.categoryId ?? null) === (row.work?.categoryId ?? null) && (next?.minutes ?? null) === (row.work?.minutes ?? null);
+    return same ? row : ((await w.setWork(row.id, next)) ?? row);
+  };
+
+  const registered = (title: string, row: DayEntry) =>
+    s.toast("오늘의 한일에 등록했습니다", `${title} · ${workLabel(row.work, useWorklog.getState().categories)}`, TOAST.ok, {
       action: { label: "되돌리기", run: () => useStore.getState().dropEntry(row.id) },
     });
 
@@ -1165,19 +1185,32 @@ export default function Board() {
    * [오늘의 한일로 등록] — 업무 · 서브업무는 그 업무 폴더에 이어진 줄(서브업무는 `업무 › 서브` 줄 따로), 메모 · 체크리스트는
    * 자유 줄(첫 줄 · 제목이 제목, 나머지가 내용), 인라인 카드는 인라인 기록(빈 칸이 있으면 상세 입력을 등록으로 연다).
    * 메모 · 체크리스트 · 인라인 카드는 그 줄을 링크로 든다.
+   *
+   * 어느 카드든 팝업에서 카테고리 · 수행시간을 정한 뒤에(또는 미룬 뒤에) 남긴다 — [취소] 면 아무것도 남지 않는다.
+   * 업무는 업무 카테고리의 매핑, 인라인 카드는 템플릿의 기본값을 먼저 골라 둔다.
    */
   const regToday = async (id: string, force = false) => {
     const n = docRef.current?.nodes.find((x) => x.id === id);
     const kind = n && loggable(n);
     if (!n || !kind) return;
     const st = useStore.getState();
+    // 기본값은 카테고리를 읽은 뒤에야 고를 수 있다. 못 읽어도 등록은 된다.
+    await useWorklog.getState().load();
+    const cats = useWorklog.getState().categories;
     if (kind === "task" || kind === "sub") {
       const sub = kind === "sub" ? parseSubId(id) : null;
       const t = tasksById.get(sub ? `${TASK_PREFIX}${sub.taskId}` : id);
       if (!t) return;
       const title = sub ? subLineTitle(t.title, subTitle(sub.rel)) : t.title;
-      const row = await st.registerToday(t.folder, title, sub?.rel ?? null);
-      if (row) registered(title, row);
+      setRegAsk({
+        title,
+        initial: { categoryId: mappedCategory(t.category, cats)?.id ?? null, minutes: null },
+        save: async (work) => {
+          const row = await useStore.getState().registerToday(t.folder, title, sub?.rel ?? null);
+          if (row) registered(title, await applyWork(row, work));
+          return !!row;
+        },
+      });
       return;
     }
     if (kind === "inline") {
@@ -1189,8 +1222,16 @@ export default function Board() {
         openDetail(id, true);
         return;
       }
-      const row = await useInline.getState().record(tpl.id, data.vals, { body: data.note });
-      if (row) linkLog(id, row);
+      setRegAsk({
+        title: render(tpl.pattern, data.vals),
+        body: data.note,
+        initial: templateDraft(tpl, cats),
+        save: async (work) => {
+          const row = await useInline.getState().record(tpl.id, data.vals, { body: data.note, work });
+          if (row) linkLog(id, row);
+          return !!row;
+        },
+      });
       return;
     }
     const chk = kind === "check" ? checkOf(n) : null;
@@ -1206,10 +1247,40 @@ export default function Board() {
       });
       return;
     }
-    const row = await st.recordTodayLine(line.title, line.body);
+    setRegAsk({
+      title: line.title,
+      body: line.body,
+      initial: NO_WORK,
+      save: async (work) => {
+        const row = await useStore.getState().recordTodayLine(line.title, line.body);
+        if (!row) return false;
+        linkLog(id, row);
+        registered(line.title, await applyWork(row, work));
+        return true;
+      },
+    });
+  };
+
+  /** [카테고리 · 수행시간…] — 오늘 등록한 줄의 것을 고친다. 등록할 때 미룬 줄 · 업무를 손대 저절로 쌓인 줄이 여기로 온다. */
+  const workToday = (id: string) => {
+    const r = regInfo.get(id);
+    const row = r?.kind === "today" ? useStore.getState().dayLog.entries.find((e) => e.id === r.entry) : undefined;
     if (!row) return;
-    linkLog(id, row);
-    registered(line.title, row, line.body);
+    const n = docRef.current?.nodes.find((x) => x.id === id);
+    const sub = n && loggable(n) === "sub" ? parseSubId(id) : null;
+    const t = tasksById.get(sub ? `${TASK_PREFIX}${sub.taskId}` : id);
+    const cats = useWorklog.getState().categories;
+    setRegAsk({
+      title: row.title,
+      // 아직 아무것도 정하지 않은 업무 줄이면 등록할 때와 같은 기본값에서 시작한다.
+      initial: row.work ? draftOf(row.work) : { categoryId: t ? (mappedCategory(t.category, cats)?.id ?? null) : null, minutes: null },
+      prev: row.work,
+      edit: true,
+      save: async (work) => {
+        const next = workOf(work, useWorklog.getState().categories, row.work);
+        return !!(await useWorklog.getState().setWork(row.id, next));
+      },
+    });
   };
 
   /** [오늘의 한일에서 제거] — 오늘 줄만(6초 되돌리기). 지난 날의 줄은 지우지 않는다. 카드의 링크는 남긴다. */
@@ -1622,6 +1693,7 @@ export default function Board() {
     inlineDetail: (id) => openDetail(id),
     regToday: (id) => void regToday(id),
     unregToday,
+    workToday,
     setDue,
     setDone,
     setTextStyle,
@@ -1657,7 +1729,7 @@ export default function Board() {
   const detailNode = detail ? doc.nodes.find((n) => n.id === detail.id) : undefined;
   const detailData = detailNode ? inlineOf(detailNode) : null;
   const detailTpl = detailData ? tplById.get(detailData.tpl) : undefined;
-  const tipNode = tip && !menuNow && !detail ? doc.nodes.find((n) => n.id === tip.id) : undefined;
+  const tipNode = tip && !menuNow && !detail && !regAsk ? doc.nodes.find((n) => n.id === tip.id) : undefined;
   const tipData = tipNode ? inlineOf(tipNode) : null;
   const selMemos = doc.nodes.filter((n) => selLive.includes(n.id) && isMemo(n));
   const showText = selMemos.length > 0 && selMemos.length === selLive.length;
@@ -2084,9 +2156,23 @@ export default function Board() {
           data={detailData}
           reg={regInfo.get(detail.id) ?? { kind: "none" }}
           register={detail.register}
-          onSave={(vals, note, log) => saveInline(detail.id, vals, note, log)}
+          onSave={(vals, note, log, work) => saveInline(detail.id, vals, note, log, work)}
           onClose={() => {
             setDetail(null);
+            boxRef.current?.focus({ preventScroll: true });
+          }}
+        />
+      )}
+      {regAsk && (
+        <RegisterTodayModal
+          title={regAsk.title}
+          body={regAsk.body}
+          initial={regAsk.initial}
+          prev={regAsk.prev}
+          edit={regAsk.edit}
+          onSave={regAsk.save}
+          onClose={() => {
+            setRegAsk(null);
             boxRef.current?.focus({ preventScroll: true });
           }}
         />

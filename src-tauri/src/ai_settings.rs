@@ -93,14 +93,13 @@ pub struct PromptConfig {
 /// 지점마다 그 요청의 **출력 계약 앞**에 붙는다. 시스템 프롬프트에는 주입하지 않는다 —
 /// 판단의 정체성을 사용자 지침이 통과하면 결과가 왜 기울었는지 추적할 수 없다
 /// (`src/lib/promptPacks.ts` 참조).
-pub const HOOKS: [&str; 12] = [
+pub const HOOKS: [&str; 11] = [
     "recommend.rank",
     "wiki.ingest",
     "wiki.query",
     "wiki.lint",
     "wiki.web",
     "wiki.correct",
-    "iwms.refine",
     "task.guide",
     "task.brief",
     "task.issue",
@@ -112,14 +111,13 @@ pub const HOOKS: [&str; 12] = [
 pub const MAX_PACKS_PER_HOOK: usize = 5;
 
 /// 모델을 고를 수 있는 기능 — 프런트 `AI_FEATURES` 와 1:1. 기능별 기본 슬롯은 프런트가 정한다.
-pub const FEATURES: [&str; 15] = [
+pub const FEATURES: [&str; 14] = [
     "recommend",
     "wiki.ingest",
     "wiki.query",
     "wiki.lint",
     "wiki.web",
     "wiki.correct",
-    "iwms.refine",
     "task.guide",
     "task.brief",
     "task.issue",
@@ -443,7 +441,7 @@ mod tests {
             ..FabrixConfig::default()
         });
         s.set_feature("wiki.ingest", "complex").unwrap();
-        s.set_feature("iwms.refine", GUID_B).unwrap();
+        s.set_feature("task.brief", GUID_B).unwrap();
         save(&root, &s).unwrap();
         assert_eq!(load(&root), s);
     }

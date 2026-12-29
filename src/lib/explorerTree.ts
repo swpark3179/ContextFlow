@@ -2,6 +2,7 @@
  * 탐색기 화면의 순수한 판정들 — 트리를 접힌 폴더째 중첩하기, 드롭 판정, 이름 미리 검사,
  * 방금 생긴 항목 찾기. 컴포넌트에서 떼어 둔 것은 시험하기 위해서다.
  */
+import { BSTORM_EXT } from "./bstorm";
 import { dirname } from "./format";
 import { buildTree, type FileEntry } from "./tree";
 
@@ -130,7 +131,7 @@ export function ghostStatus(mode: DropMode, over: string | null, alt: boolean): 
 }
 
 /**
- * 백엔드(`fsops::rename_path`)가 받는 모양으로 다듬은 이름 — 앞뒤 공백과 끝의 점은 Windows 가
+ * 백엔드(`fsops::clean_name`)가 받는 모양으로 다듬은 이름 — 앞뒤 공백과 끝의 점은 Windows 가
  * 잘라 버리므로 저쪽도 먼저 다듬는다.
  */
 export function normalizeName(raw: string): string {
@@ -148,17 +149,62 @@ export function normalizeName(raw: string): string {
 export function renameProblem(raw: string, path: string, files: FileEntry[]): string | null {
   const name = normalizeName(raw);
   if (!name) return null;
+  return nameProblem(name) ?? (isTaken(name, dirname(path), files, path) ? TAKEN : null);
+}
+
+const TAKEN = "같은 이름이 이미 있습니다 — 덮어쓰지 않습니다";
+
+/** 다듬은 이름 하나가 쓸 수 없는 이유. `fsops::clean_name` 과 짝이다. */
+function nameProblem(name: string): string | null {
   // eslint-disable-next-line no-control-regex
   if (/[\\/:*?"<>|\u0000-\u001f]/.test(name)) return '이름에 \\ / : * ? " < > | 는 쓸 수 없습니다';
   if (name.startsWith(".")) return "점으로 시작하는 이름은 탐색기에 나타나지 않습니다";
-  const parent = dirname(path);
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])\s*(\.|$)/i.test(name)) return "Windows 가 장치 이름으로 쓰는 이름입니다";
+  if (name.length > 255) return "이름이 너무 깁니다 (255자까지)";
+  return null;
+}
+
+/** `parent` 폴더에 같은 이름이 있는가 — 대소문자를 가리지 않는다. `self` 는 자기 자신이라 뺀다. */
+function isTaken(name: string, parent: string, files: FileEntry[], self?: string): boolean {
   const lower = name.toLowerCase();
-  const taken = files.some((f) => {
-    if (f.p === path || dirname(f.p) !== parent) return false;
-    const n = f.p.replace(/\/$/, "").split("/").pop() ?? "";
-    return n.toLowerCase() === lower;
+  return files.some((f) => {
+    if (f.p === self || dirname(f.p) !== parent) return false;
+    return (f.p.replace(/\/$/, "").split("/").pop() ?? "").toLowerCase() === lower;
   });
-  return taken ? "같은 이름이 이미 있습니다 — 덮어쓰지 않습니다" : null;
+}
+
+/** 새로 만들 파일 이름 — 확장자를 적지 않았으면 `.md` 가 붙는다(`fsops::create_file` 의 `has_ext` 와 짝). */
+export function newFileName(name: string): string {
+  const m = /^.+\.([a-z0-9]{1,10})$/i.exec(name);
+  return m && /[a-z]/i.test(m[1]) ? name : `${name}.md`;
+}
+
+/**
+ * 새 파일 · 폴더 · 브레인스토밍을 보내기 전에 걸러 낼 수 있는 거절 사유. `renameProblem` 과 같은 규칙이되
+ * `/` 는 받는다 — `자료/회의록` 처럼 적으면 중간 폴더까지 만든다. 이미 있는 중간 폴더의 이름은 따지지 않는다.
+ * 빈 이름은 취소라 사유가 없다(`null`).
+ */
+export function createProblem(
+  raw: string,
+  parent: string,
+  kind: "file" | "folder" | "bstorm",
+  files: FileEntry[],
+): string | null {
+  const segs = raw.split(/[\\/]/).filter((x) => x.trim());
+  let last = normalizeName(segs.pop() ?? "");
+  let dir = parent;
+  for (const seg of segs) {
+    const kept = files.some((f) => f.dir && f.p === `${dir}${seg}/`);
+    const name = kept ? seg : normalizeName(seg);
+    const problem = kept ? null : name ? nameProblem(name) : "중간 폴더의 이름이 비어 있습니다";
+    if (problem) return problem;
+    dir += `${name}/`;
+  }
+  if (kind === "bstorm" && last.toLowerCase().endsWith(BSTORM_EXT)) last = last.slice(0, -BSTORM_EXT.length).trim();
+  if (!last) return null;
+  if (kind === "bstorm") last += BSTORM_EXT;
+  else if (kind === "file") last = newFileName(last);
+  return nameProblem(last) ?? (isTaken(last, dir, files) ? TAKEN : null);
 }
 
 /**

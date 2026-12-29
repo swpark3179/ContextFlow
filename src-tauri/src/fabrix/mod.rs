@@ -13,7 +13,7 @@
 //!
 //! 예전에 있던 LLM 게이트웨이(api-llm, OpenAI 스타일)와 로컬 CLI(Claude Code · Codex) 연결은 걷어 냈다.
 //! FabriX Chat API 는 tool calling · JSON 모드를 지원하지 않는다 — 이 앱의 기능들은 처음부터 펜스 블록
-//! (```` ```iwms ```` 등)으로 구조를 받으므로 영향이 없다.
+//! (```` ```brief ```` 등)으로 구조를 받으므로 영향이 없다.
 
 pub mod client;
 pub mod config;

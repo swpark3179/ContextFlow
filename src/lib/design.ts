@@ -316,8 +316,12 @@ export function appsFor(ext: string): AppChoice[] {
   return APPS[ext] ?? [{ ...NOTEPAD, d: "기본 앱 · Windows 기본 텍스트 편집기" }];
 }
 
-export function extOf(name: string): string {
-  const parts = name.split(".");
+/**
+ * 파일 이름이나 경로의 확장자(소문자). **마지막 이름에서만** 찾는다 — `v1.2 배포/노트` 의 점은 폴더
+ * 이름의 것이지 확장자가 아니다.
+ */
+export function extOf(path: string): string {
+  const parts = (path.split(/[\\/]/).pop() ?? "").split(".");
   return parts.length > 1 ? (parts.pop() as string).toLowerCase() : "";
 }
 

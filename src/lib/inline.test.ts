@@ -2,28 +2,14 @@ import { describe, expect, it } from "vitest";
 import type { DayEntry } from "./daylog";
 import {
   checkValue,
-  groupInline,
-  leadMap,
   missingFields,
   parsePattern,
   recentValues,
   render,
   statsOf,
-  type InlineTemplate,
 } from "./inline";
 
 const DNS = "DNS 서버에 {도메인:url} 을 {IP:ip} 에 맵핑";
-
-const tpl = (id: string, name: string, pattern = DNS): InlineTemplate => ({
-  id,
-  name,
-  pattern,
-  category: null,
-  iwmsKey: null,
-  minutes: 10,
-  archived: false,
-  sort: 0,
-});
 
 const entry = (id: number, title: string, extra: Partial<DayEntry> = {}): DayEntry => ({
   id,
@@ -89,42 +75,5 @@ describe("최근 값 · 건수", () => {
     expect(s.weeks[7]).toBe(3);
     expect(s.weeks[6]).toBe(4);
     expect(s.weeks.reduce((a, b) => a + b, 0)).toBe(7); // 10-01 은 8주 밖
-  });
-});
-
-describe("i-WMS 묶기", () => {
-  const ts = [tpl("t", "DNS 매핑")];
-
-  it("같은 날 같은 템플릿은 대표 줄(가장 먼저 남긴 줄) 하나로", () => {
-    const es = [
-      entry(9, "DNS 서버에 c.com 을 3.3.3.3 에 맵핑", { tplId: "t" }),
-      entry(8, "회의"),
-      entry(5, "DNS 서버에 a.com 을 1.1.1.1 에 맵핑", { tplId: "t" }),
-      entry(7, "DNS 서버에 b.com 을 2.2.2.2 에 맵핑", { tplId: "t" }),
-    ];
-    const g = groupInline(es, ts);
-    expect(g.map((x) => x.id)).toEqual([5, 8]);
-    expect(g[0]).toMatchObject({ title: "DNS 매핑 3건", members: [5, 7, 9] });
-    expect(g[0]!.body).toBe(
-      "- DNS 서버에 a.com 을 1.1.1.1 에 맵핑\n- DNS 서버에 b.com 을 2.2.2.2 에 맵핑\n- DNS 서버에 c.com 을 3.3.3.3 에 맵핑",
-    );
-    expect(leadMap(es, ts).get(9)).toBe(5);
-    expect(leadMap(es, ts).get(8)).toBe(8);
-  });
-
-  it("한 건 · 템플릿이 사라진 기록은 그대로", () => {
-    const es = [entry(1, "DNS 서버에 a.com 을 1.1.1.1 에 맵핑", { tplId: "t" }), entry(2, "x", { tplId: "gone" }), entry(3, "y", { tplId: "gone" })];
-    expect(groupInline(es, ts).map((x) => x.title)).toEqual(["DNS 서버에 a.com 을 1.1.1.1 에 맵핑", "x", "y"]);
-  });
-});
-
-describe("i-WMS 묶기 — 나누기로 고른 템플릿", () => {
-  it("split 에 든 템플릿은 줄마다 둔다", () => {
-    const ts = [tpl("t", "DNS 매핑"), tpl("u", "방화벽")];
-    const es = [entry(3, "a", { tplId: "t" }), entry(2, "b", { tplId: "u" }), entry(1, "c", { tplId: "t" }), entry(4, "d", { tplId: "u" })];
-    const g = groupInline(es, ts, new Set(["t"]));
-    expect(g.map((x) => x.title)).toEqual(["a", "방화벽 2건", "c"]);
-    expect(leadMap(es, ts, new Set(["t"])).get(3)).toBe(3);
-    expect(leadMap(es, ts, new Set(["t"])).get(4)).toBe(2);
   });
 });
