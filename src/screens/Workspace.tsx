@@ -323,7 +323,8 @@ export default function Workspace() {
             {STATUS_OPTIONS.map(([k, label, hint]) => (
               <Box
                 key={k}
-                onClick={() => void s.setStatus(k)}
+                // 완료는 카테고리 · 수행시간을 먼저 묻는다.
+                onClick={() => void (k === "completed" ? s.askComplete() : s.setStatus(k))}
                 style={{
                   display: "flex",
                   alignItems: "center",

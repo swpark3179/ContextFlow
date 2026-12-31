@@ -56,6 +56,8 @@ import {
 } from "../lib/board";
 import { activeRun, routeRun, useAi } from "./aiStore";
 import { useWiki } from "./wikiStore";
+import { useWorklog } from "./worklogStore";
+import { draftOf, mappedCategory, type DayWork, type WorkDraft } from "../lib/worklog";
 
 /** Mirrors `SNAPSHOT_FILE` in src-tauri/src/vault.rs. */
 const SNAPSHOT_FILE = ".context_snapshot.json";
@@ -759,6 +761,11 @@ interface State {
   /** 완료를 눌러 보관하는 중인 업무 — 상태 배지가 "보관하는 중" 이 되고 메뉴는 곧바로 닫힌다. */
   completing: string;
   /**
+   * 완료하기 전에 카테고리 · 수행시간을 묻는 팝업(`CompleteModal`). `prev` 는 오늘 줄에 이미 적어 둔 값이다.
+   * `null` = 닫힘.
+   */
+  completeAsk: { folder: string; title: string; initial: WorkDraft; prev: DayWork | null } | null;
+  /**
    * 업무 리스트에서 막 빠지는(보관) · 다시 들어오는(되돌리기) 행. 행이 사라지거나 생기는 순간
    * 보관함 도크와의 사이를 날아간다(`Sidebar`). 날아간 뒤 비운다.
    */
@@ -873,8 +880,16 @@ interface Actions {
 
   selectTask: (folder: string, opts?: { keepScreen?: boolean }) => Promise<void>;
   renameTask: (folder: string, title: string) => Promise<void>;
-  /** `log: false` 면 오늘의 한일에 남기지 않는다 — 업무 보드에서 바꾼 상태(보드는 저절로 기록하지 않는다). */
-  setStatus: (status: string, opts?: { log?: boolean }) => Promise<void>;
+  /**
+   * `log: false` 면 오늘의 한일에 남기지 않는다 — 업무 보드에서 바꾼 상태(보드는 저절로 기록하지 않는다).
+   * `work` 는 오늘 줄에 함께 적을 카테고리 · 수행시간이다. 없으면(`null`) 이미 적어 둔 값을 건드리지 않는다.
+   */
+  setStatus: (status: string, opts?: { log?: boolean; work?: DayWork | null }) => Promise<void>;
+  /**
+   * 열린 업무를 완료하기 전에 카테고리 · 수행시간을 묻는다 — 화면의 [완료] 는 모두 여기로 온다. 확정하면
+   * `setStatus("completed")` 로 이어진다. 이미 완료된 업무면 묻지 않고 곧바로 간다.
+   */
+  askComplete: () => Promise<void>;
   /**
    * 열려 있지 않은 업무의 상태를 진행 중 ↔ 보류로 바꾼다(업무 보드). 열린 업무면 `setStatus` 로 간다. 완료는
    * 받지 않는다 — 완료는 보관 · 위키 반영까지 이어지는 일이라 그 업무를 열어서 한다.
@@ -1093,9 +1108,10 @@ interface Actions {
   openDayLog: (day?: string) => Promise<void>;
   /**
    * 파일을 안 붙인 업무를 접는다 — 제목과 글을 오늘의 한일에 남기고 폴더를 지운다.
-   * `setStatus` 의 완료 분기가 부른다.
+   * `setStatus` 의 완료 분기가 부른다. `work` 는 그 줄의 카테고리 · 수행시간 — 없으면 이 업무의 오늘 줄에 적어 둔
+   * 값을 옮긴다.
    */
-  logAndDiscard: (folder: string, memo: string) => Promise<void>;
+  logAndDiscard: (folder: string, memo: string, work?: DayWork | null) => Promise<void>;
 }
 
 /**
@@ -1628,6 +1644,7 @@ export const useStore = create<State & Actions>((set, get) => ({
   pendingFolder: "",
   restored: null,
   completing: "",
+  completeAsk: null,
   fly: null,
   justArchived: "",
 
@@ -1962,7 +1979,7 @@ export const useStore = create<State & Actions>((set, get) => ({
         // 메모까지 조건에 넣는 이유는 남길 글이 있어야 지우는 것이 무손실이기 때문이다.
         // 아무것도 쓰지 않은 빈 업무는 예전처럼 보관해 둔다.
         if (pristine && memo) {
-          await get().logAndDiscard(activeFolder, memo);
+          await get().logAndDiscard(activeFolder, memo, opts?.work);
           return;
         }
       }
@@ -1973,7 +1990,11 @@ export const useStore = create<State & Actions>((set, get) => ({
         statusMenuOpen: false,
         snapAt: hhmm(),
       }));
-      if (opts?.log !== false) get().noteToday(activeFolder, updated.title);
+      if (opts?.work) {
+        // 보관이 폴더 경로를 바꾸기 전에 끝낸다. 못 적어도 완료는 이어 간다 — 알림이 뜨고, 나중에 다시 정하면 된다.
+        const row = await get().registerToday(activeFolder, updated.title);
+        if (row) await useWorklog.getState().setWork(row.id, opts.work);
+      } else if (opts?.log !== false) get().noteToday(activeFolder, updated.title);
       // 보류 · 진행은 창을 그대로 둔다 — 열린 index.md 가 방금 쓴 상태를 되돌리지 않게 맞춘다.
       // 완료는 보관까지 가고 거기서 맞춘다(`archiveNow`).
       if (normalizeStatus(status) !== "completed") await get().resyncIndexDocs([activeFolder]);
@@ -2005,6 +2026,29 @@ export const useStore = create<State & Actions>((set, get) => ({
     } finally {
       if (completing && get().completing === activeFolder) set({ completing: "" });
     }
+  },
+
+  askComplete: async () => {
+    const folder = get().activeFolder;
+    const task = get().tasks.find((t) => t.folder === folder);
+    set({ statusMenuOpen: false });
+    if (!task) return;
+    if (normalizeStatus(task.status) === "completed") return get().setStatus("completed");
+    // 기본값은 카테고리를 읽은 뒤에야 고를 수 있다. 못 읽어도 완료는 된다.
+    await useWorklog.getState().load();
+    // 읽는 사이 다른 업무로 넘어갔으면 묻지 않는다 — 넘어간 업무를 완료하게 된다.
+    if (get().activeFolder !== folder) return;
+    const prev = todayWork(get().dayLog, folder);
+    set({
+      completeAsk: {
+        folder,
+        title: task.title,
+        initial: prev
+          ? draftOf(prev)
+          : { categoryId: mappedCategory(task.category, useWorklog.getState().categories)?.id ?? null, minutes: null },
+        prev,
+      },
+    });
   },
 
   setStatusOf: async (folder, status, opts) => {
@@ -3856,7 +3900,7 @@ export const useStore = create<State & Actions>((set, get) => ({
    * 사용자의 글이 어디에도 없다. 확인 대화상자를 두지 않는 대신 이 순서와 `index.md` 본문
    * 회수(`composeDiscardBody`)가 삭제를 실질적으로 무손실로 만든다.
    */
-  logAndDiscard: async (folder, memo) => {
+  logAndDiscard: async (folder, memo, work) => {
     const { settings, tasks } = get();
     const task = tasks.find((t) => t.folder === folder);
     const title = task?.title ?? basename(folder);
@@ -3871,6 +3915,9 @@ export const useStore = create<State & Actions>((set, get) => ({
       const day = today();
       const row = await api.noteDayEntry(settings.vault, day, hhmm(), null, title, body);
       set({ dayLog: upsertEntry(get().dayLog, day, row) });
+      // 카테고리 · 수행시간은 줄에 붙어 있어, 곧 치울 옛 줄에만 적혀 있으면 함께 사라진다.
+      const keep = work ?? todayWork(get().dayLog, folder);
+      if (keep) await useWorklog.getState().setWork(row.id, keep);
 
       // 3) 이 업무로 올라가 있던 오늘 줄은 치운다. 새 줄과 같은 일을 두 줄로 세는 것이고,
       //    폴더가 사라진 뒤에는 취소선 그어진 죽은 줄이 된다. 지난 날짜의 줄은 그날 실제로
@@ -3900,6 +3947,12 @@ export const useStore = create<State & Actions>((set, get) => ({
     }
   },
 }));
+
+/** 오늘 이 업무의 줄(서브업무 줄은 빼고)에 적어 둔 카테고리 · 수행시간. */
+function todayWork(log: DayLog, folder: string): DayWork | null {
+  if (log.day !== today()) return null;
+  return log.entries.find((e) => e.folder === folder && !e.sub)?.work ?? null;
+}
 
 /**
  * 오늘의 한일이 `localStorage` 에 살던 시절의 값을 DB 로 옮긴다. 부팅 때 한 번 돈다.
