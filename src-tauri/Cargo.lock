@@ -497,7 +497,7 @@ dependencies = [
 
 [[package]]
 name = "contextflow"
-version = "2.7.2"
+version = "2.7.3"
 dependencies = [
  "chrono",
  "encoding_rs",
