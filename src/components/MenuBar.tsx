@@ -99,8 +99,8 @@ export function menuItems(s: Store): Record<string, MenuItem[]> {
     업무: [
       { label: "진행 중으로", off: noTask, run: () => void s.setStatus("in-progress") },
       { label: "보류", off: noTask, run: () => void s.setStatus("on-hold") },
-      // 완료는 그 자리에서 보관하고 창을 닫는다(`setStatus`).
-      { label: "완료 (보관함으로)", off: noTask, run: () => void s.setStatus("completed") },
+      // 완료는 카테고리 · 수행시간을 묻고(`askComplete`), 그 자리에서 보관하고 창을 닫는다(`setStatus`).
+      { label: "완료 (보관함으로)", off: noTask, run: () => void s.askComplete() },
       { label: "지금 보관함으로", off: noTask, run: () => void s.archiveNow(s.activeFolder) },
       // 업무의 경계를 다시 그리는 두 항목. 폴더가 실제로 움직이므로 상태 변경 아래,
       // 보기·정렬 항목 위에 둔다.

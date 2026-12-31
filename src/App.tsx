@@ -32,6 +32,7 @@ import RenameTaskModal from "./modals/RenameTaskModal";
 import AbsorbModal from "./modals/AbsorbModal";
 import SplitModal from "./modals/SplitModal";
 import CategoryModal from "./modals/CategoryModal";
+import CompleteModal from "./modals/CompleteModal";
 import { AiSignal, AiStep, Box, applyMotion, setAiSignalKind } from "./lib/ui";
 import { emptyNewTask, lastReloadAt, useStore, type Screen } from "./store/useStore";
 import { RELOAD_DELAY_MS, shouldReload } from "./lib/focus";
@@ -440,6 +441,7 @@ export default function App() {
       <AbsorbModal />
       <SplitModal />
       <CategoryModal />
+      <CompleteModal />
       <MergeModal />
       <DayLogModal />
       <GuideModal />
